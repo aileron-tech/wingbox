@@ -2665,3 +2665,25 @@ CI passed the full suite on macOS and Linux. Windows exposed a test expectation
 that retained path case even though the loader returns normcase paths. The ignored
 file was present in the failure output. Normalize the expected path using the
 existing loader contract; retain both symlink cases and the ignored-file assertion.
+
+## 2026-12-03 - Keep the Claude directory skill within its declared capabilities
+
+The directory submission declared a CLI-only plugin but its copied skill and
+README still directed users to register or install a local MCP server. The
+bundle generator now omits only the MCP setup command row from the directory
+skill. The full plugin keeps its declared server and setup instructions. The
+README explains the two packages without directing the directory user to add an
+undeclared server; graph builds, impact, usages and search remain available.
+
+REQ-PLUGIN-022 first failed on the undeclared startup instruction, then passed
+with all 19 plugin tests. The full pinned-dependency suite passed: 1,174 tests,
+four skipped, in 568.787 seconds. The independent native Claude directory
+validation passed in strict mode with no errors, warnings or findings. The
+hosted submission still requires revalidation after the fix reaches main.
+
+Wingbox impact ran before edits. The sync generator reaches test_plugins and
+build_openai_plugin; the plugin suite covers both generated bundles and the
+OpenAI package. The graph showed directory_content flowing through wanted_files
+to the subprocess sync tests. Markdown and manifests are not graph source, so
+their declared capabilities and copied contents were inspected directly. The
+requirements register and both plugin copies were regenerated and checked.

@@ -297,12 +297,19 @@ class SkillBundleTest(unittest.TestCase):
             self.assertNotIn("wingbox-skill", marketplace.read_text(encoding="utf-8"), marketplace)
 
     def test_one_sync_keeps_both_folders_current(self) -> None:
-        """/* REQ-PLUGIN-019: the skill of plugins/wingbox-skill must be byte for byte SKILL.md and references/ of the repository and its LICENSE the repository's; after SKILL.md or the release changes, `tools/sync_plugin.py --check` must exit 1 and name the stale files of both plugin folders, and one run of `tools/sync_plugin.py` must bring both to the same version and skill. */"""
+        """/* REQ-PLUGIN-019: the skill of plugins/wingbox-skill must preserve SKILL.md except its MCP setup row and keep references/ byte for byte from the repository and its LICENSE the repository's; after SKILL.md or the release changes, `tools/sync_plugin.py --check` must exit 1 and name the stale files of both plugin folders, and one run of `tools/sync_plugin.py` must bring both to the same version and skill. */"""
         skill = SKILL_BUNDLE / "skills" / "wingbox"
         copied = sorted(p.relative_to(skill).as_posix() for p in skill.rglob("*") if p.is_file())
         self.assertEqual(copied, sorted(SKILL_SOURCES))
         for name in SKILL_SOURCES:
-            self.assertEqual((skill / name).read_bytes(), (REPO / name).read_bytes(), name)
+            original = (REPO / name).read_bytes()
+            copied = (skill / name).read_bytes()
+            if name == "SKILL.md":
+                rows = [line for line in original.splitlines(keepends=True) if b"claude mcp add wingbox" in line]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(copied, original.replace(rows[0], b""), name)
+            else:
+                self.assertEqual(copied, original, name)
         self.assertEqual((SKILL_BUNDLE / "LICENSE").read_bytes(), (REPO / "LICENSE").read_bytes())
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "repo"
@@ -365,6 +372,22 @@ class SkillBundleTest(unittest.TestCase):
         self.assertIn("Leave `wingbox install` to the user", section)
         for refused in ("--index-url", "--extra-index-url", "git+", "curl ", "| sh"):
             self.assertNotIn(refused, section)
+
+
+    def test_directory_bundle_keeps_cli_queries_without_registering_a_server(self) -> None:
+        """/* REQ-PLUGIN-022: the Claude directory skill bundle declares no MCP server, so its README and skill must not direct a user or agent to register or launch one, or install another plugin by address; its local code-graph CLI workflow stays available, and the full plugin retains its declared MCP server and setup documentation. */"""
+        manifest = load(SKILL_BUNDLE / ".claude-plugin" / "plugin.json")
+        self.assertNotIn("mcpServers", manifest)
+        markdown = "\n".join(path.read_text(encoding="utf-8") for path in SKILL_BUNDLE.rglob("*.md"))
+        self.assertIsNone(re.search(r"claude\s+mcp\s+add|wingbox\s+mcp", markdown),
+                          "Directory text must not register or launch an undeclared server")
+        self.assertNotIn("#install-as-a-plugin", markdown)
+        skill = (SKILL_BUNDLE / "skills" / "wingbox" / "SKILL.md").read_text(encoding="utf-8")
+        for command in ("wingbox build .", "wingbox impact", "wingbox quick", "wingbox search", "wingbox usages"):
+            self.assertIn(command, skill)
+        self.assertIn("wingbox", load(CLAUDE_MANIFEST)["mcpServers"])
+        full = (PLUGIN / "skills" / "wingbox" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("claude mcp add wingbox -- wingbox mcp", full)
 
 
 class PurposeTest(unittest.TestCase):

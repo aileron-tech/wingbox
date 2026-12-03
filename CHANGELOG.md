@@ -4,6 +4,10 @@
 
 ### Fixes
 
+- The Claude directory skill edition no longer instructs users or agents to
+  add an undeclared MCP server. Its CLI code-graph workflow and the full
+  plugin's declared MCP integration remain available.
+
 - External file and directory symlinks no longer disable Git ignore filtering
   for the whole graph.
 

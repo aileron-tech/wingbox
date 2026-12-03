@@ -444,6 +444,13 @@ The plugin folder holds a copy of `SKILL.md` and `references/`, and the
 version of `pyproject.toml`; `python3 tools/sync_plugin.py` refreshes them and
 the tests fail while they differ.
 
+The Claude directory edition in `plugins/wingbox-skill` contains the CLI skill
+without server setup instructions. It declares no MCP server or hooks. Its
+code-graph queries still run locally through the CLI; the full plugin above
+keeps its declared MCP integration. `tools/sync_plugin.py` preserves that
+boundary when it refreshes both editions. Local MCP directory eligibility
+still requires a verified publisher.
+
 ## Claude Desktop
 
 Wingbox is also a Claude Desktop extension. Download `wingbox-<version>.mcpb`
