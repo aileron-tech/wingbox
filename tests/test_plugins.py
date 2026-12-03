@@ -323,6 +323,7 @@ class SkillBundleTest(unittest.TestCase):
                 self.assertIn(f"plugins/{folder}/skills/wingbox/SKILL.md", check.stdout)
             subprocess.run([sys.executable, script], check=True, capture_output=True, env=env)
             self.assertEqual(subprocess.run([sys.executable, script, "--check"], capture_output=True, env=env).returncode, 0)
+            self.assertEqual(load(copy / _sync.CODEX_HOSTED_PATH / Path(".codex-plugin/plugin.json"))["version"], load(REPO / _sync.CODEX_HOSTED_PATH / Path(".codex-plugin/plugin.json"))["version"])
             for folder in ("wingbox", "wingbox-skill"):
                 plugin = copy / "plugins" / folder
                 self.assertTrue((plugin / "skills/wingbox/SKILL.md").read_text().endswith("New line.\n"))
@@ -412,12 +413,13 @@ class PurposeTest(unittest.TestCase):
 
 
 class OpenAIPackageTest(unittest.TestCase):
-    def test_hosted_package_declares_custom_header_auth_without_a_secret(self) -> None:
-        """/* REQ-PLUGIN-024: the hosted OpenAI archive uses the wingbox-hosted identity with display name Wingbox, declares remote custom-header API-key authentication without embedded headers or secrets, and contains only the hosted skill without a local executor. */"""
+    def test_hosted_package_declares_public_client_oauth_without_a_secret(self) -> None:
+        """/* REQ-PLUGIN-024: the hosted OpenAI archive uses the wingbox-hosted identity with display name Wingbox, declares remote public-client OAuth without embedded headers or secrets, and contains only the hosted skill without a local executor. */"""
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run([sys.executable, str(REPO / "tools/build_openai_plugin.py"), "--out", tmp], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            with zipfile.ZipFile(Path(tmp) / f"wingbox-openai-plugin-{PLUGIN_VERSION}-hosted.zip") as archive:
+            hosted_version = load(REPO / _sync.CODEX_HOSTED_PATH / Path(".codex-plugin/plugin.json"))["version"]
+            with zipfile.ZipFile(Path(tmp) / f"wingbox-openai-plugin-{hosted_version}-hosted.zip") as archive:
                 manifest = json.loads(archive.read(".codex-plugin/plugin.json"))
                 self.assertEqual(manifest["name"], "wingbox-hosted")
                 self.assertEqual(manifest["interface"]["displayName"], "Wingbox")
@@ -427,10 +429,12 @@ class OpenAIPackageTest(unittest.TestCase):
                 self.assertNotIn("$schema", mcp)
                 server = mcp["mcpServers"]["wingbox"]
                 self.assertEqual(server["url"], "https://wingbox.aileron-tech.com/mcp")
-                self.assertEqual(server["extensions"]["com.openai"]["auth"], {"type": "api_key", "headerScheme": "custom_header", "headerName": "X-Api-Key"})
+                self.assertEqual(server["extensions"]["com.openai"]["auth"], {"type": "oauth", "client": {"mode": "provided", "clientId": "aileron-openai-wingbox", "tokenEndpointAuthMethod": "none"}, "authorizationServerBase": "https://platform.aileron-tech.com", "authorizationUrl": "https://platform.aileron-tech.com/oauth2/auth", "tokenUrl": "https://platform.aileron-tech.com/oauth2/token", "resource": "https://wingbox.aileron-tech.com/mcp", "baseScopes": ["wingbox:mcp", "offline_access"]})
                 self.assertNotIn("headers", server)
                 self.assertNotIn("command", server)
                 self.assertIn(b"13 hosted tools", archive.read("skills/wingbox/SKILL.md"))
+                self.assertIn(b"OAuth", archive.read("skills/wingbox/SKILL.md"))
+                self.assertNotIn(b"client collects the required API key", archive.read("skills/wingbox/SKILL.md"))
                 self.assertFalse(any(name.startswith((".claude-plugin/", "hooks/", "scripts/")) for name in archive.namelist()))
 
     def test_zip_packages(self) -> None:

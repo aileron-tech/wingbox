@@ -8,10 +8,11 @@ package remains separate.
 
 ## Connect and upload
 
-The service requires the shared Aileron API key in `X-Api-Key`. Manage the
-account and key at https://platform.aileron-tech.com. Never paste a key into a
-conversation. The package declares custom-header API-key authentication; the
-current OpenAI portal requires provider assistance to complete that setup.
+Connect your Aileron account through the client OAuth flow. This package uses
+a registered public PKCE client and requests `wingbox:mcp` plus `offline_access`
+for renewable sessions. It contains no secret or token. The existing API-key
+connection remains available in clients that support it; the separate Claude
+package is unchanged. Never paste passwords or keys into a conversation.
 
 Open https://platform.aileron-tech.com/console, select Wingbox in the MCP
 playground, provide the account key, choose a source ZIP, and upload it. The
@@ -44,8 +45,8 @@ OpenAI does not allow an existing local MCP entry to change to remote HTTP; the
 separate package keeps the local `wingbox` package available. The Claude plugin
 keeps its existing `wingbox` identity.
 
-The hosted OpenAI archive declares `api_key` authentication with the custom
-header `X-Api-Key`; it contains no credential and no literal request headers.
-The OpenAI submission portal currently has no API-key connection form. Contact
-OpenAI to complete that setup; uploading the archive alone does not publish a
-working MCP connection. See the [documented authentication limitation](https://developers.openai.com/plugins/deploy/submission#authentication-limitations).
+The hosted OpenAI archive declares OAuth with the registered public client
+`aileron-openai-wingbox`. Its metadata version is independent of the local CLI
+release. The platform must register the exact redirect URL shown by the client
+before that connection can complete. Uploading the archive alone does not
+establish a working OAuth connection.

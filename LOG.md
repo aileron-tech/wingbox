@@ -2729,3 +2729,31 @@ the MCP JSON. OpenAI metadata now lives outside the Claude directory in
 `plugins/wingbox-hosted`; the archive builder combines it with the shared hosted
 workflow. Both profiles have dedicated assertions, and the MCP JSON omits
 `$schema`. Native validation alone is not treated as cloud acceptance.
+
+## 2026-12-03 - Prepare hosted OpenAI OAuth metadata
+
+The separate wingbox-hosted OpenAI package advances to metadata version
+0.19.3 and declares the public PKCE client aileron-openai-wingbox, the shared
+platform issuer, its exact Wingbox resource and wingbox:mcp plus offline_access.
+This prepares the portal to expose its callback URL for provider registration;
+it does not assert a completed OAuth login. The Claude directory and full
+local bundle hashes are unchanged. The local CLI remains 0.19.2.
+
+Hosted OpenAI metadata now retains its own version during synchronization; its
+ZIP filename follows that version. A separate packaged skill explains OAuth
+while retaining the current account-key upload form. The full local skill and
+Claude hosted skill are unchanged. The package regression first failed against
+the previous API-key declaration, then all 21 plugin tests passed, including
+real archive generation and synchronization of an isolated fixture.
+
+Wingbox impact on the existing graph named test_plugins and the archive builder
+as dependents of sync_plugin; both are exercised by the package suite. The
+graph predates this metadata revision, so current source and real archive tests
+confirm the boundary. Manifests and documentation are not graph source nodes.
+No new CLI commands were introduced; root SKILL.md and its local copies need
+no command-table change. Release and deployment acceptance remain separate.
+
+The required full suite completed: 1,176 tests in 721.841 seconds, PASS with
+two skipped. Independent review of the exact OAuth ZIP confirmed its six
+entries, correct OAuth contract, no credentials or private paths, resolved
+icon/skill references and unchanged local/Claude bundle bytes.

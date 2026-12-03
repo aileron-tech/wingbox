@@ -12,7 +12,8 @@ Set WINGBOX_RELEASE="<version> <commit>" to override, as the tests do.
 
 plugins/wingbox-skill keeps the existing directory identity and declares the hosted HTTPS MCP.
 Its separate account-snapshot skill comes from docs/store/hosted-SKILL.md; it does not install or launch
-the local program. One run keeps both folders at the released package version.
+the local program. One run keeps both folders at the released package version. The separate hosted OpenAI
+metadata is versioned independently so a connection change does not require a CLI release.
 
     python3 tools/sync_plugin.py           rewrite what is stale
     python3 tools/sync_plugin.py --check   list what is stale, exit 1 if anything is
@@ -127,7 +128,9 @@ def wanted_files(repo: Path, bundle: Bundle = FULL) -> list[Wanted]:
         files = [Wanted(SKILL_DIR / source, (repo / source).read_bytes()) for source in skill_sources(repo)]
     files.append(Wanted(Path("LICENSE"), (repo / "LICENSE").read_bytes()))
     for manifest in bundle.manifests:
-        files.append(Wanted(manifest, with_release((plugin / manifest).read_text(encoding="utf-8"), version, commit)))
+        text = (plugin / manifest).read_text(encoding="utf-8")
+        bundle_version = json.loads(text)["version"] if bundle.path == CODEX_HOSTED_PATH else version
+        files.append(Wanted(manifest, with_release(text, bundle_version, commit)))
     for pinned in bundle.pinned:
         text = _PIN.sub(SOURCE.format(commit=commit), (plugin / pinned).read_text(encoding="utf-8"))
         files.append(Wanted(pinned, text.encode("utf-8")))
