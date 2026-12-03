@@ -2687,3 +2687,45 @@ OpenAI package. The graph showed directory_content flowing through wanted_files
 to the subprocess sync tests. Markdown and manifests are not graph source, so
 their declared capabilities and copied contents were inspected directly. The
 requirements register and both plugin copies were regenerated and checked.
+
+## 2026-12-03 - Prepare the existing directory plugin for hosted Wingbox
+
+The existing `wingbox` directory identity and `plugins/wingbox-skill` path now
+declare the fixed hosted HTTPS MCP with a required sensitive API-key prompt.
+The hosted skill describes account ZIP upload, its 13 tools, explicit absence
+of Git history, and source processing on the hosted service. The full local
+plugin, hooks and CLI remain separate. This supersedes the earlier CLI-only
+directory profile; no duplicate directory entry is needed.
+
+The sync owns separate local and hosted skill sources. Requirement checks now
+verify the declared remote capability, masked header and preserved local bundle.
+Wingbox impact was queried on the identical base tree before edits: sync affects
+its plugin tests and the OpenAI archive builder; the builder affects plugin tests.
+Text manifests and documentation are not graph entities and were inspected directly.
+The new header regression failed first because `userConfig` was absent. The
+20 plugin tests and native Claude directory strict validation then passed with
+zero findings or warnings. The hosted runtime was separately exercised in the
+Linux deployment image with two account snapshots; paid checkout is not claimed.
+
+The additional `-hosted.zip` OpenAI archive uses the `wingbox-hosted` package
+identity and display name Wingbox because OpenAI refuses a local-to-HTTP MCP
+transport change in an existing entry. The Claude identity stays `wingbox`. It uses the documented `extensions.com.openai.auth` custom-header
+API-key declaration. Existing local archive variants stay available. No key is
+embedded. OpenAI's portal presently lacks API-key setup; publication requires
+provider assistance, not a false unauthenticated declaration.
+
+The required full suite ran 1,176 tests: one obsolete CLI-copy assertion in
+`test_json_errors` errored because the hosted bundle intentionally no longer
+carries local code-mode recipes; two tests were skipped. The assertion now
+verifies the intact full local copy and the separate hosted workflow, retaining
+all real recipe behavior checks. All 30 affected recipe, package, English and
+README tests passed afterward. The original failure remains recorded as a
+boundary migration, rather than being represented as a clean initial run.
+
+Actual cloud validation of the related hosted package established two additional
+submission boundaries: Claude's unverified-organization directory rejects the
+OpenAI metadata sidecars in its submitted tree, and OpenAI rejects `$schema` in
+the MCP JSON. OpenAI metadata now lives outside the Claude directory in
+`plugins/wingbox-hosted`; the archive builder combines it with the shared hosted
+workflow. Both profiles have dedicated assertions, and the MCP JSON omits
+`$schema`. Native validation alone is not treated as cloud acceptance.

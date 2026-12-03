@@ -2304,3 +2304,14 @@ ours. The full story: [wingbox.dev/story](https://wingbox.dev/story).
 ## License
 
 MIT
+
+## Hosted directory edition
+
+The existing Claude directory edition in `plugins/wingbox-skill` now connects
+to the hosted MCP at https://wingbox.aileron-tech.com/mcp. Configure the required
+masked Aileron API key, then upload a source ZIP through the Wingbox playground
+at https://platform.aileron-tech.com/console. Source is processed on Aileron's
+servers and isolated by account; the latest successful snapshot is selected.
+The 13 hosted tools omit `list_changes` because ZIP uploads contain no original
+Git history. Local edits require a new upload. The full local plugin and CLI
+keep their existing local-only behavior. See the [hosted package README](https://github.com/aileron-tech/wingbox/blob/main/plugins/wingbox-skill/README.md).

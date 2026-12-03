@@ -14,6 +14,9 @@ description: >
 
 # Wingbox -- Code Graph Architecture Discovery
 
+This skill targets the local CLI. The hosted directory edition has its own
+account-snapshot workflow and uses uploaded source rather than a local working tree.
+
 Query `.wingbox/index.sexp` to discover modules, boundaries, and dependencies before reading source files. Never read code blindly -- query the graph first.
 
 ## /wingbox
