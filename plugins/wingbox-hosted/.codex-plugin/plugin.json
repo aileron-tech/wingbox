@@ -1,0 +1,56 @@
+{
+  "name": "wingbox-hosted",
+  "version": "0.19.2",
+  "description": "A map of your codebase for coding agents: what a change touches, where a symbol is used.",
+  "author": {
+    "name": "Aileron Technologies",
+    "url": "https://wingbox.dev"
+  },
+  "homepage": "https://platform.aileron-tech.com",
+  "repository": "https://github.com/aileron-tech/wingbox",
+  "license": "MIT",
+  "keywords": [
+    "code-graph",
+    "blast-radius",
+    "impact-analysis",
+    "dependency-graph",
+    "code-search",
+    "architecture",
+    "mcp",
+    "monorepo",
+    "large-codebase",
+    "codebase-map",
+    "call-graph",
+    "refactoring",
+    "code-navigation"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./codex.mcp.json",
+  "requires_local_executor": false,
+  "interface": {
+    "displayName": "Wingbox",
+    "shortDescription": "Hosted source code graphs",
+    "longDescription": "Inspect an uploaded source snapshot with 13 code-graph tools: impact analysis, definitions, usages, call paths and architecture boundaries. Source is processed on Aileron servers in an account-scoped snapshot. Upload through the platform console; local edits require another upload. ZIP snapshots contain no original Git history. Configure the shared Aileron API key through a supported connection setup.",
+    "developerName": "Aileron Technologies",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Monorepo code graph",
+      "Blast radius of a change",
+      "Dependents of a file",
+      "Architecture boundaries",
+      "Files to read first"
+    ],
+    "websiteURL": "https://platform.aileron-tech.com",
+    "supportURL": "https://github.com/aileron-tech/wingbox/issues",
+    "privacyPolicyURL": "https://platform.aileron-tech.com/privacy",
+    "termsOfServiceURL": "https://platform.aileron-tech.com/terms",
+    "defaultPrompt": [
+      "In this monorepo, what will break if I change this package?",
+      "Who uses this file, and which files should I read before changing it?",
+      "Where is authentication implemented, and which modules depend on it?"
+    ],
+    "brandColor": "#0369A1",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png"
+  }
+}

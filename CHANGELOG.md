@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changes
+
+- The existing directory plugin now declares the hosted Wingbox MCP with a
+  required masked API key and a dedicated account-snapshot workflow. Its 13
+  tools omit Git-history operations; the full local plugin and CLI stay local.
+
 ### Fixes
 
 - The Claude directory skill edition no longer instructs users or agents to

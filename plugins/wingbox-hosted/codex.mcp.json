@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "wingbox": {
+      "type": "streamable-http",
+      "url": "https://wingbox.aileron-tech.com/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "api_key",
+            "headerScheme": "custom_header",
+            "headerName": "X-Api-Key"
+          }
+        }
+      }
+    }
+  }
+}
