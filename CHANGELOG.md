@@ -4,6 +4,10 @@
 
 ### Changes
 
+- The hosted OpenAI package can declare a public-client OAuth connection to
+  the user's Aileron account, with an independent metadata version. Existing
+  Claude API-key and local plugin configurations are preserved.
+
 - The existing directory plugin now declares the hosted Wingbox MCP with a
   required masked API key and a dedicated account-snapshot workflow. Its 13
   tools omit Git-history operations; the full local plugin and CLI stay local.

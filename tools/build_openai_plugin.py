@@ -13,8 +13,8 @@ writes local archives from plugins/wingbox and a hosted archive from plugins/win
   local stdio server `wingbox mcp`. Local MCP submissions are open only to
   allowlisted organizations; keep it for that.
 
-The -hosted.zip archive declares HTTPS and custom-header API-key authentication without a secret.
-The OpenAI portal currently requires provider assistance for API-key setup.
+The -hosted.zip archive declares HTTPS and public-client OAuth without a secret.
+Its metadata version is independent of the local CLI release.
 
 No archive holds the Claude Code manifest or its hooks; their README.md is docs/store/openai-package-README.md. The
 archives are not committed. The build refuses a stale plugin folder: run
@@ -86,7 +86,8 @@ def build_hosted(target: Path) -> Path:
         _add(archive, ".mcp.json", (metadata / "codex.mcp.json").read_bytes())
         _add(archive, "README.md", (metadata / "README.md").read_bytes())
         for path in package_files(resources):
-            _add(archive, path.as_posix(), (resources / path).read_bytes())
+            source = REPO / "docs/store/openai-hosted-SKILL.md" if path == sync_plugin.SKILL_DIR / "SKILL.md" else resources / path
+            _add(archive, path.as_posix(), source.read_bytes())
     return target
 
 
@@ -108,7 +109,8 @@ def main(args: list[str]) -> int:
     for suffix, with_mcp in (("", False), ("-local-mcp", True)):
         path = build(PLUGIN, out / f"wingbox-openai-plugin-{version}{suffix}.zip", with_mcp)
         print(path)
-    print(build_hosted(out / f"wingbox-openai-plugin-{version}-hosted.zip"))
+    hosted = json.loads((REPO / sync_plugin.CODEX_HOSTED_PATH / CODEX_MANIFEST).read_text(encoding="utf-8"))
+    print(build_hosted(out / f"wingbox-openai-plugin-{hosted['version']}-hosted.zip"))
     return 0
 
 

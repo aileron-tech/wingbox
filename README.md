@@ -2315,3 +2315,8 @@ servers and isolated by account; the latest successful snapshot is selected.
 The 13 hosted tools omit `list_changes` because ZIP uploads contain no original
 Git history. Local edits require a new upload. The full local plugin and CLI
 keep their existing local-only behavior. See the [hosted package README](https://github.com/aileron-tech/wingbox/blob/main/plugins/wingbox-skill/README.md).
+
+The separate OpenAI `wingbox-hosted` package declares OAuth with the user's
+Aileron account. Its connection metadata is versioned independently from the
+CLI; existing Claude API-key and local packages keep their configuration. See
+the [OpenAI hosted setup](https://github.com/aileron-tech/wingbox/blob/main/plugins/wingbox-hosted/README.md).

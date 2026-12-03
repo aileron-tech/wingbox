@@ -1,6 +1,6 @@
 {
   "name": "wingbox-hosted",
-  "version": "0.19.2",
+  "version": "0.19.3",
   "description": "A map of your codebase for coding agents: what a change touches, where a symbol is used.",
   "author": {
     "name": "Aileron Technologies",
@@ -30,7 +30,7 @@
   "interface": {
     "displayName": "Wingbox",
     "shortDescription": "Hosted source code graphs",
-    "longDescription": "Inspect an uploaded source snapshot with 13 code-graph tools: impact analysis, definitions, usages, call paths and architecture boundaries. Source is processed on Aileron servers in an account-scoped snapshot. Upload through the platform console; local edits require another upload. ZIP snapshots contain no original Git history. Configure the shared Aileron API key through a supported connection setup.",
+    "longDescription": "Inspect an uploaded source snapshot with 13 code-graph tools: impact analysis, definitions, usages, call paths and architecture boundaries. Source is processed on Aileron servers in an account-scoped snapshot. Upload through the platform console; local edits require another upload. ZIP snapshots contain no original Git history. Connect your Aileron account through OAuth; access is limited to that account.",
     "developerName": "Aileron Technologies",
     "category": "Developer Tools",
     "capabilities": [
