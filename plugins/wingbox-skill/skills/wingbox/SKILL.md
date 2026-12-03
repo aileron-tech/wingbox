@@ -432,6 +432,8 @@ resolved policy filters source files, TypeScript aliases and packages, Go and
 Rust package manifests, Ruby project configuration, and LSP project discovery.
 Git is invoked with index checks disabled so tracked snapshot paths that match
 `.gitignore` remain excluded from the code graph.
+File and directory symlinks are checked by their names inside the repository;
+an external link target does not disable ignore filtering for other files.
 
 Rebuild after structural changes (add/remove files, change imports, add classes).
 Search patterns support literals, `.*`, boundary `^`/`$` anchors, and

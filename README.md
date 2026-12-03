@@ -1389,6 +1389,8 @@ ignore rules through Git itself. This applies to source files and language
 configuration such as `tsconfig.json`, `package.json`, `Cargo.toml`, `go.mod`,
 and LSP project discovery. Tracked snapshot paths that still match
 `.gitignore` are excluded as well.
+File and directory symlinks are checked by their names inside the repository;
+an external link target does not disable ignore filtering for other files.
 
 Parser packages are loaded only for languages found in that project. Python
 needs no extra parser package. If the parser of TypeScript or Rust is not

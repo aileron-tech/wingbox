@@ -2641,3 +2641,27 @@ The call for ten files is the ten answers plus the graph fact (56 or 57 characte
 
 ### Motivation
 - The maintainer asked to study OntoIndex and add it next to Graphify and CodeGraph, ideas only (AGPL), then "finish everything".
+
+
+## 2026-12-03: Preserve symlink names in Git ignore queries
+
+Reproduced git check-ignore failing for external file and directory symlinks,
+which disabled ignore filtering for the whole graph. Resolve parent directories
+but preserve the final link name; omit a directory suffix for symlinks.
+Regression failed for both link kinds before the fix; six exclusion tests passed
+afterward. Wingbox impact was queried against the local baseline before edits;
+the remote 0.19.2 changes were inspected before rebasing this fix. The affected
+paths include full builds and incremental updates, covered by the exclusion and
+refresh suites. Further validation is recorded with the pull request.
+
+Validation: the full suite ran 1,173 tests with two skips. One update/skill-copy
+assertion was invalidated because SKILL.md was edited after test discovery had
+cached its bytes; the diff was exactly the new symlink documentation. With the
+documents stable, all 42 update, plugin, English-only and README checks passed.
+The original failure log is retained; no assertion or source code was changed
+to obtain that result.
+
+CI passed the full suite on macOS and Linux. Windows exposed a test expectation
+that retained path case even though the loader returns normcase paths. The ignored
+file was present in the failure output. Normalize the expected path using the
+existing loader contract; retain both symlink cases and the ignored-file assertion.
