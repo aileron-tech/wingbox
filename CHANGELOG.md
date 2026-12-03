@@ -4,6 +4,9 @@
 
 ### Changes
 
+- The OpenAI package bundles explicit local CLI and hosted MCP workflows, a
+  setup skill and reviewer cases while preserving its OAuth connection identity.
+
 - The hosted OpenAI package can declare a public-client OAuth connection to
   the user's Aileron account, with an independent metadata version. Existing
   Claude API-key and local plugin configurations are preserved.

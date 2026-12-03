@@ -88,6 +88,8 @@ def build_hosted(target: Path) -> Path:
         for path in package_files(resources):
             source = REPO / "docs/store/openai-hosted-SKILL.md" if path == sync_plugin.SKILL_DIR / "SKILL.md" else resources / path
             _add(archive, path.as_posix(), source.read_bytes())
+        for name, source_name in (("wingbox-cli", "openai-cli-SKILL.md"), ("wingbox-setup", "openai-setup-SKILL.md")):
+            _add(archive, f"skills/{name}/SKILL.md", (REPO / "docs/store" / source_name).read_bytes())
     return target
 
 

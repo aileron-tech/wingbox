@@ -2757,3 +2757,41 @@ The required full suite completed: 1,176 tests in 721.841 seconds, PASS with
 two skipped. Independent review of the exact OAuth ZIP confirmed its six
 entries, correct OAuth contract, no credentials or private paths, resolved
 icon/skill references and unchanged local/Claude bundle bytes.
+
+## 2026-12-03 - Clarify marketplace CLI and hosted workflows
+
+OpenAI metadata version 0.19.4 bundles setup, local CLI and hosted MCP skills.
+The selected working tree or account snapshot determines the route, with one
+clarification when context is missing. No source is uploaded implicitly. The
+package keeps its existing identity, MCP name and OAuth client/resource. All
+54 tracked files of the full local and submitted Claude bundles are unchanged.
+The CLI executable remains a separate installation and is optional for hosted
+use. No local MCP server or lifecycle hook was added to the hosted archive.
+
+The manifest imports five positive and three negative review cases through the
+official extensions.com.openai.review fields. Caller expectations preserve the
+observed module-level fallback, and source-search expectations do not invent a
+function around a module-level constant. The recording is explicitly a real
+API-key playground demonstration; it is not presented as an assistant-prompt
+or OAuth-login recording. Credentials remain outside the package.
+
+Wingbox impact preceded all edits: tools/build_openai_plugin.py reaches
+tests/test_plugins.py through the inferred process-launch edge; that suite
+runs the builder and inspects real ZIP contents. The changed build_hosted
+function is called by the builder main entry point. Tests have no graph-recorded
+dependents. Metadata and skills are non-source/new files outside the graph.
+Commands: wingbox quick build_openai_plugin; wingbox analyze tests/test_plugins;
+wingbox impact tools/build_openai_plugin.py tests/test_plugins.py 2 --json;
+wingbox diff_functions HEAD; wingbox usages tools/build_openai_plugin.py::build_hosted.
+The regression first failed against the previous archive, then all 21 focused
+package tests passed. Independent artifact review passed for skill routing,
+review-case shape, identity/auth preservation, paths and privacy. No new CLI
+command was introduced, so the root SKILL.md command table is unchanged.
+
+The required full suite passed: 1,176 tests in 685.660 seconds, with two
+skipped. The installed Wingbox 0.19.1 CLI also completed the packaged local
+workflow on an invented three-file Python project: a single-threaded build,
+quick lookup, impact, usages and source. Impact returned checkout.py and
+test_pricing.py; usages returned their imports and calls; source returned
+the exact calculate_total definition. The source and account data of real
+users were not used. The already reviewed hosted ZIP remained byte-identical.
