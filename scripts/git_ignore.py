@@ -112,8 +112,12 @@ def _repository_relative_path(
     repository_root: str,
     candidate: str,
 ) -> str:
-    has_trailing_separator = candidate.endswith(os.sep)
-    normalized_candidate = os.path.realpath(candidate.rstrip(os.sep))
+    path = candidate.rstrip(os.sep)
+    has_trailing_separator = candidate.endswith(os.sep) and not os.path.islink(path)
+    # Git checks the link's repository name, not its target (which may be outside).
+    normalized_candidate = os.path.join(
+        os.path.realpath(os.path.dirname(path)), os.path.basename(path)
+    )
     relative_path = os.path.relpath(
         normalized_candidate,
         repository_root,

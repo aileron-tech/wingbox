@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- External file and directory symlinks no longer disable Git ignore filtering
+  for the whole graph.
+
 ## 0.19.2 - 2026-11-25
 
 ### Changes
