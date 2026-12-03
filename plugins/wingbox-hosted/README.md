@@ -1,10 +1,12 @@
-# Wingbox hosted code graph
+# Wingbox: local CLI and hosted MCP
 
 Inspect the code graph of an uploaded source snapshot: what a change touches,
 where definitions live, who uses them, and how modules depend on each other.
 This OpenAI package is named `wingbox-hosted`, displayed as **Wingbox**, and
-connects to https://wingbox.aileron-tech.com/mcp. The full local `wingbox`
-package remains separate.
+connects to https://wingbox.aileron-tech.com/mcp. The package bundles setup, CLI and hosted skills. An explicit local checkout
+with a terminal selects the CLI; an explicit uploaded snapshot selects hosted
+MCP. Missing source context prompts one choice. Local source is never uploaded
+automatically. The CLI executable is installed separately.
 
 ## Connect and upload
 
@@ -32,8 +34,14 @@ ZIP uploads do not preserve Git history. `list_changes` is unavailable and
 `diff-functions` queries return a capability error. The hosted graph does not
 sync local edits; upload another ZIP to analyze a newer source snapshot.
 
-The full local plugin in `plugins/wingbox` and the local CLI retain their
-existing behavior. This hosted package installs no executable, hook or local MCP.
+The local skill runs `wingbox build .`, graph discovery and impact queries in the
+selected working tree. Hosted MCP remains usable without a local executor. The
+full local plugin in `plugins/wingbox` retains its existing behavior. This package
+installs no executable, hook or local MCP. Five positive and three negative
+hosted review cases use the prepared synthetic snapshot. Their expected caller
+result preserves the observed module-level fallback; no ChatGPT prompt run is
+claimed. The video demonstrates actual API-key playground operations; OAuth
+protocol and client connection evidence are separate.
 
 [Privacy](https://platform.aileron-tech.com/privacy) |
 [Support](https://github.com/aileron-tech/wingbox/issues)

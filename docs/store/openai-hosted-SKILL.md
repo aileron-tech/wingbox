@@ -8,6 +8,10 @@ description: >
 
 # Wingbox hosted code graph
 
+Use this skill for an explicit hosted snapshot. For a local working tree with
+a terminal, use [wingbox-cli](../wingbox-cli/SKILL.md); when the source is unclear,
+use [wingbox-setup](../wingbox-setup/SKILL.md). Do not upload source automatically.
+
 Use the declared Wingbox MCP tools for the active source snapshot in the user's
 Aileron account. The hosted service processes uploaded source on Aileron's servers.
 It does not read the user's local working directory or automatically sync edits.
@@ -42,6 +46,9 @@ Default: query the graph first, then read the source locations the answer names.
 There are 13 hosted tools. ZIP snapshots contain no original Git history:
 `list_changes` is unavailable, and a `diff-functions` graph expression is a
 capability error. Do not infer changed files or Git revisions from an empty answer.
+
+A call query may report a module-level fallback when no LSP function-call edges
+are present. Keep that qualification; do not turn it into exact function callers.
 
 State the selected source's limits when reporting results. A graph miss is not
 proof that a symbol has no dependents. Explain errors and unsupported languages;
