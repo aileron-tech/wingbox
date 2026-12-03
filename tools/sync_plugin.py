@@ -11,8 +11,9 @@ The plugin follows the latest release: the version and commit of the newest `vX.
 Set WINGBOX_RELEASE="<version> <commit>" to override, as the tests do.
 
 plugins/wingbox-skill is the same skill alone, for the Claude plugin directory, which takes hooks, a local
-MCP server and scripts only from organizations it has verified: one manifest at the same version, the skill,
-LICENSE, and nothing that is not Markdown, text, JSON, YAML or an image. One run keeps both folders current.
+MCP server and scripts only from organizations it has verified: one manifest at the same version, the CLI skill
+without its MCP setup row, LICENSE, and nothing that is not Markdown, text, JSON, YAML or an image.
+One run keeps both folders current.
 
     python3 tools/sync_plugin.py           rewrite what is stale
     python3 tools/sync_plugin.py --check   list what is stale, exit 1 if anything is
@@ -120,13 +121,22 @@ def directory_takes(path: Path, content: bytes) -> bool:
     return path.suffix.lower() in DIRECTORY_SUFFIXES and not content.startswith(b"#!")
 
 
+def directory_content(path: Path, content: bytes) -> bytes:
+    """Keep the directory skill within its declared CLI-only capabilities."""
+    if path == SKILL_DIR / "SKILL.md":
+        return b"".join(line for line in content.splitlines(keepends=True)
+                        if not line.startswith(b"| `wingbox mcp "))
+    return content
+
+
 def wanted_files(repo: Path, bundle: Bundle = FULL) -> list[Wanted]:
     """Every file the sync owns in the bundle, with the content it must have."""
     plugin = repo / bundle.path
     version, commit = latest_release(repo)
     files = [Wanted(SKILL_DIR / source, (repo / source).read_bytes()) for source in skill_sources(repo)]
     if bundle.directory_rules:
-        files = [item for item in files if directory_takes(item.path, item.content)]
+        files = [Wanted(item.path, directory_content(item.path, item.content))
+                 for item in files if directory_takes(item.path, item.content)]
     files.append(Wanted(Path("LICENSE"), (repo / "LICENSE").read_bytes()))
     for manifest in bundle.manifests:
         files.append(Wanted(manifest, with_release((plugin / manifest).read_text(encoding="utf-8"), version, commit)))

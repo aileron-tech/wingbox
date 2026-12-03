@@ -156,6 +156,10 @@ wingbox analyze <module-id>
 
 ## Command Reference
 
+The Claude directory edition provides this CLI workflow without MCP server
+setup. The full Wingbox plugin declares its local MCP server separately;
+its command table also includes the MCP setup row.
+
 | Command | Purpose | Example |
 |---|---|---|
 | `search "<pattern>" [--lines]` | Safe literal/`.*` search on graph; `--lines`: the facts as stored, with the source lines of `imports` and `refs` and the `built-from` fact | `search "operative.*service"` |

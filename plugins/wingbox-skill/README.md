@@ -22,11 +22,14 @@ and your code never leaves it.
 
 ## What this plugin holds
 
-The skill and its two reference pages, and nothing that runs by itself: no
-hooks and no MCP server. For those (context added before each search, an MCP
-server with the same queries as tools), install the program and run
-`wingbox install`, or add the full plugin from the repository:
-https://github.com/aileron-tech/wingbox#install-as-a-plugin
+This directory edition provides the skill and its reference pages for the
+local CLI workflow. It declares no hooks or MCP server, and does not ask
+Claude to register or start a server. Building the code graph, checking a
+change's impact, finding usages and tracing calls all work through the CLI.
+
+The full Wingbox plugin is a separate package with its own declared hooks and
+local MCP server. Those components are not part of this directory edition;
+local-server directory eligibility still requires a verified publisher.
 
 Languages: Python, TypeScript and TSX, Rust, C#, Java, Go, Ruby and Ruby on
 Rails, PHP and Laravel, Dart and Flutter.

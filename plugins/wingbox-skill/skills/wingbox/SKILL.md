@@ -156,6 +156,10 @@ wingbox analyze <module-id>
 
 ## Command Reference
 
+The Claude directory edition provides this CLI workflow without MCP server
+setup. The full Wingbox plugin declares its local MCP server separately;
+its command table also includes the MCP setup row.
+
 | Command | Purpose | Example |
 |---|---|---|
 | `search "<pattern>" [--lines]` | Safe literal/`.*` search on graph; `--lines`: the facts as stored, with the source lines of `imports` and `refs` and the `built-from` fact | `search "operative.*service"` |
@@ -193,7 +197,6 @@ wingbox analyze <module-id>
 | `grep <text> [path-pattern] [--first N]` | The lines of the source files of the graph that hold a text, with file and line (200 a call, `--first` goes on); every character literal but `.*`, `^` first and `$` last | `grep "Basket is empty"` |
 | `query '<sexp>'` | Composable Scheme query | `query '(count (boundary "X"))'` |
 | `repl` | Interactive Scheme REPL | `repl` |
-| `wingbox mcp [--root DIR]` | Run these commands as tools of an MCP server on stdio (`build_graph`, `list_files`, `describe_module`, `read_source`, `search_source`, `find_definitions`, `find_usages`, `analyze_impact`, `list_dependencies`, `trace_calls`, `list_layers`, `check_boundaries`, `list_changes`, `query_graph`) for MCP clients | `claude mcp add wingbox -- wingbox mcp` |
 
 `impact` accepts ordinary file paths, several in one call.
 
