@@ -2795,3 +2795,46 @@ quick lookup, impact, usages and source. Impact returned checkout.py and
 test_pricing.py; usages returned their imports and calls; source returned
 the exact calculate_total definition. The source and account data of real
 users were not used. The already reviewed hosted ZIP remained byte-identical.
+
+## 2026-12-03 - Add bounded hosted marketplace acceptance
+
+A separate test runner binds the exact hosted ZIP SHA-256, three packaged
+skills and thirteen declared tools to explicit cases. Missing mappings or
+prerequisites fail; the default run is offline. The installed CLI builds a
+new invented pricing project, verifies impact and source, then checks a real
+function edit against a temporary Git commit. The hosted runner verifies the
+reviewer's synthetic three-file snapshot before one authorized build_graph.
+No code is uploaded automatically and no product implementation was copied.
+
+The first live run of package 0.19.4 passed 35 checks in 23.007 seconds. Its ZIP
+SHA-256 was c29185218b9e4fb86abf1434433881bcd0c936d230290cecaacae5d0ff890c33.
+All thirteen tools ran with schema and expected-fact assertions. Both legacy
+initialize and actual 2026-07-28 server/discover passed; fallback was not needed.
+The report preserves the module-level call fallback and the boundaries-not-
+checked result of the small fixture. Git history, source escape, malformed
+queries, invalid arguments and unauthorized calls were rejected, followed by
+a successful recovery query. Rejecting an account argument is not represented
+as a two-tenant isolation test, and protocol success is not model behavior.
+
+Nine offline tests passed with exact expected error codes, including endless
+SSE, cancellation, oversized responses, process-group teardown and a genuinely
+full stdout pipe. Total request/run deadlines and post-kill drain prevent
+indefinite waits. These lifecycle checks use controlled local transports;
+they do not claim remote worker teardown. LLM evidence is a separate hashed
+agent report. Receipts and credentials remain outside the repository. No
+metadata, plugin identity, OAuth client or package bytes changed.
+
+Wingbox impact preceded edits; new files had no graph nodes until refresh.
+The graph shows the I/O adapter reaching the live runner and offline tests;
+usages names their references, and the execution receipts prove the calls ran. The entrypoint
+and test file have no graph-recorded dependents. Commands: wingbox impact;
+wingbox analyze tests/e2e/test_marketplace; wingbox usages
+ tests/e2e/core.py::post_rpc and ::run_process. Strict mypy and Ruff passed.
+The reused test adapter and lifecycle tests retain their MPL-2.0 provenance
+and license under tests/e2e; the project's overall license is unchanged.
+
+The mandatory full repository suite passed: 1176 tests in 426.821 seconds,
+with two explicit skips. It ran with WINGBOX_JOBS=1 and the combined pinned
+requirements via uv run --no-project --with-requirements, then
+python -m unittest discover -s tests. The standalone nine-test E2E driver
+suite was verified separately. No product or package changes were needed.
