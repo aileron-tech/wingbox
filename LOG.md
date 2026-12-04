@@ -2838,3 +2838,33 @@ with two explicit skips. It ran with WINGBOX_JOBS=1 and the combined pinned
 requirements via uv run --no-project --with-requirements, then
 python -m unittest discover -s tests. The standalone nine-test E2E driver
 suite was verified separately. No product or package changes were needed.
+
+## 2026-12-04 - Include indexed variables in module analysis
+
+`analyze`, `quick` and MCP `describe_module` omitted Python module-level
+variables that `find_definitions` already returned. Module analysis now combines
+its regular entities with matching variable facts from the existing lazy sidecar
+reader. Source lines, ordering and entity counts use the same output path.
+The existing sidecar digest check still rejects stale facts.
+
+Three new regression tests failed before the change and passed afterward:
+target-module filtering through analyze/quick, stale-sidecar rejection, and an
+actual MCP build/find/describe sequence. JSON, human and S-expression CLI output
+also returned the fixture constant. Independent source review found no blocking
+issue. A bounded Linux hosted ZIP/build/find/describe probe reproduced the
+omission on the previous wheel and passed on the candidate wheel.
+
+The mandatory full suite passed: 1179 tests in 585.047 seconds, with two skips,
+using Python 3.12, WINGBOX_JOBS=1 and the combined pinned requirements. Existing
+benchmark ResourceWarnings and missing-sidecar warnings in synthetic graphs
+remain visible in the receipt; they were not suppressed. No published version,
+tool name, parameter schema or parser changed.
+
+Wingbox impact preceded the query edit and the new test file. The query's direct
+dependents were tests/output_trees.py and the Dart semantics, impact evidence,
+impact speed, layer guesses, PHP, Python loading, review fixes, review WP1/WP2/WP3,
+validation fixes and validation mark test modules; the full suite covers them.
+The new test had no graph node before creation. Graph review confirms it imports
+the real query and MCP helpers; the subprocess receipt proves the MCP path ran.
+README, skill, changelog and generated requirement/plugin documents are not
+source graph nodes. The requirement index and plugin copy were regenerated.

@@ -17,6 +17,9 @@
 
 ### Fixes
 
+- Module analysis and MCP `describe_module` now include indexed Python
+  module-level variables with their source lines and count them in the summary.
+
 - The Claude directory skill edition no longer instructs users or agents to
   add an undeclared MCP server. Its CLI code-graph workflow and the full
   plugin's declared MCP integration remain available.
