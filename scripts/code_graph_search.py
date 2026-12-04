@@ -2900,7 +2900,11 @@ def cmd_analyze(g: CodeGraph, module_id: str, show_all: bool = False) -> int:
         return 1
 
     target_file = _impact_file(g, nid)
-    ents = g.entities.get(nid, [])
+    ents = [
+        *g.entities.get(nid, []),
+        *(entity for variables in g.variables_by_name.values()
+          for entity in variables if entity.module == nid),
+    ]
     out_edges = g.edges_from.get(nid, [])
     in_edges = g.edges_to.get(nid, [])
 

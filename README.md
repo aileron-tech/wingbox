@@ -1484,7 +1484,7 @@ The server speaks protocol revision 2026-07-28 (requests with per-request
 |---|---|---|
 | `build_graph` | Build or refresh the code graph (`full`, `exclude_dirs`) | `build` |
 | `list_files` | The source files of the graph, all or those whose path matches (`pattern`) | `files` |
-| `describe_module` | One module in full; a keyword instead of a module describes the best match (`module`) | `analyze`, `quick` |
+| `describe_module` | One module in full, including indexed Python module-level variables; a keyword instead of a module describes the best match (`module`) | `analyze`, `quick` |
 | `read_source` | The numbered lines of a source file of the graph, of a range of it, or of one definition (`target`, `first`, `last`) | `source` |
 | `search_source` | The lines of the source files of the graph that hold a text, with file and line; in all files or those whose path matches, 200 matches a call (`pattern`, `path`, `first`) | `grep` |
 | `find_definitions` | Where a function, type or constant is defined; `name` may be a pattern with `.*` (`name`, `kind`: any, function, type) | `find_function`, `find_type`, `entity` |

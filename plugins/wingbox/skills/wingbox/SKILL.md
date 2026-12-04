@@ -166,7 +166,7 @@ its command table also includes the MCP setup row.
 | Command | Purpose | Example |
 |---|---|---|
 | `search "<pattern>" [--lines]` | Safe literal/`.*` search on graph; `--lines`: the facts as stored, with the source lines of `imports` and `refs` and the `built-from` fact | `search "operative.*service"` |
-| `analyze <id>` | Full module analysis (PRIMARY command); ends with the `(advice ...)` that concerns the module | `analyze drive/modules/drive/drive_schema` |
+| `analyze <id>` | Full module analysis, including indexed Python module-level variables (PRIMARY command); ends with the `(advice ...)` that concerns the module | `analyze drive/modules/drive/drive_schema` |
 | `quick <keyword>` | Search + analyze first match (shortcut) | `quick operatives` |
 | `boundary <id>` | Files to read for a change | `boundary operatives.service` |
 | `boundary <id> --files-only` | File paths only (compact) | `boundary operatives.service --files-only` |
