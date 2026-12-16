@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.21.0 - 2026-12-16
+
+### Features
+
+- **3-Surface Tracking System (`wingbox surfaces` and `wingbox inspect --check surfaces`).**
+  Extracts and cross-checks three deterministic architectural surfaces across TypeScript/JS,
+  Python, Go, Rust, SQL, Prisma, and OpenAPI using pure static analysis (stdlib only, zero
+  tree-sitter):
+  1. **Backend API Surface (`backend-api`)**: Express, Fastify, Hono, Next.js App/Pages Router,
+     FastAPI, Flask, Django, Go `net/http`/`gin`/`chi`/`echo`, Rust `axum`/`actix`, and OpenAPI
+     YAML/JSON specs.
+  2. **Frontend API Surface (`frontend-api`)**: `fetch(...)`, `axios.*(...)`, `$fetch(...)`,
+     `ky.*(...)`, and `apiClient.*(...)` with per-file base-URL constant and template-literal
+     resolution.
+  3. **Data Access Surface (`data-access`)**: SQL migrations, Prisma models, SQLAlchemy, GORM,
+     Diesel, Drizzle/TypeORM, SQL/ORM query table references, and filesystem I/O, plus Rust
+     capability detection (`scripts/architecture/capabilities.py`).
+  Adds per-service microservice scoping and three deterministic cross-surface inspections:
+  - `SURF001` (`orphan-frontend-call`): flags frontend API calls with no matching backend route
+    or OpenAPI endpoint (including closest backend routes in `hint`).
+  - `SURF002` (`surface-contract-impact`): when `--files` or `--diff` edits a backend route or
+    data-access schema/model file, reports exact dependent frontend callers or query files.
+  - `SURF003` (`data-access-leak`): flags data-access capabilities (`sql`, `db-client`,
+    `filesystem`) leaking into forbidden architecture layers and cross-service shared-DB queries.
+
+### Fixes
+
+- **C#/.NET static analysis, symbol queries, extension methods, and DI impact (#225).**
+  - Added C# symbol use-position walk (`csharp_use_positions`) and exact method spans (including
+    interface methods) for `usages`, `find_function`, `source`, and `diff_functions`.
+  - Added C# extension method (`this T ...`) dependency edges scoped to imported namespaces.
+  - Eliminated false-positive `IMPORTS` edges from namespace segments and PascalCase members.
+  - Indexed and resolved nested types (including deeply nested classes, enums, and interfaces).
+  - Propagated `impact` and `affected-tests` on C# implementations through implemented interfaces
+    (`:basis implements-interface`) without false positives from test fakes.
+  - Fixed `wingbox init` misclassification of `Interfaces/` as presentation `interface` layer and
+    deduplicated `(from, to, rule)` rows in `REPORT.md`.
+  - Updated `docs/assurance/known-limits.md`, `README.md`, and `REQ-DOC-013` to reflect C#
+    use-position support.
+
 ## 0.20.2 - 2026-12-16
 
 ### Fixes
