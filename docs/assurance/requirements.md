@@ -6,7 +6,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 
 1193 tests carry a requirement id, each its own, in 47 areas.
 
-35 tests carry no requirement id:
+48 tests carry no requirement id:
 
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_parse_and_roundtrip_formal_arch_schema`
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_pin_requires_non_empty_reason`
@@ -24,6 +24,19 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_arch_core_gaps.py::FormalArchEvaluatorsTest::test_cross_part_forbid_and_closed_allow_rules`
 - `tests/test_arch_core_gaps.py::FormalArchEvaluatorsTest::test_public_exports_deep_import_with_remediation_hint`
 - `tests/test_arch_core_gaps.py::FormalArchEvaluatorsTest::test_acyclic_scc_enforcement_and_cycle_ratchet`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayEndToEndPolyglotTest::test_typescript_files_overlay_catches_arch002_and_tsconfig_alias`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayEndToEndPolyglotTest::test_python_files_overlay_catches_arch002_including_namespace_package`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayEndToEndPolyglotTest::test_go_files_overlay_catches_arch002_single_and_block_imports`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayEndToEndPolyglotTest::test_rust_files_overlay_catches_arch002_with_lifetimes_nested_use_and_workspace`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayEndToEndPolyglotTest::test_rust_workspace_cross_crate_overlay_catches_arch002`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_cpp_overlay`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_java_overlay`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_csharp_overlay`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_ruby_overlay`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_php_overlay_psr4`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_dart_overlay_pubspec`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_pascal_overlay`
+- `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_overlay_imports_loads_zero_tree_sitter_modules`
 - `tests/test_inspections.py::TestFileClassificationTest::test_identifies_cross_language_test_files`
 - `tests/test_inspections.py::TestFileClassificationTest::test_avoids_false_positives_on_source_and_support_files`
 - `tests/test_inspections.py::PureBarrelInspectionTest::test_typescript_barrel_detects_missing_sibling_with_disk_refinement`

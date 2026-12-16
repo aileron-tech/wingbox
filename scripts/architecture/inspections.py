@@ -599,7 +599,12 @@ def _rs_barrel_reexported_siblings(
     sibling_by_stem: Mapping[str, str],
 ) -> tuple[bool, set[str]]:
     """Return `(is_public_barrel, wired_siblings)` from a Rust `mod.rs`."""
-    cleaned = _strip_c_comments_preserve_lines(barrel_text)
+    cleaned = _strip_c_comments_preserve_lines(
+        barrel_text,
+        single_quote_char_literal=True,
+        backtick_escapes=False,
+        rust_raw_strings=True,
+    )
     has_pub = False
     wired: set[str] = set()
     for match in _RS_MOD_RE.finditer(cleaned):

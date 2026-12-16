@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.20.2 - 2026-12-16
+
+### Fixes
+
+- **Polyglot `--files` / `--diff` overlay for `wingbox arch check`.** Extracted a dedicated
+  zero-tree-sitter polyglot overlay import resolver (`scripts/architecture/overlay_imports.py`)
+  so `wingbox arch check --files <file> --no-refresh` and `--diff` accurately resolve local
+  imports across all Wingbox-supported languages (TypeScript/JavaScript with `tsconfig.json`
+  `paths`/`baseUrl`, Python including PEP 420 namespace packages and multiline imports, Go via
+  `go.mod` module resolution for single and block imports, Rust via `Cargo.toml` workspace/crate
+  resolution with deepest-prefix module lookup, nested use-trees, lifetimes/raw strings, inline
+  `mod` scoping, and inline qualified paths, plus C/C++, Java, C#, Ruby, PHP PSR-4, Dart
+  `pubspec.yaml`, and Pascal).
+- **Exact overlay line numbers and path normalization.** Fixed regex line-start matching across
+  blank lines so reported violation line numbers match the exact import line, and resolved
+  `--files` paths with `realpath` and `cwd` fallback.
+- **Rust `mod.rs` barrel comment stripping.** Preserved Rust lifetimes and raw strings when
+  stripping comments in `wingbox inspect` (`barrel-export`).
+
 ## 0.20.1 - 2026-12-16
 
 ### Changes

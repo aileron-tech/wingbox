@@ -47,6 +47,13 @@ from .config import (
 from .detect import is_test_file
 from .facts import BASELINE_FILE
 from .library import load_library
+from .overlay_imports import (
+    GraphEdge,
+    OverlayContext,
+    discover_workspace_packages as _discover_workspace_packages,
+    extract_overlay_edges,
+    strip_c_comments_preserve_lines as _strip_c_comments_preserve_lines,
+)
 from .plan import detect_plan
 from .repository import list_files, text_reader
 from .sexp import keyword, parse as parse_sexp_line, q
@@ -227,20 +234,6 @@ class NodeArchInfo:
     rank: Optional[int]
     role: str  # source | test | composition-root | entrypoint | external
     tags: frozenset[str]
-
-
-@dataclass(frozen=True)
-class GraphEdge:
-    source: str
-    target: str
-    line: int = 1
-    column: int = 1
-    end_line: int = 1
-    end_column: int = 1
-    specifier: str = ""
-    kind: str = "import"  # import | type | re-export
-    type_only: bool = False
-    is_mock: bool = False
 
 
 @dataclass(frozen=True)
@@ -644,311 +637,6 @@ def build_node_arch_map(
             tags=tags,
         )
     return result
-
-
-# ---------------------------------------------------------------------------
-# Fast overlay import extractor (pure Python, zero tree-sitter import)
-# ---------------------------------------------------------------------------
-
-_TS_IMPORT_RE = re.compile(
-    r"""^\s*(?P<kind>import|export)\s+(?:(?P<type>type)\s+)?(?:[^'"]*?\s+from\s+)?['"](?P<spec>[^'"]+)['"]""",
-    re.MULTILINE,
-)
-_TS_REQUIRE_RE = re.compile(r"""\brequire\s*\(\s*['"](?P<spec>[^'"]+)['"]\s*\)""")
-_TS_MOCK_RE = re.compile(r"""\b(?:vi|jest)\.mock\s*\(\s*['"](?P<spec>[^'"]+)['"]""")
-_PY_FROM_RE = re.compile(r"""^\s*from\s+(?P<mod>\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\s+(?P<names>[^\n#]+)""", re.MULTILINE)
-_PY_IMPORT_RE = re.compile(r"""^\s*import\s+(?P<mod>[A-Za-z0-9_.]+)""", re.MULTILINE)
-_GO_IMPORT_SINGLE_RE = re.compile(r"""^\s*import\s+(?:[A-Za-z0-9_.]+\s+)?["'](?P<spec>[^"']+)["']""", re.MULTILINE)
-_GO_IMPORT_BLOCK_RE = re.compile(r"""import\s*\((?P<body>[^)]*)\)""", re.MULTILINE | re.DOTALL)
-_RUST_USE_RE = re.compile(r"""^\s*(?:pub\s+)?use\s+(?P<spec>[A-Za-z0-9_:]+)(?:::\{[^}]*\})?\s*;""", re.MULTILINE)
-
-
-def _strip_c_comments_preserve_lines(text: str) -> str:
-    """Replace // and /* */ comments with spaces while keeping line/col offsets intact."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_str: Optional[str] = None
-    while i < n:
-        ch = text[i]
-        if in_str is not None:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == in_str:
-                in_str = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            in_str = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            out.append("  ")
-            i += 2
-            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                out.append("  ")
-                i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _line_col_at(text: str, offset: int) -> tuple[int, int]:
-    line = text.count("\n", 0, offset) + 1
-    last_nl = text.rfind("\n", 0, offset)
-    col = offset - last_nl
-    return line, col
-
-
-def _discover_workspace_packages(root: str) -> dict[str, tuple[str, str]]:
-    """Map npm package name -> (package_dir_rel, main_entry_rel)."""
-    mapping: dict[str, tuple[str, str]] = {}
-    root_path = Path(root)
-    candidates = [root_path / "package.json"]
-    for sub in ("packages", "apps", "applications", "services", "libs", "modules"):
-        sub_dir = root_path / sub
-        if sub_dir.is_dir():
-            for child in sorted(sub_dir.iterdir()):
-                pj = child / "package.json"
-                if pj.is_file():
-                    candidates.append(pj)
-    for pj in candidates:
-        if not pj.is_file():
-            continue
-        try:
-            data = json.loads(pj.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        name = data.get("name")
-        if not isinstance(name, str) or not name.strip():
-            continue
-        rel_dir = os.path.relpath(str(pj.parent), root).replace(os.sep, "/")
-        if rel_dir == ".":
-            rel_dir = ""
-        entry = ""
-        for field in ("source", "main", "module", "types"):
-            val = data.get(field)
-            if isinstance(val, str) and val.strip():
-                cand = os.path.normpath(os.path.join(rel_dir, val)).replace(os.sep, "/")
-                if (root_path / cand).is_file():
-                    entry = cand
-                    break
-        if not entry:
-            for barrel in _BARREL_NAMES:
-                cand = f"{rel_dir}/{barrel}" if rel_dir else barrel
-                if (root_path / cand).is_file():
-                    entry = cand
-                    break
-        mapping[name] = (rel_dir, entry)
-    return mapping
-
-
-def _resolve_ts_specifier(
-    root: str,
-    source_file: str,
-    specifier: str,
-    known_files: set[str],
-    ws_packages: Mapping[str, tuple[str, str]],
-) -> str:
-    """Resolve a TS/JS import specifier to a repo-relative path or `pkg:npm/<name>`."""
-    root_path = Path(root)
-
-    def _probe(base_rel: str) -> Optional[str]:
-        norm = os.path.normpath(base_rel).replace(os.sep, "/").lstrip("./")
-        if norm.startswith(".."):
-            return None
-        candidates = [norm]
-        # ESM .js -> .ts mapping
-        if norm.endswith(".js"):
-            stem = norm[:-3]
-            candidates.extend([stem + ".ts", stem + ".tsx"])
-        elif norm.endswith(".mjs"):
-            candidates.append(norm[:-4] + ".mts")
-        for ext in _TS_EXTENSIONS:
-            candidates.append(norm + ext)
-        for ext in _TS_EXTENSIONS:
-            candidates.append(f"{norm}/index{ext}")
-        for cand in candidates:
-            if cand in known_files or (root_path / cand).is_file():
-                return cand
-        return None
-
-    if specifier.startswith("."):
-        src_dir = os.path.dirname(source_file)
-        hit = _probe(os.path.join(src_dir, specifier))
-        if hit:
-            return hit
-        return os.path.normpath(os.path.join(src_dir, specifier)).replace(os.sep, "/")
-
-    # Check workspace packages (exact or subpath)
-    for pkg_name, (pkg_dir, pkg_entry) in sorted(ws_packages.items(), key=lambda kv: -len(kv[0])):
-        if specifier == pkg_name:
-            return pkg_entry or (f"{pkg_dir}/src/index.ts" if pkg_dir else "src/index.ts")
-        if specifier.startswith(pkg_name + "/"):
-            sub = specifier[len(pkg_name) + 1:]
-            for base in (f"{pkg_dir}/{sub}", f"{pkg_dir}/src/{sub}"):
-                hit = _probe(base.lstrip("/"))
-                if hit:
-                    return hit
-            return f"{pkg_dir}/{sub}".lstrip("/")
-
-    # External npm package
-    parts = specifier.split("/")
-    if specifier.startswith("@") and len(parts) >= 2:
-        pkg_id = f"{parts[0]}/{parts[1]}"
-    else:
-        pkg_id = parts[0]
-    return f"pkg:npm/{pkg_id}"
-
-
-def _resolve_py_specifier(root: str, source_file: str, mod_spec: str, known_files: set[str]) -> str:
-    root_path = Path(root)
-    if mod_spec.startswith("."):
-        dots = len(mod_spec) - len(mod_spec.lstrip("."))
-        rest = mod_spec[dots:]
-        base = os.path.dirname(source_file)
-        for _ in range(dots - 1):
-            base = os.path.dirname(base)
-        rel = os.path.join(base, *rest.split(".")) if rest else base
-        for cand in (f"{rel}.py", f"{rel}/__init__.py"):
-            norm = os.path.normpath(cand).replace(os.sep, "/").lstrip("./")
-            if norm in known_files or (root_path / norm).is_file():
-                return norm
-        return os.path.normpath(rel).replace(os.sep, "/").lstrip("./")
-
-    rel = mod_spec.replace(".", "/")
-    for prefix in ("", "src/"):
-        for cand in (f"{prefix}{rel}.py", f"{prefix}{rel}/__init__.py"):
-            if cand in known_files or (root_path / cand).is_file():
-                return cand
-    top = mod_spec.split(".", 1)[0]
-    return f"pkg:pypi/{top}"
-
-
-def extract_overlay_edges(
-    root: str,
-    source_file: str,
-    known_files: set[str],
-    ws_packages: Mapping[str, tuple[str, str]],
-) -> list[GraphEdge]:
-    """Fast pure-Python import extractor for a single file on disk (with line/col)."""
-    full = os.path.join(root, source_file)
-    try:
-        text = Path(full).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-
-    ext = os.path.splitext(source_file)[1].lower()
-    edges: list[GraphEdge] = []
-
-    if ext in _TS_EXTENSIONS:
-        cleaned = _strip_c_comments_preserve_lines(text)
-        mocked_specs = {m.group("spec") for m in _TS_MOCK_RE.finditer(cleaned)}
-        for m in _TS_IMPORT_RE.finditer(cleaned):
-            spec = m.group("spec")
-            line, col = _line_col_at(cleaned, m.start())
-            end_line, end_col = _line_col_at(cleaned, m.end())
-            is_type = bool(m.group("type"))
-            ekind = "re-export" if m.group("kind") == "export" else ("type" if is_type else "import")
-            target = _resolve_ts_specifier(root, source_file, spec, known_files, ws_packages)
-            edges.append(GraphEdge(
-                source=source_file, target=target, line=line, column=col,
-                end_line=end_line, end_column=end_col, specifier=spec,
-                kind=ekind, type_only=is_type, is_mock=spec in mocked_specs,
-            ))
-        for m in _TS_REQUIRE_RE.finditer(cleaned):
-            spec = m.group("spec")
-            line, col = _line_col_at(cleaned, m.start())
-            end_line, end_col = _line_col_at(cleaned, m.end())
-            target = _resolve_ts_specifier(root, source_file, spec, known_files, ws_packages)
-            edges.append(GraphEdge(
-                source=source_file, target=target, line=line, column=col,
-                end_line=end_line, end_column=end_col, specifier=spec,
-                kind="import", type_only=False, is_mock=spec in mocked_specs,
-            ))
-    elif ext == ".py":
-        in_type_checking = False
-        tc_indent = -1
-        for lineno, raw_line in enumerate(text.splitlines(), start=1):
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(raw_line) - len(raw_line.lstrip(" "))
-            if re.match(r"^if\s+(?:typing\.)?TYPE_CHECKING\s*:", stripped):
-                in_type_checking = True
-                tc_indent = indent
-                continue
-            if in_type_checking and indent <= tc_indent:
-                in_type_checking = False
-            m_from = _PY_FROM_RE.match(raw_line)
-            if m_from:
-                spec = m_from.group("mod")
-                target = _resolve_py_specifier(root, source_file, spec, known_files)
-                edges.append(GraphEdge(
-                    source=source_file, target=target, line=lineno, column=indent + 1,
-                    end_line=lineno, end_column=len(raw_line) + 1, specifier=spec,
-                    kind="type" if in_type_checking else "import", type_only=in_type_checking,
-                ))
-                continue
-            m_imp = _PY_IMPORT_RE.match(raw_line)
-            if m_imp:
-                spec = m_imp.group("mod")
-                target = _resolve_py_specifier(root, source_file, spec, known_files)
-                edges.append(GraphEdge(
-                    source=source_file, target=target, line=lineno, column=indent + 1,
-                    end_line=lineno, end_column=len(raw_line) + 1, specifier=spec,
-                    kind="type" if in_type_checking else "import", type_only=in_type_checking,
-                ))
-    elif ext == ".go":
-        cleaned = _strip_c_comments_preserve_lines(text)
-        for m in _GO_IMPORT_SINGLE_RE.finditer(cleaned):
-            spec = m.group("spec")
-            line, col = _line_col_at(cleaned, m.start())
-            edges.append(GraphEdge(
-                source=source_file, target=f"pkg:go/{spec}", line=line, column=col,
-                end_line=line, end_column=col + len(spec), specifier=spec,
-            ))
-        for m in _GO_IMPORT_BLOCK_RE.finditer(cleaned):
-            body = m.group("body")
-            base_offset = m.start("body")
-            for sm in re.finditer(r'["\']([^"\']+)["\']', body):
-                spec = sm.group(1)
-                line, col = _line_col_at(cleaned, base_offset + sm.start())
-                edges.append(GraphEdge(
-                    source=source_file, target=f"pkg:go/{spec}", line=line, column=col,
-                    end_line=line, end_column=col + len(spec), specifier=spec,
-                ))
-    elif ext == ".rs":
-        cleaned = _strip_c_comments_preserve_lines(text)
-        for m in _RUST_USE_RE.finditer(cleaned):
-            spec = m.group("spec")
-            line, col = _line_col_at(cleaned, m.start())
-            if spec.startswith("crate::"):
-                rel = "src/" + spec[len("crate::"):].replace("::", "/")
-                target = next((c for c in (f"{rel}.rs", f"{rel}/mod.rs") if c in known_files), f"pkg:cargo/{spec}")
-            else:
-                target = f"pkg:cargo/{spec.split('::', 1)[0]}"
-            edges.append(GraphEdge(
-                source=source_file, target=target, line=line, column=col,
-                end_line=line, end_column=col + len(spec), specifier=spec,
-            ))
-
-    return edges
 
 
 # ---------------------------------------------------------------------------
@@ -1582,6 +1270,26 @@ def _git_diff_files(root: str, diff_ref: str) -> list[str]:
     return sorted(files)
 
 
+def _to_overlay_rel(abs_root: str, path_arg: str, cwd: Optional[str] = None) -> str:
+    """Resolve `path_arg` (repo-relative, cwd-relative, or absolute) to repo-relative POSIX path."""
+    if os.path.isabs(path_arg):
+        rel = os.path.relpath(os.path.realpath(path_arg), os.path.realpath(abs_root))
+    else:
+        root_cand = os.path.normpath(os.path.join(abs_root, path_arg))
+        if os.path.exists(root_cand) or cwd is None:
+            rel = os.path.relpath(root_cand, abs_root)
+        else:
+            cwd_cand = os.path.normpath(os.path.join(cwd, path_arg))
+            if os.path.exists(cwd_cand):
+                rel = os.path.relpath(os.path.realpath(cwd_cand), os.path.realpath(abs_root))
+            else:
+                rel = path_arg
+    cleaned = rel.replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
 def check_arch(
     root: str,
     *,
@@ -1590,6 +1298,7 @@ def check_arch(
     strict: bool = False,
     today: Optional[str] = None,
     arch_config: Optional[ArchConfig] = None,
+    cwd: Optional[str] = None,
 ) -> ArchCheckResult:
     """Run formal architecture verification on `root` (full or `--files` / `--diff` overlay)."""
     t0 = time.perf_counter()
@@ -1634,9 +1343,10 @@ def check_arch(
         checked_set = set()
         if files:
             for f in files:
-                rel = os.path.relpath(os.path.abspath(os.path.join(abs_root, f)), abs_root).replace(os.sep, "/")
+                rel = _to_overlay_rel(abs_root, f, cwd=cwd)
                 checked_set.add(rel)
-                overlay_files.append(rel)
+                if rel not in overlay_files:
+                    overlay_files.append(rel)
         if diff_ref is not None:
             for f in _git_diff_files(abs_root, diff_ref):
                 checked_set.add(f)
@@ -1645,12 +1355,12 @@ def check_arch(
 
     # Apply fast in-memory overlay for touched files on disk
     if overlay_files:
-        ws_packages = _discover_workspace_packages(abs_root)
         overlay_set = set(overlay_files)
         known_files.update(overlay_set)
+        overlay_ctx = OverlayContext(root=abs_root, known_files=known_files)
         edges = [e for e in edges if e.source not in overlay_set]
         for rel in overlay_files:
-            edges.extend(extract_overlay_edges(abs_root, rel, known_files, ws_packages))
+            edges.extend(extract_overlay_edges(abs_root, rel, known_files, context=overlay_ctx))
             full_p = os.path.join(abs_root, rel)
             if os.path.isfile(full_p):
                 try:

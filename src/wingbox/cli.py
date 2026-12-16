@@ -2115,7 +2115,7 @@ def _arch_command(args: list[str], cwd: str) -> int:
             _refresh_before_query(["arch", *rest], cwd)
 
         result = arch_engine.check_arch(
-            root, files=files, diff_ref=diff_ref, strict=strict,
+            root, files=files, diff_ref=diff_ref, strict=strict, cwd=cwd,
         )
         out_fmt = fmt or "sexp"
         if out_fmt == "json":
