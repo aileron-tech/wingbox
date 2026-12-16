@@ -47,6 +47,10 @@
                                             Evaluate formal architecture rules (allow/forbid/layers/public_exports/acyclic/required)
     wingbox arch ratchet [--root DIR] [--shrink]
                                             Remove resolved stale entries from .wingbox/baseline.sexp
+    wingbox inspect [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--check NAME] [--min-coverage FLOAT] [--strict] [--format sexp|json|human] [--no-refresh]
+                                            Run static code-graph inspections (barrel/sibling export check INSP001)
+    wingbox affected-tests [FILE ...] [--root DIR] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp|json|human] [--no-refresh]
+                                            Return direct and transitive test files affected by edited source files
     wingbox hook pre-search                 The Claude Code PreToolUse hook (reads the hook input on stdin)
     wingbox hook dirty                      The Claude Code PostToolUse hook on Edit and Write: marks the
                                             changed file so the graph is refreshed before its next use
@@ -2135,6 +2139,254 @@ def _arch_command(args: list[str], cwd: str) -> int:
     return 2
 
 
+INSPECT_USAGE = """usage: wingbox inspect [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--check NAME] [--min-coverage FLOAT] [--strict] [--format sexp|json|human] [--no-refresh]
+
+Run static code-graph inspections (barrel/sibling export check INSP001).
+
+  PATH / --files PATH ...  Restrict findings to these files (or their directory barrels)
+  --diff [REF]             Inspect files changed against REF (default HEAD)
+  --check NAME             Run only the named inspection (barrel-export); repeatable
+  --min-coverage FLOAT     Minimum sibling barrel coverage ratio in (0, 1] (default 0.5)
+  --strict                 Exit 1 when any finding is reported
+  --format FMT             Output format: sexp (default), json, or human (or --json/--sexp/--human)
+  --root DIR               Project root directory (default: nearest .wingbox/)
+  --no-refresh             Skip automatic graph refresh before inspecting"""
+
+
+AFFECTED_TESTS_USAGE = """usage: wingbox affected-tests [FILE ...] [--root DIR] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp|json|human] [--no-refresh]
+
+Query reverse dependencies in the code graph and return affected test files sorted deterministically (direct vs transitive).
+
+  FILE / --files FILE ...  Edited source file path(s) to trace reverse dependencies from
+  --diff [REF]             Use files changed against REF (default HEAD)
+  --depth N                Maximum reverse dependency depth (0 = unlimited, default 0; 1 = direct only)
+  --format FMT             Output format: sexp (default), json, or human (or --json/--sexp/--human)
+  --root DIR               Project root directory (default: nearest .wingbox/)
+  --no-refresh             Skip automatic graph refresh before querying"""
+
+
+def _parse_output_format(rest: list[str], prefix: str) -> tuple[Optional[str], int]:
+    """Parse --format / --json / --sexp / --human from `rest`; returns (fmt_or_None, error_code)."""
+    fmt: Optional[str] = None
+    for idx, tok in enumerate(rest):
+        if tok == "--format":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --format requires a value (json, sexp, or human)", file=sys.stderr)
+                return None, 2
+            fmt = rest[idx + 1]
+        elif tok == "--json":
+            fmt = "json"
+        elif tok == "--sexp":
+            fmt = "sexp"
+        elif tok == "--human":
+            fmt = "human"
+    if fmt is not None and fmt not in ("json", "sexp", "human"):
+        print(f"[{prefix}] ERROR: unknown --format {fmt!r} (expected json, sexp, or human)", file=sys.stderr)
+        return None, 2
+    return fmt, 0
+
+
+def _inspect_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox inspect`."""
+    if any(a in ("-h", "--help", "help") for a in rest):
+        print(INSPECT_USAGE)
+        return 0
+
+    fmt, fmt_err = _parse_output_format(rest, "wingbox inspect")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    files: Optional[list[str]] = None
+    diff_ref: Optional[str] = None
+    checks: list[str] = []
+    min_coverage = 0.5
+    strict = False
+    no_refresh = False
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox inspect] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--strict":
+            strict = True
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--check":
+            if idx + 1 >= len(rest):
+                print("[wingbox inspect] ERROR: --check requires an inspection name", file=sys.stderr)
+                return 2
+            checks.append(rest[idx + 1])
+            idx += 2
+            continue
+        if tok == "--min-coverage":
+            if idx + 1 >= len(rest):
+                print("[wingbox inspect] ERROR: --min-coverage requires a float in (0, 1]", file=sys.stderr)
+                return 2
+            try:
+                min_coverage = float(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox inspect] ERROR: invalid --min-coverage {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok == "--files":
+            if files is None:
+                files = []
+            idx += 1
+            while idx < len(rest) and not rest[idx].startswith("-"):
+                files.append(rest[idx])
+                idx += 1
+            continue
+        if tok == "--diff":
+            if idx + 1 < len(rest) and not rest[idx + 1].startswith("-"):
+                diff_ref = rest[idx + 1]
+                idx += 2
+            else:
+                diff_ref = "HEAD"
+                idx += 1
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox inspect] ERROR: unknown option {tok!r}\n{INSPECT_USAGE}", file=sys.stderr)
+            return 2
+        if files is None:
+            files = []
+        files.append(tok)
+        idx += 1
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["inspect", "--root", root], cwd)
+
+    load_script("architecture")
+    from architecture import inspections
+
+    result = inspections.run_inspect(
+        root,
+        files=files,
+        diff_ref=diff_ref,
+        checks=checks or None,
+        min_coverage=min_coverage,
+        strict=strict,
+        cwd=cwd,
+    )
+    out_fmt = fmt or "sexp"
+    if out_fmt == "json":
+        print(inspections.format_inspect_json(result))
+    elif out_fmt == "human":
+        print(inspections.format_inspect_human(result))
+    else:
+        print(inspections.format_inspect_sexp(result))
+    return result.exit_code
+
+
+def _affected_tests_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox affected-tests`."""
+    if not rest or any(a in ("-h", "--help", "help") for a in rest):
+        print(AFFECTED_TESTS_USAGE)
+        return 0 if rest else 2
+
+    fmt, fmt_err = _parse_output_format(rest, "wingbox affected-tests")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    files: list[str] = []
+    diff_ref: Optional[str] = None
+    max_depth = 0
+    no_refresh = False
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox affected-tests] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--depth":
+            if idx + 1 >= len(rest):
+                print("[wingbox affected-tests] ERROR: --depth requires an integer >= 0", file=sys.stderr)
+                return 2
+            try:
+                max_depth = int(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox affected-tests] ERROR: invalid --depth {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok == "--files":
+            idx += 1
+            while idx < len(rest) and not rest[idx].startswith("-"):
+                files.append(rest[idx])
+                idx += 1
+            continue
+        if tok == "--diff":
+            if idx + 1 < len(rest) and not rest[idx + 1].startswith("-"):
+                diff_ref = rest[idx + 1]
+                idx += 2
+            else:
+                diff_ref = "HEAD"
+                idx += 1
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox affected-tests] ERROR: unknown option {tok!r}\n{AFFECTED_TESTS_USAGE}", file=sys.stderr)
+            return 2
+        files.append(tok)
+        idx += 1
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["affected-tests", "--root", root], cwd)
+
+    load_script("architecture")
+    from architecture import inspections
+
+    result = inspections.run_affected_tests(
+        root,
+        files=files or None,
+        diff_ref=diff_ref,
+        max_depth=max_depth,
+        cwd=cwd,
+    )
+    out_fmt = fmt or "sexp"
+    if out_fmt == "json":
+        print(inspections.format_affected_tests_json(result))
+    elif out_fmt == "human":
+        print(inspections.format_affected_tests_human(result))
+    else:
+        print(inspections.format_affected_tests_sexp(result))
+    return result.exit_code
+
+
 def _run(argv: Optional[list[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -2171,6 +2423,10 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _init(rest, cwd)
     if command == "arch":
         return _arch_command(rest, cwd)
+    if command == "inspect":
+        return _inspect_command(rest, cwd)
+    if command == "affected-tests":
+        return _affected_tests_command(rest, cwd)
     if command in _ARCHITECTURE_COMMANDS:
         # They read the graph like the query commands: bring it up to date first, or say it is stale.
         _refresh_before_query([command, *rest], cwd)

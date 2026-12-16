@@ -6,7 +6,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 
 1193 tests carry a requirement id, each its own, in 47 areas.
 
-16 tests carry no requirement id:
+35 tests carry no requirement id:
 
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_parse_and_roundtrip_formal_arch_schema`
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_pin_requires_non_empty_reason`
@@ -24,6 +24,25 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_arch_core_gaps.py::FormalArchEvaluatorsTest::test_cross_part_forbid_and_closed_allow_rules`
 - `tests/test_arch_core_gaps.py::FormalArchEvaluatorsTest::test_public_exports_deep_import_with_remediation_hint`
 - `tests/test_arch_core_gaps.py::FormalArchEvaluatorsTest::test_acyclic_scc_enforcement_and_cycle_ratchet`
+- `tests/test_inspections.py::TestFileClassificationTest::test_identifies_cross_language_test_files`
+- `tests/test_inspections.py::TestFileClassificationTest::test_avoids_false_positives_on_source_and_support_files`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_typescript_barrel_detects_missing_sibling_with_disk_refinement`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_typescript_non_exporting_entrypoint_is_not_flagged`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_typescript_implementation_index_using_siblings_internally_is_not_flagged`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_python_implementation_init_is_not_flagged`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_selective_facade_below_min_coverage_is_not_flagged`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_python_init_barrel_and_private_module_exclusion`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_rust_mod_rs_barrel`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_pure_graph_fallback_without_disk_reader`
+- `tests/test_inspections.py::PureBarrelInspectionTest::test_commonjs_barrel_and_target_file_filtering`
+- `tests/test_inspections.py::PureAffectedTestsQueryTest::test_direct_and_transitive_deterministic_sorting_and_cycles`
+- `tests/test_inspections.py::PureAffectedTestsQueryTest::test_depth_cap_limits_hops`
+- `tests/test_inspections.py::PureAffectedTestsQueryTest::test_multiple_inputs_merge_sources_and_keep_shortest_distance`
+- `tests/test_inspections.py::PureAffectedTestsQueryTest::test_paired_header_expansion_for_cpp`
+- `tests/test_inspections.py::InspectionsCliEndToEndTest::test_inspect_workspace_polyglot_json_sexp_human_and_strict`
+- `tests/test_inspections.py::InspectionsCliEndToEndTest::test_inspect_files_live_overlay_and_resolution`
+- `tests/test_inspections.py::InspectionsCliEndToEndTest::test_affected_tests_direct_and_transitive_json_sexp_human`
+- `tests/test_inspections.py::InspectionsCliEndToEndTest::test_affected_tests_diff_and_error_handling`
 
 | Area | Requirements | Tests | Test files |
 |---|---:|---:|---|
