@@ -247,7 +247,19 @@ def score_style(style: Style, files: tuple[str, ...], settings: MatchSettings = 
         patterns = [pattern.lower() for pattern in group.files]
         for i, f in enumerate(files):
             segments = f.split("/")
-            matched = [s for s in segments[:-1] if s in matches and matches[s].role == group.id]
+            folders_only = segments[:-1]
+            matched = []
+            for idx, s in enumerate(folders_only):
+                if s not in matches or matches[s].role != group.id:
+                    continue
+                if group.id == "interface" and normalise(s) in ("interface", "interfaces"):
+                    if any(
+                        (above in matches and matches[above].role in ("domain", "application"))
+                        or normalise(above) in ("common", "commons", "shared")
+                        for above in folders_only[:idx]
+                    ):
+                        continue
+                matched.append(s)
             if matched:
                 group_hits.add(i)
                 folders[matched[-1]] += 1

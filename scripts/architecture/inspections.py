@@ -1071,9 +1071,11 @@ def _reverse_adjacency_from_graph(graph: Any) -> tuple[dict[str, str], dict[str,
     paired: dict[str, list[str]] = {}
     for nid in graph.nodes:
         headers = _cgs.paired_headers(graph, nid)
-        if headers:
+        interfaces = _cgs.implemented_interfaces(graph, nid)
+        extra = [*headers, *interfaces]
+        if extra:
             src_file = nid_to_file[nid]
-            paired[src_file] = [nid_to_file[h] for h in headers if h in nid_to_file]
+            paired[src_file] = [nid_to_file[h] for h in extra if h in nid_to_file]
 
     return nid_to_file, rev_adj, paired
 

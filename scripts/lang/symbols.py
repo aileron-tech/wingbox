@@ -20,6 +20,8 @@ _SEPARATORS: dict[str, Optional[str]] = {
     "python": ".", "rust": "::", "typescript": None, "tsx": None, "javascript": None,
     # C and C++: an include is a glob import of the included file; a namespace is not a module.
     "cpp": None, "c": None,
+    # C#: namespaces span files; BoundCSharpLanguage resolves in-scope types, qualified names, and extension methods.
+    "csharp": None,
 }
 # Languages whose only import is the inclusion of a whole file: no name is renamed or hidden on the way,
 # so what a name means behind the includes is decided by the files they reach, not by the route to them.
@@ -468,6 +470,47 @@ class SymbolIndex:
             ref = ModuleRef(name, result.path, "rust")
             if self.module_id(ref) is not None:
                 return ref
+        if result.language == "csharp":
+            target_mod = self.module_id(ModuleRef(f"@scope:{name}", result.path, "csharp"))
+            if target_mod is not None:
+                return self._csharp_symbol(target_mod, name)
+        return None
+
+    def _csharp_symbol(self, target_mod: str, name: str) -> Optional[Symbol]:
+        """Find the C# type entity in `target_mod` matching `name` (simple, nested, or fully-qualified)."""
+        self._touch(("m", target_mod))
+        entities = self._entities.get(target_mod, {})
+        if not entities:
+            return None
+        parts = name.split(".")
+        for start in range(len(parts)):
+            candidate = ".".join(parts[start:])
+            entity = entities.get(candidate)
+            if entity is not None and entity.get("kind") != "function":
+                return Symbol(target_mod, candidate)
+        suffix = f".{parts[-1]}"
+        matches = [
+            ename for ename, entity in entities.items()
+            if entity.get("kind") != "function" and ename.endswith(suffix)
+        ]
+        if len(matches) == 1:
+            return Symbol(target_mod, matches[0])
+        return None
+
+    def _csharp_extension_owner(self, module: str, member: str) -> Optional[Symbol]:
+        """The static class declaring an in-scope C# extension method `member`, when unique."""
+        result = self._results[module]
+        ext_mod = self.module_id(ModuleRef(f"@ext:{member}", result.path, "csharp"))
+        if ext_mod is None:
+            return None
+        self._touch(("m", ext_mod))
+        owners = [
+            entity["name"]
+            for entity in self._entities.get(ext_mod, {}).values()
+            if entity.get("kind") == "class" and member in entity.get("methods", [])
+        ]
+        if owners:
+            return Symbol(ext_mod, sorted(owners)[0])
         return None
 
     def _member_owner(self, module: str, name: str, member: str) -> Optional[Symbol]:
@@ -527,6 +570,13 @@ class SymbolIndex:
 
     def _walk(self, module: str, path: list[str], start: Optional[ModuleRef] = None) -> Optional[Target]:
         """What path names in the scope of module, or inside the module start when one is given."""
+        if start is None and len(path) >= 2 and self._results[module].language == "csharp":
+            dotted = ".".join(path)
+            target_mod = self.module_id(ModuleRef(f"@type:{dotted}", self._results[module].path, "csharp"))
+            if target_mod is not None:
+                found = self._csharp_symbol(target_mod, dotted)
+                if found is not None:
+                    return found
         current: Optional[Target] = start if start is not None else self._head(module, path[0])
         for segment in path if start is not None else path[1:]:
             if not isinstance(current, ModuleRef):
@@ -537,20 +587,25 @@ class SymbolIndex:
     def resolve_member(self, module: str, use: UsePayload) -> Optional[ResolvedUse]:
         """A method call: Class.method when the receiver's type is in sight and defines it."""
         path, at, member = use["path"], use["at"], use.get("member", "")
-        if not path or not member or len(at) != len(path) + 1:
+        if not member or len(at) != len(path) + 1:
             return None
         result = self._results[module]
-        written = use.get("module")
-        target = self._walk(module, path, ModuleRef(written, result.path, result.language) if written else None)
-        if not isinstance(target, Symbol):
-            return None
-        # Rust: the path may name a static or a constant the method is called on (GLOBAL.save()); in the
-        # other languages it is always a type, and a call on a name that holds an instance builds nothing.
-        owner = self._member_of(target, member, follow_type=result.language == "rust")
-        if owner is None:
-            return None
-        line, column = at[-1]
-        return ResolvedUse(owner.module, f"{owner.name}.{member}", line, column, "call")
+        if path:
+            written = use.get("module")
+            target = self._walk(module, path, ModuleRef(written, result.path, result.language) if written else None)
+            if isinstance(target, Symbol):
+                # Rust: the path may name a static or a constant the method is called on (GLOBAL.save()); in the
+                # other languages it is always a type, and a call on a name that holds an instance builds nothing.
+                owner = self._member_of(target, member, follow_type=result.language == "rust")
+                if owner is not None:
+                    line, column = at[-1]
+                    return ResolvedUse(owner.module, f"{owner.name}.{member}", line, column, "call")
+        if result.language == "csharp":
+            ext_owner = self._csharp_extension_owner(module, member)
+            if ext_owner is not None:
+                line, column = at[-1]
+                return ResolvedUse(ext_owner.module, f"{ext_owner.name}.{member}", line, column, "call")
+        return None
 
     def resolve(self, module: str, use: UsePayload) -> Optional[ResolvedUse]:
         """The definition a use site names, with the position of the segment that names it."""
@@ -570,6 +625,30 @@ class SymbolIndex:
         if not path or len(at) != len(path):
             return ()
         written = use.get("module")
+        if result.language == "csharp" and len(path) >= 2 and not written:
+            full_dotted = ".".join(path)
+            target_mod = self.module_id(ModuleRef(f"@type:{full_dotted}", result.path, "csharp"))
+            if target_mod is not None:
+                sym = self._csharp_symbol(target_mod, full_dotted)
+                if sym is not None:
+                    found_cs: list[ResolvedUse] = []
+                    # If referencing a nested type `Outer.Inner`, also record use of `Outer`.
+                    if "." in sym.name and len(path) >= 2:
+                        outer_name = sym.name.rsplit(".", 1)[0]
+                        if outer_name in self._entities.get(target_mod, {}):
+                            found_cs.append(ResolvedUse(target_mod, outer_name, at[-2][0], at[-2][1], ""))
+                    found_cs.append(ResolvedUse(sym.module, sym.name, at[-1][0], at[-1][1], use.get("kind", "")))
+                    return tuple(found_cs)
+            prefix_dotted = ".".join(path[:-1])
+            prefix_mod = self.module_id(ModuleRef(f"@type:{prefix_dotted}", result.path, "csharp"))
+            if prefix_mod is not None:
+                sym = self._csharp_symbol(prefix_mod, prefix_dotted)
+                if sym is not None:
+                    found_cs = [ResolvedUse(sym.module, sym.name, at[-2][0], at[-2][1], "")]
+                    owner = self._member_of(sym, path[-1], follow_type=True)
+                    if owner is not None:
+                        found_cs.append(ResolvedUse(owner.module, f"{owner.name}.{path[-1]}", at[-1][0], at[-1][1], use.get("kind", "")))
+                    return tuple(found_cs)
         if written:
             current: Optional[Target] = ModuleRef(written, result.path, result.language)
             start = 0
@@ -581,6 +660,10 @@ class SymbolIndex:
             index += 1
             current = self._top_member(current, path[index])
         if not isinstance(current, Symbol) or index < 0:
+            if result.language == "csharp" and use.get("kind") == "call" and len(path) >= 2:
+                ext_owner = self._csharp_extension_owner(module, path[-1])
+                if ext_owner is not None:
+                    return (ResolvedUse(ext_owner.module, f"{ext_owner.name}.{path[-1]}", at[-1][0], at[-1][1], "call"),)
             return ()
         line, column = at[index]
         # The kind belongs to the last segment: Foo in Foo::new() is a plain reference.

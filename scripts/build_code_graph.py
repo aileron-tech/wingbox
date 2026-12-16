@@ -485,6 +485,7 @@ RESOLUTION_CONFIG_NAMES = frozenset(
         "pom.xml",
         "build.gradle",
         "build.gradle.kts",
+        "Directory.Build.props",
     }
     | {name for language in LANGUAGES for name in language.project_config_names}
 )
@@ -4302,7 +4303,7 @@ def reused_uses_text(reused: ReusedUses, graph_text: str) -> str:
 
 def _position_parser(language: str) -> Callable[[str, str], list]:
     """The full use walk of a language (python_use_positions, typescript_use_positions, ...)."""
-    family = {"python": "python", "rust": "rust", "cpp": "cpp", "c": "cpp"}.get(language, "typescript")
+    family = {"python": "python", "rust": "rust", "cpp": "cpp", "c": "cpp", "csharp": "csharp"}.get(language, "typescript")
     package = f"{__package__}.lang" if __package__ else "lang"
     module = importlib.import_module(f"{package}.{family}.parser")
     return getattr(module, f"{family}_use_positions")
@@ -4528,9 +4529,9 @@ def use_position_lines(map_path: str, root: str, name: str) -> Result[list[str],
     return Ok(lines)
 
 
-# C and C++: the build reads every use site of a file (an include puts every name in scope, so none can be
-# left out as unable to name another file). Filling positions takes them from the build cache.
-_FULL_WALK_LANGUAGES = frozenset({"cpp", "c"})
+# C, C++ and C#: the build reads every use site of a file (an include or namespace using puts names
+# in scope, so none can be left out as unable to name another file). Filling positions takes them from the build cache.
+_FULL_WALK_LANGUAGES = frozenset({"cpp", "c", "csharp"})
 POSITIONS_LOCK = "positions.lock"
 # A fill that left its lock behind (a killed process) stops holding others back after this many seconds.
 _POSITIONS_LOCK_SECONDS = 900

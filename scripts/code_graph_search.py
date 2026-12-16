@@ -1255,10 +1255,13 @@ class CodeGraph:
         return self._variables
 
     def classes_with_method(self, name: str) -> list[EntityFact]:
-        """The C and C++ classes that declare a method of this name, by file and line."""
+        """The C, C++ and C# classes and interfaces that declare a method of this name, by file and line."""
         found = [
             entity for entities in self.entity_by_name.values() for entity in entities
-            if entity.kind == "cls" and name in entity.methods and self.module_lang(entity.module) in ("cpp", "c")
+            if name in entity.methods and (
+                (entity.kind == "cls" and self.module_lang(entity.module) in ("cpp", "c"))
+                or (entity.kind in ("cls", "ifc") and self.module_lang(entity.module) == "cs")
+            )
         ]
         return sorted(found, key=lambda entity: (entity.module, entity.line, entity.name))
 
@@ -1278,12 +1281,12 @@ class CodeGraph:
             self._unresolved_counts = found
         return self._unresolved_counts
 
-    def uses_named(self, name: str) -> dict[str, list[UseSite]]:
+    def uses_named(self, name: str, search: Optional[str] = None) -> dict[str, list[UseSite]]:
         """module::name (and module::name.method) -> its use sites, read only from the use lines
         that mention name (a query about one symbol does not parse the whole use file)."""
         marker = f"::{name}"
         found: dict[str, list[UseSite]] = {}
-        for line in self._positions_of(name):
+        for line in self._positions_of(search or name):
             if not line.startswith("(use ") or marker not in line:
                 continue
             parts = line.rstrip(")").split(" ")
@@ -1748,16 +1751,49 @@ def paired_headers(g: CodeGraph, module: str) -> list[str]:
     return found
 
 
+def implemented_interfaces(g: CodeGraph, module: str) -> list[str]:
+    """The local interface modules implemented by concrete classes/structs/records of a C# module.
+
+    In DI-based .NET codebases callers depend on `IService`, while the concrete `Service` is only wired
+    at composition roots. Propagating `impact` through implemented interfaces surfaces DI callers and tests.
+    Test modules (e.g. fakes/mocks implementing a production interface) are excluded.
+    """
+    if g.module_lang(module) != "cs":
+        return []
+    if module_layer(g, module) == "test":
+        return []
+    base_names: set[str] = set()
+    for ent in g.entities.get(module, ()):
+        if ent.kind == "cls" and ent.bases:
+            base_names.update(ent.bases)
+    if not base_names:
+        return []
+    found: list[str] = []
+    for edge in g.edges_from.get(module, ()):
+        if edge.etype != "imports":
+            continue
+        target = edge.target.split("::")[0]
+        if target == module or target in found or g.module_lang(target) != "cs":
+            continue
+        for t_ent in g.entities.get(target, ()):
+            if t_ent.kind == "ifc" and (t_ent.name in base_names or t_ent.name.rsplit(".", 1)[-1] in base_names):
+                found.append(target)
+                break
+    return sorted(found)
+
+
 def _impact_levels(g: CodeGraph, start: str, max_depth: int) -> list[list[tuple[str, str]]]:
     """Modules that depend on start, grouped by shortest hop distance.
 
     Each level is a sorted list of (module ID, edge type); a module appears once,
     at the first depth that reaches it. A C or C++ source file starts from its headers
-    as well (paired_headers): their includers are at depth 1.
+    as well (paired_headers); a C# implementation starts from its implemented interfaces
+    (implemented_interfaces): their dependents are at depth 1.
     """
     paired = paired_headers(g, start)
-    seen: set[str] = {start, *paired}
-    frontier: list[str] = [start, *paired]
+    interfaces = implemented_interfaces(g, start)
+    seen: set[str] = {start, *paired, *interfaces}
+    frontier: list[str] = [start, *paired, *interfaces]
     levels: list[list[tuple[str, str]]] = []
     for _depth in range(max_depth):
         found: dict[str, str] = {}
@@ -1799,7 +1835,8 @@ def _impact_rows(g: CodeGraph, start: str, max_depth: int) -> list[list[ImpactRo
     levels = _impact_levels(g, start, max_depth)
     rows: list[list[ImpactRow]] = []
     paired = paired_headers(g, start)
-    previous = [start, *paired]
+    interfaces = implemented_interfaces(g, start)
+    previous = [start, *paired, *interfaces]
     for level in levels:
         reached: dict[str, list[tuple[str, str]]] = {}
         for through in previous:
@@ -1810,13 +1847,18 @@ def _impact_rows(g: CodeGraph, start: str, max_depth: int) -> list[list[ImpactRo
             through, edge_type = reached[module][0]
             names = next((edge.names for edge in g.edges_to.get(through, ())
                           if edge.etype == "imports" and edge.source.split("::")[0] == module and edge.names), ())
-            if not names and edge_type == "imports" and g.module_lang(through) in ("cpp", "c"):
-                # An include states no names: the names of the header the file uses come from the use lines.
+            if not names and edge_type == "imports" and g.module_lang(through) in ("cpp", "c", "cs"):
+                # An include or namespace using states no single-file names: read them from the use lines.
                 used = g.names_used(through, module)
                 if used:
                     names = (NameRoute("use", "", used[:_IMPACT_INCLUDE_NAMES], len(used)),)
-            # A file that includes the header of the asked source file, not the file itself.
-            basis = "paired-header" if not rows and through in paired else _edge_basis(g, module, through, edge_type)
+            # A file that depends on a paired header (C/C++) or implemented interface (C#) rather than start itself.
+            if not rows and through in paired:
+                basis = "paired-header"
+            elif not rows and through in interfaces:
+                basis = "implements-interface"
+            else:
+                basis = _edge_basis(g, module, through, edge_type)
             level_rows.append(ImpactRow(
                 module, edge_type, through, len(reached[module]) - 1, names if edge_type == "imports" else (), basis,
             ))
@@ -1874,6 +1916,8 @@ def impact_reason(g: CodeGraph, row: ImpactRow, depth: int) -> str:
         relation = _RELATION_WORDS.get(row.edge_type, row.edge_type)
     if row.basis == "paired-header":
         relation = f"includes its header {_impact_file(g, row.through)}"
+    elif row.basis == "implements-interface":
+        relation = f"depends on its interface {_impact_file(g, row.through)}"
     elif row.basis:
         relation += f" ({row.basis})"
     if depth == 1:
@@ -2158,14 +2202,21 @@ def _only_rows(g: CodeGraph, levels: list[list[ImpactRow]], only: str) -> list[l
 
 
 def _source_file_note(g: CodeGraph, root_id: str, root_file: str, has_rows: bool) -> tuple[str, str]:
-    """(fact, text) said with the impact of a C or C++ source file: which header's includers the list
-    holds, or, without a header and without rows, that the include graph cannot show its callers."""
+    """(fact, text) said with the impact of a C/C++ source file or C# interface implementation:
+    which header's includers or interface's callers the list holds."""
     headers = [_impact_file(g, header) for header in paired_headers(g, root_id)]
     if headers:
         return (
             f"(impact-paired-header {_q(root_file)} {' '.join(_q(header) for header in headers)})",
             f"Note: nothing includes a source file itself. The list holds the files that include its header "
             f"{', '.join(headers)}: a change of {root_file} reaches them through what the header declares.",
+        )
+    interfaces = [_impact_file(g, iface) for iface in implemented_interfaces(g, root_id)]
+    if interfaces:
+        return (
+            f"(impact-implements-interface {_q(root_file)} {' '.join(_q(iface) for iface in interfaces)})",
+            f"Note: {root_file} implements {', '.join(interfaces)}. The list also holds files that depend on "
+            f"{'that interface' if len(interfaces) == 1 else 'those interfaces'}: DI callers reach {root_file} through it.",
         )
     if not has_rows and g.module_lang(root_id) in ("cpp", "c") and root_id.casefold().endswith(_C_SOURCE_SUFFIXES):
         return (
@@ -2241,7 +2292,8 @@ def impact_answer(
     while levels and not levels[-1]:
         levels = levels[:-1]   # the depths below the last kept row
     headers = [_impact_file(g, header) for header in paired_headers(g, root_id)]
-    read_first = tuple(dict.fromkeys([root_file, *headers] + [line.file for line in (levels[0] if levels else ())]))
+    interfaces = [_impact_file(g, iface) for iface in implemented_interfaces(g, root_id)]
+    read_first = tuple(dict.fromkeys([root_file, *headers, *interfaces] + [line.file for line in (levels[0] if levels else ())]))
     related = module_advice(g, root_id) if advice is None else [item for item in advice if root_id in item.modules]
     said = tuple(impact_forms.Advice(advice_sexp(item), f"  {item.reason} [{item.style}: {item.rule}]") for item in related)
     if not others:
@@ -2315,7 +2367,9 @@ def _print_impact_flat(g: CodeGraph, target: str, max_depth: int, show_all: bool
     root_file = _impact_file(g, root_id)
     read_first = list(
         dict.fromkeys(
-            [root_file] + [_impact_file(g, header) for header in paired_headers(g, root_id)]
+            [root_file]
+            + [_impact_file(g, header) for header in paired_headers(g, root_id)]
+            + [_impact_file(g, iface) for iface in implemented_interfaces(g, root_id)]
             + [_impact_file(g, row.module) for row in (levels[0] if levels else [])]
         )
     )
@@ -2451,6 +2505,12 @@ def diff_changes(
         users: set[str] = set()
         for owner in (module, *paired_headers(g, module)):
             users |= g.use_pairs.get(f"{owner}::{name}", set())
+        if "." in name:
+            method_short = name.rsplit(".", 1)[1]
+            for iface_mod in implemented_interfaces(g, module):
+                for ent in g.entities.get(iface_mod, ()):
+                    if ent.kind == "ifc" and method_short in ent.methods:
+                        users |= g.use_pairs.get(f"{iface_mod}::{ent.name}.{method_short}", set())
         users -= {module, *paired_headers(g, module)}
         # The targets and tests of the file and of the files that use the function: narrower than those of
         # every dependent of the file.
@@ -2590,14 +2650,22 @@ class Usage:
 
 
 def _usages_definitions(g: CodeGraph, target: str) -> tuple[str, list[EntityFact]]:
-    """The symbol asked (Name, Class.method) and its definitions: of the named file, or of every file."""
+    """The symbol asked (Name, Class.method, Outer.Inner) and its definitions: of the named file, or of every file."""
     file_part, separator, symbol = target.rpartition("::")
     owner = symbol.split(".", 1)[0]
     if not separator:
+        if "." in symbol:
+            exact = [e for e in g.definitions_named(symbol) if e.kind != "fn"]
+            if exact:
+                return symbol, exact
         return symbol, g.definitions_named(owner)
     # A file path names one module; a module pattern may match several, and the definitions of all of them
     # are found: the caller lists them as candidates instead of answering for the first.
     modules = _usages_modules(g, file_part)
+    if "." in symbol:
+        exact = [e for m in modules for e in g.definitions_named(symbol) if e.module == m and e.kind != "fn"]
+        if exact:
+            return symbol, exact
     found = [entity for module in modules for entity in g.definitions_named(owner) if entity.module == module]
     if found or not modules:
         return symbol, found
@@ -2620,12 +2688,15 @@ def _usages_modules(g: CodeGraph, file_part: str) -> list[str]:
 def _usages_of(g: CodeGraph, definition: EntityFact, symbol: str) -> tuple[list[Usage], int]:
     """Every use of symbol defined by definition, sorted by file and position; and how many are unresolved."""
     target = f"{definition.module}::{symbol}"
+    is_method = "." in symbol and definition.name != symbol
+    lookup_name = symbol.split(".", 1)[0] if is_method else symbol
+    search_token = symbol.rsplit(".", 1)[1] if "." in symbol else symbol
     found = [
         Usage(_impact_file(g, source), source, line, column, kind)
-        for source, line, column, kind in g.uses_named(symbol.split(".", 1)[0]).get(target, [])
+        for source, line, column, kind in g.uses_named(lookup_name, search=search_token).get(target, [])
     ]
     unresolved = 0
-    if "." in symbol:
+    if is_method:
         method = symbol.rsplit(".", 1)[1]
         # A call on an object of unknown type can be a call of this method only in a file of its language
         # (C and C++ count as one).
@@ -2744,19 +2815,30 @@ def usages_answer(g: CodeGraph, target: str) -> usages_forms.UsagesAnswer:
         return usages_forms.UsagesAmbiguous(symbol, tuple(
             usages_forms.Candidate(file_path, d.kind, _KIND_WORDS.get(d.kind, d.kind), d.line) for file_path, d in rows
         ) + tuple(
-            usages_forms.Candidate(_impact_file(g, c.module), "method", f"method of {c.name}", c.line, f"{c.name}.{symbol}")
+            usages_forms.Candidate(
+                _impact_file(g, c.module),
+                "method",
+                f"method of {c.name}",
+                next((e.line for e in g.entities.get(c.module, []) if e.name == f"{c.name}.{symbol}"), c.line),
+                f"{c.name}.{symbol}",
+            )
             for c in classes
         ))
     definition = one or definitions[0]
     together = definitions if one is not None else _function_parts(g, definition, symbol)
     usages, unresolved = _usages_together(g, together, symbol) if len(together) > 1 else _usages_of(g, definition, symbol)
-    method = "." in symbol
+    method = "." in symbol and definition.name != symbol
+    def_line = (
+        next((e.line for e in g.entities.get(definition.module, []) if e.name == symbol), definition.line)
+        if method
+        else definition.line
+    )
     return usages_forms.UsagesFound(
         symbol,
         "method" if method else definition.kind,
         f"method of {symbol.split('.', 1)[0]}" if method else _KIND_WORDS.get(definition.kind, definition.kind),
         _impact_file(g, definition.module),
-        definition.line,
+        def_line,
         tuple(usages_forms.Site(usage.file, usage.line, usage.column, usage.kind) for usage in usages),
         unresolved,
         g._uses_gap or ("positions-pending" if any(usage.pending for usage in usages) else ""),
@@ -4735,10 +4817,10 @@ def cmd_find_function(g: CodeGraph, name: str) -> None:
                 ):
                     results.append((ent, ""))
 
-    # Also search methods inside classes
+    # Also search methods inside classes and interfaces
     for _mod, ent_list in g.entities.items():
         for ent in ent_list:
-            if ent.kind in ("cls", "mod") and ent.methods:
+            if ent.kind in ("cls", "mod", "ifc") and ent.methods:
                 for method in ent.methods:
                     if (ent.module, method) in precise_methods:
                         continue

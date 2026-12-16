@@ -30,6 +30,8 @@ from .words import normalise
 
 TEST = "test"
 _INNER_SHARED = frozenset({"shared", "common", "commons"})
+_INNER_INTERFACES = frozenset({"interface", "interfaces"})
+_INNER_RINGS = frozenset({"domain", "application"})
 OTHER = "other"
 
 
@@ -163,6 +165,20 @@ def _label_in_part(path: str, part: PartPlan, library: Library) -> Label:
             # services/shared, api/common: shared within the enclosing layer, which decides.
             outer = next((mapping[normalise(f)] for f in reversed(folders[:index]) if normalise(f) in mapping), None)
             if outer is not None and outer.layer != found.layer:
+                rule, match = _folder_rule(outer)
+                return Label(outer.layer, style.id, f"{rule} (enclosing {folders[index]}/)", match)
+        if normalise(folders[index]) in _INNER_INTERFACES and found.layer == "interface":
+            # Application/Common/Interfaces, Domain/Interfaces: contract definitions inside an inner ring,
+            # not the presentation/interface-adapters layer.
+            outer = next(
+                (
+                    mapping[normalise(f)]
+                    for f in reversed(folders[:index])
+                    if normalise(f) in mapping and mapping[normalise(f)].layer in _INNER_RINGS
+                ),
+                None,
+            )
+            if outer is not None:
                 rule, match = _folder_rule(outer)
                 return Label(outer.layer, style.id, f"{rule} (enclosing {folders[index]}/)", match)
         rule, match = _folder_rule(found)

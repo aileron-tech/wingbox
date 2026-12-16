@@ -101,16 +101,33 @@ def layer_folders(
     counts: dict[str, int] = {}
     roots: dict[str, int] = {}
     # Every source file but tests: a folder left out of style detection (migrations, generated) still has a layer.
+    _inner_rings = frozenset({"domain", "application"})
+    _inner_shared = frozenset({"common", "commons", "shared"})
+    _interface_words = frozenset({"interface", "interfaces"})
     for f in (f for f in part.files if not is_test_file(f, library)):
         segments = f.split("/")[:-1]
         inside = False
+        enclosing_inner = False
         for segment in segments:
             if routing and not inside and normalise(segment) in routing:
                 roots[segment] = roots.get(segment, 0) + 1
                 inside = True
                 continue
             if not inside:
+                norm = normalise(segment)
+                seg_match = match_name(segment, dictionary, settings)
+                # Interfaces/ nested inside Domain/, Application/, or Common/ holds contract definitions
+                # (e.g. .NET Application/Common/Interfaces), not the presentation/interface-adapters layer.
+                if (
+                    enclosing_inner
+                    and norm in _interface_words
+                    and seg_match is not None
+                    and seg_match.role == "interface"
+                ):
+                    continue
                 counts[segment] = counts.get(segment, 0) + 1
+                if (seg_match is not None and seg_match.role in _inner_rings) or norm in _inner_shared:
+                    enclosing_inner = True
     found: list[LayerFolder] = []
     for segment in sorted(counts):
         match = match_name(segment, dictionary, settings)

@@ -23,6 +23,12 @@ def parse_csharp_treesitter(
     return parse_csharp(path, content, repo, mtime)
 
 
+def csharp_use_positions(path: str, content: str) -> list:
+    from .parser import csharp_use_positions as use_positions
+
+    return use_positions(path, content)
+
+
 @dataclass(frozen=True)
 class CSharpLanguage:
     name: str = "csharp"
@@ -83,5 +89,6 @@ CSHARP_LANGUAGE = CSharpLanguage()
 __all__ = [
     "CSHARP_LANGUAGE",
     "CSharpLanguage",
+    "csharp_use_positions",
     "parse_csharp_treesitter",
 ]

@@ -222,6 +222,13 @@ def build_overview(graph: Any, search: Any, project: str, advice: Any = None) ->
         if item not in type_only_crossings and item.severity != "candidate"
         and basis.get(item.source) == "path" and basis.get(item.target) == "path"
     )
+    # A file with both `imports` and `data-flow` edges to the same target breaks the same rule once.
+    deduped_ruled: dict[tuple[str, str, str, str], ViolationInfo] = {}
+    for item in ruled:
+        key = (item.source, item.target, item.style, item.rule)
+        if key not in deduped_ruled or item.kind == "imports":
+            deduped_ruled[key] = item
+    ruled = tuple(deduped_ruled.values())
     # A pair listed in a baseline (the project's own, or .wingbox/baseline.sexp) is known, not counted.
     violations = tuple(item for item in ruled if not item.known)
     known_violations = tuple(item for item in ruled if item.known)
