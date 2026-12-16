@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.20.1 - 2026-12-16
+
+### Changes
+
+- **Barrel / sibling export inspection (`wingbox inspect`).** Added a static code-graph
+  inspection (`INSP001`) that detects when a source file lives in a directory whose sibling
+  files are re-exported by a barrel/facade file (`index.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`,
+  `__init__.py`, `mod.rs`) but is not itself re-exported. Works without `.wingbox/config.yaml`,
+  overlays live on-disk edits, filters non-exporting entrypoints, tests, mocks, and selective
+  facades (`--min-coverage`), and supports `--files`, `--diff [REF]`, `--strict`, and
+  `--format sexp|json|human`.
+- **Affected-test inspection (`wingbox affected-tests`).** Added a deterministic reverse-dependency
+  BFS command that maps edited source files to affected test files (`*test*`, `*spec*`,
+  `__tests__/*`, `tests/*`), separated into `direct` (distance 1) and `transitive` (distance >= 2)
+  with C/C++ paired-header expansion, `--depth`, `--files`, `--diff [REF]`, and
+  `--format sexp|json|human`.
+
+### Fixes
+
+- Hardened lazy tree-sitter Node/Parser imports, plugin sync metadata, Schema v2 test
+  compatibility, and `map-request` workflow validation after `0.20.0`.
+
 ## 0.20.0 - 2026-12-12
 
 ### Changes
