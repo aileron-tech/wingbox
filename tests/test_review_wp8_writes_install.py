@@ -287,7 +287,7 @@ class BuildLinksTest(ProjectCase):
             path = self.root / ".wingbox" / name
             self.assertTrue(path.is_file() and not path.is_symlink(), name)
         graph = (self.root / ".wingbox" / "index.sexp").read_text(encoding="utf-8")
-        self.assertIn("(code-graph :schema 1 :files 3 ", graph)
+        self.assertIn("(code-graph :schema 2 :files 3 ", graph)
         self.assertIn("order_total", graph)
 
     def test_a_graph_reached_through_a_linked_wingbox_is_read_and_nothing_is_written_there(self) -> None:

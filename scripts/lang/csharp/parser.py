@@ -245,7 +245,9 @@ def _namespace_chain(namespace: str) -> list[str]:
 
 
 def csharp_file_scope(content: str) -> CSharpFileScope:
-    root = Parser(_CSHARP_LANGUAGE).parse(content.encode("utf-8")).root_node
+    from tree_sitter import Parser
+
+    root = Parser(_csharp_language()).parse(content.encode("utf-8")).root_node
     declarations = [
         (namespace, name, _is_partial(node))
         for namespace, node in _declarations(root)

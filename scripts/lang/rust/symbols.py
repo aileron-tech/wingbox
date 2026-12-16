@@ -399,9 +399,10 @@ def use_bindings_and_sites(
     # the depth in inline modules, or for the tokens of a macro the child to go on from, its children).
     # A node asks for the nodes below it in source order; each is taken with everything below it before
     # the next, so the uses come in the order of the source.
-    Entry = tuple[int, Node, tuple[frozenset[str], ...], int, list]
     visit_node, visit_pattern, visit_tokens, leave_impl, leave_function = range(5)
-    todo: list[Entry] = [(visit_node, child, (), 0, []) for child in reversed(root.named_children)]
+    todo: list[tuple[int, Node, tuple[frozenset[str], ...], int, list]] = [
+        (visit_node, child, (), 0, []) for child in reversed(root.named_children)
+    ]
 
     def tokens(node: Node, scopes: tuple[frozenset[str], ...], index: int, children: list, asked: list[Entry]) -> None:
         """The paths among the tokens of a macro, up to the next group in brackets: the group is read
