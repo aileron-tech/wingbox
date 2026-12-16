@@ -34,6 +34,24 @@ import re
 from dataclasses import dataclass
 
 CAPABILITIES = ("sql", "db-client", "http-client", "framework", "http-response", "env", "filesystem", "process")
+SURFACE_MAP: dict[str, tuple[str, ...]] = {
+    "backend-api": ("framework", "http-response"),
+    "frontend-api": ("http-client",),
+    "data-access": ("sql", "db-client", "filesystem"),
+    "runtime": ("env", "process"),
+}
+CAPABILITY_TO_SURFACE: dict[str, str] = {
+    capability: surface
+    for surface, capabilities in SURFACE_MAP.items()
+    for capability in capabilities
+}
+
+
+def surface_of(capability: str) -> str:
+    """Return the canonical surface name for a capability, or 'unknown'."""
+    return CAPABILITY_TO_SURFACE.get(capability, "unknown")
+
+
 EVIDENCE_LENGTH = 100
 MAX_LINE_LENGTH = 2000   # characters of a line the patterns read
 
@@ -70,10 +88,11 @@ _RB = ("rb",)
 _JAVA = ("java", "kt")
 _CS = ("cs",)
 _GO = ("go",)
+_RUST = ("rs",)
 
 _COMMENT = {
     **{ext: ("#",) for ext in _PY + _RB},
-    **{ext: ("//", "/*", "*") for ext in _JS + _JAVA + _CS + _GO},
+    **{ext: ("//", "/*", "*") for ext in _JS + _JAVA + _CS + _GO + _RUST},
     **{ext: ("//", "#", "/*", "*") for ext in _PHP},
 }
 
@@ -87,11 +106,11 @@ _SQL_START_UPPER = re.compile(_SQL_TEXT)
 # A string literal on the line: the SQL must sit inside one.
 _LITERAL = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\"\"\"|''')""")
 _SQL_CALL = re.compile(
-    r"""(?:\.|\b)(?:execute|executemany|executescript|exec|query|queryRaw|executeRaw|\$queryRaw|\$executeRaw"""
-    r"""|\$queryRawUnsafe|\$executeRawUnsafe|raw|unsafe|prepare|prepareStatement|createQuery|createNativeQuery"""
+    r"""(?:\.|\b|::)(?:execute|executemany|executescript|exec|query|query_as|query_scalar|queryRaw|executeRaw|\$queryRaw|\$executeRaw"""
+    r"""|\$queryRawUnsafe|\$executeRawUnsafe|raw|raw_sql|sql_query|unsafe|prepare|prepareStatement|createQuery|createNativeQuery"""
     r"""|query_row|QueryRow|QueryRowContext|QueryContext|ExecContext|Query|Exec|select_all|select_one|find_by_sql"""
     r"""|FromSqlRaw|FromSqlInterpolated|ExecuteSqlRaw|ExecuteSqlInterpolated|SqlCommand|text|sql|statement|unprepared"""
-    r"""|selectRaw|whereRaw|orderByRaw|havingRaw|DB::select|DB::insert|DB::update|DB::delete)\s*(?:<[^>]*>)?\s*[(`]""",
+    r"""|selectRaw|whereRaw|orderByRaw|havingRaw|DB::select|DB::insert|DB::update|DB::delete)!?\s*(?:::<[^>]*>|<[^>]*>)?\s*[(`]""",
 )
 
 # Query APIs that are SQL whatever their arguments are.
@@ -108,6 +127,11 @@ _SQL_API: dict[tuple[str, ...], re.Pattern[str]] = {
     _JAVA: re.compile(r"""\.(?:createQuery|createNativeQuery|prepareStatement)\(|\bjdbcTemplate\.\w+\(|@Query\("""),
     _CS: re.compile(r"""\.(?:FromSqlRaw|FromSqlInterpolated|ExecuteSqlRaw|ExecuteSqlRawAsync|ExecuteSqlInterpolated)\(|\bnew\s+SqlCommand\("""),
     _GO: re.compile(r"""\b(?:db|tx|conn|pool)\.(?:Query|QueryRow|Exec|QueryContext|QueryRowContext|ExecContext)\("""),
+    _RUST: re.compile(
+        r"""\bsqlx::(?:query(?:_as|_scalar|_file(?:_as)?)?!?|raw_sql)\s*(?:::<[^>]*>)?\s*\("""
+        r"""|\bdiesel::(?:sql_query|insert_into|update|delete)\s*\("""
+        r"""|\b(?:Statement|DatabaseBackend)::from_sql(?:_and_values)?\s*\("""
+    ),
 }
 
 # Imports (and a few constructors) per capability.
@@ -136,6 +160,10 @@ _IMPORTS: dict[str, dict[tuple[str, ...], re.Pattern[str]]] = {
             r"""^[ \t]*(?:import\s+)?(?:\w+\s+)?"(?:database/sql|gorm\.io/gorm|github\.com/jmoiron/sqlx|github\.com/jackc/pgx[\w/]*"""
             r"""|go\.mongodb\.org/mongo-driver[\w/]*|github\.com/go-sql-driver/mysql|github\.com/lib/pq)\""""
         ),
+        _RUST: re.compile(
+            r"""^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:sqlx|diesel|sea_orm|rusqlite|tokio_postgres|postgres|mongodb|redis)\b"""
+            r"""|\b(?:sqlx|diesel|sea_orm|rusqlite|tokio_postgres|mongodb|redis)::"""
+        ),
     },
     "http-client": {
         _PY: re.compile(r"""^[ \t]*(?:from|import)\s+(?:requests|httpx|aiohttp|urllib\.request|urllib3|httplib2)\b"""),
@@ -151,6 +179,10 @@ _IMPORTS: dict[str, dict[tuple[str, ...], re.Pattern[str]]] = {
         ),
         _CS: re.compile(r"""\bnew\s+HttpClient\(|\bIHttpClientFactory\b|^[ \t]*using\s+(?:RestSharp|Refit)\b"""),
         _GO: re.compile(r"""\bhttp\.(?:Get|Post|PostForm|Head|NewRequest|NewRequestWithContext)\(|"github\.com/go-resty/resty[\w/]*\""""),
+        _RUST: re.compile(
+            r"""^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:reqwest|hyper::Client|hyper_util::client|ureq)\b"""
+            r"""|\b(?:reqwest|ureq)::(?:Client|get|post|put|patch|delete|Request|Agent)\b|\bhyper::Client\b"""
+        ),
     },
     "framework": {
         _PY: re.compile(
@@ -168,6 +200,10 @@ _IMPORTS: dict[str, dict[tuple[str, ...], re.Pattern[str]]] = {
         _GO: re.compile(
             r""""github\.com/(?:gin-gonic/gin|labstack/echo[\w/]*|gofiber/fiber[\w/]*|go-chi/chi[\w/]*|gorilla/mux)"|\bhttp\.(?:HandleFunc|ResponseWriter)\b"""
         ),
+        _RUST: re.compile(
+            r"""^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:axum|actix_web|rocket|warp)\b"""
+            r"""|\b(?:axum|actix_web|rocket|warp)::(?:Router|routing|App|HttpServer|web|Filter)\b"""
+        ),
     },
     "http-response": {
         _PY: re.compile(r"""\b(?:JSONResponse|HTMLResponse|PlainTextResponse|RedirectResponse|StreamingResponse|HttpResponse|JsonResponse|make_response|jsonify)\("""),
@@ -177,6 +213,11 @@ _IMPORTS: dict[str, dict[tuple[str, ...], re.Pattern[str]]] = {
         _JAVA: re.compile(r"""\bResponseEntity\.(?:ok|status|badRequest|notFound|noContent|created)\(|\bnew\s+ResponseEntity<"""),
         _CS: re.compile(r"""\bnew\s+(?:OkObjectResult|JsonResult|ObjectResult|ContentResult)\(|\bResults\.(?:Ok|Json|NotFound|BadRequest)\("""),
         _GO: re.compile(r"""\bw\.WriteHeader\(|\bc\.(?:JSON|String|Status)\(\s*http\.Status"""),
+        _RUST: re.compile(
+            r"""\b(?:axum::)?Json\s*\(|\bStatusCode::[A-Z_]+\b"""
+            r"""|\bHttpResponse::(?:Ok|Created|Accepted|NoContent|BadRequest|Unauthorized|Forbidden|NotFound|Conflict|InternalServerError|build)\s*\("""
+            r"""|\bIntoResponse\b"""
+        ),
     },
     "env": {
         _PY: re.compile(r"""\bos\.(?:environ\b|getenv\()"""),
@@ -186,6 +227,7 @@ _IMPORTS: dict[str, dict[tuple[str, ...], re.Pattern[str]]] = {
         _JAVA: re.compile(r"""\bSystem\.getenv\("""),
         _CS: re.compile(r"""\bEnvironment\.GetEnvironmentVariable\("""),
         _GO: re.compile(r"""\bos\.(?:Getenv|LookupEnv|Environ)\("""),
+        _RUST: re.compile(r"""\b(?:std::)?env::(?:var|var_os|vars|vars_os)\s*\("""),
     },
     "filesystem": {
         _PY: re.compile(r"""^[ \t]*(?:from|import)\s+shutil\b|(?<![\w.])open\(|\.(?:read_text|write_text|read_bytes|write_bytes)\(|\bos\.(?:remove|unlink|makedirs|mkdir|rename)\("""),
@@ -195,6 +237,10 @@ _IMPORTS: dict[str, dict[tuple[str, ...], re.Pattern[str]]] = {
         _JAVA: re.compile(r"""^[ \t]*import\s+(?:java\.nio\.file\.|java\.io\.File(?:Reader|Writer|InputStream|OutputStream)?;)"""),
         _CS: re.compile(r"""\bFile\.(?:ReadAllText|WriteAllText|ReadAllBytes|WriteAllBytes|Open|Delete|Exists)\(|\bDirectory\.\w+\("""),
         _GO: re.compile(r"""\bos\.(?:Open|OpenFile|Create|ReadFile|WriteFile|Remove|RemoveAll|MkdirAll)\(|\bioutil\.(?:ReadFile|WriteFile)\("""),
+        _RUST: re.compile(
+            r"""\b(?:std|tokio|async_std)::fs::|^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:std|tokio|async_std)::fs\b"""
+            r"""|\bfs::(?:read|read_to_string|write|remove_file|remove_dir|remove_dir_all|create_dir|create_dir_all|copy|rename|metadata|OpenOptions|File)\b"""
+        ),
     },
     "process": {
         _PY: re.compile(r"""^[ \t]*(?:from|import)\s+subprocess\b|\bos\.(?:system|popen|exec\w*)\("""),
@@ -204,6 +250,9 @@ _IMPORTS: dict[str, dict[tuple[str, ...], re.Pattern[str]]] = {
         _JAVA: re.compile(r"""\bnew\s+ProcessBuilder\(|\bRuntime\.getRuntime\(\)\.exec\("""),
         _CS: re.compile(r"""\bProcess\.Start\("""),
         _GO: re.compile(r""""os/exec"|\bexec\.Command(?:Context)?\("""),
+        _RUST: re.compile(
+            r"""\b(?:std|tokio|async_std)::process::Command\b|^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:std|tokio|async_std)::process::Command\b|\bCommand::new\s*\("""
+        ),
     },
 }
 
@@ -322,18 +371,22 @@ _TRIGGERS: dict[str, tuple[str, ...]] = {
     "sql-api": ("session", "Session", "cursor", "prisma.", "createQueryBuilder", "knex(", "db.", "tx.", "trx.", "conn.",
                 "pool.", "selectFrom", "insertInto", "updateTable", "deleteFrom", "sql`", "DB::", "->prepare", "->exec",
                 "find_by_sql", "connection.", "Arel.sql", "createQuery", "createNativeQuery", "prepareStatement",
-                "jdbcTemplate", "@Query", "FromSql", "ExecuteSql", "SqlCommand"),
-    "db-client": _IMPORT_WORDS + ("PDO", "ActiveRecord"),
+                "jdbcTemplate", "@Query", "FromSql", "ExecuteSql", "SqlCommand", "sqlx::", "diesel::", "from_sql"),
+    "db-client": _IMPORT_WORDS + ("PDO", "ActiveRecord", "sqlx::", "diesel::", "sea_orm::", "rusqlite::", "tokio_postgres::",
+                                  "mongodb::", "redis::"),
     "http-client": _IMPORT_WORDS + ("fetch(", "curl_init", "Http::", "Net::HTTP", "Faraday", "HTTParty", "RestClient",
-                                    "HttpClient", "http.Get", "http.Post", "http.Head", "http.NewRequest"),
-    "framework": _IMPORT_WORDS + ("Controller", "Sinatra", "http.HandleFunc", "http.ResponseWriter"),
+                                    "HttpClient", "http.Get", "http.Post", "http.Head", "http.NewRequest",
+                                    "reqwest::", "hyper::", "ureq::"),
+    "framework": _IMPORT_WORDS + ("Controller", "Sinatra", "http.HandleFunc", "http.ResponseWriter",
+                                  "axum::", "actix_web::", "rocket::", "warp::"),
     "http-response": ("Response", "make_response", "jsonify", "res.", "response", "reply.", "render ", "head :",
-                      "Result(", "Results.", "w.WriteHeader", "c.JSON", "c.String", "c.Status"),
+                      "Result(", "Results.", "w.WriteHeader", "c.JSON", "c.String", "c.Status",
+                      "Json(", "Json (", "StatusCode::", "HttpResponse::", "IntoResponse"),
     "env": ("environ", "getenv", "env", "ENV", "Environment", "Getenv", "LookupEnv", "Environ"),
     "filesystem": _IMPORT_WORDS + ("open(", "_text(", "_bytes(", "os.", "file_", "fopen", "unlink(", "mkdir(", "Storage::",
-                                   "File.", "FileUtils", "Directory.", "ioutil."),
+                                   "File.", "FileUtils", "Directory.", "ioutil.", "fs::", "::fs"),
     "process": _IMPORT_WORDS + ("os.", "exec", "system(", "passthru", "proc_open", "popen(", "Process", "Open3",
-                                "spawn(", "Runtime.getRuntime"),
+                                "spawn(", "Runtime.getRuntime", "Command::", "::process"),
 }
 
 

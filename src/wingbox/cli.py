@@ -48,7 +48,9 @@
     wingbox arch ratchet [--root DIR] [--shrink]
                                             Remove resolved stale entries from .wingbox/baseline.sexp
     wingbox inspect [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--check NAME] [--min-coverage FLOAT] [--strict] [--format sexp|json|human] [--no-refresh]
-                                            Run static code-graph inspections (barrel/sibling export check INSP001)
+                                            Run static code-graph inspections (barrel-export INSP001, surfaces SURF001..SURF003)
+    wingbox surfaces [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--strict] [--format sexp|json|human] [--no-refresh]
+                                            Extract Backend API, Frontend API, and Data Access surfaces and check cross-surface drift (SURF001..SURF003)
     wingbox affected-tests [FILE ...] [--root DIR] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp|json|human] [--no-refresh]
                                             Return direct and transitive test files affected by edited source files
     wingbox hook pre-search                 The Claude Code PreToolUse hook (reads the hook input on stdin)
@@ -2141,16 +2143,28 @@ def _arch_command(args: list[str], cwd: str) -> int:
 
 INSPECT_USAGE = """usage: wingbox inspect [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--check NAME] [--min-coverage FLOAT] [--strict] [--format sexp|json|human] [--no-refresh]
 
-Run static code-graph inspections (barrel/sibling export check INSP001).
+Run static code-graph inspections (barrel-export INSP001, surfaces SURF001..SURF003).
 
-  PATH / --files PATH ...  Restrict findings to these files (or their directory barrels)
+  PATH / --files PATH ...  Restrict findings to these files (or their directory barrels / surface impact)
   --diff [REF]             Inspect files changed against REF (default HEAD)
-  --check NAME             Run only the named inspection (barrel-export); repeatable
+  --check NAME             Run only the named inspection (barrel-export, surfaces); repeatable
   --min-coverage FLOAT     Minimum sibling barrel coverage ratio in (0, 1] (default 0.5)
   --strict                 Exit 1 when any finding is reported
   --format FMT             Output format: sexp (default), json, or human (or --json/--sexp/--human)
   --root DIR               Project root directory (default: nearest .wingbox/)
   --no-refresh             Skip automatic graph refresh before inspecting"""
+
+
+SURFACES_USAGE = """usage: wingbox surfaces [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--strict] [--format sexp|json|human] [--no-refresh]
+
+Extract Backend API, Frontend API, and Data Access surfaces and run deterministic cross-surface drift checks (SURF001..SURF003).
+
+  PATH / --files PATH ...  Scope checks to edited files and compute cross-surface contract impact (SURF002)
+  --diff [REF]             Check files changed against REF (default HEAD)
+  --strict                 Exit 1 when any surface finding is reported
+  --format FMT             Output format: sexp (default), json, or human (or --json/--sexp/--human)
+  --root DIR               Project root directory (default: nearest .wingbox/ or cwd)
+  --no-refresh             Skip automatic graph refresh before scanning"""
 
 
 AFFECTED_TESTS_USAGE = """usage: wingbox affected-tests [FILE ...] [--root DIR] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp|json|human] [--no-refresh]
@@ -2296,6 +2310,94 @@ def _inspect_command(rest: list[str], cwd: str) -> int:
     return result.exit_code
 
 
+def _surfaces_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox surfaces`."""
+    if any(a in ("-h", "--help", "help") for a in rest):
+        print(SURFACES_USAGE)
+        return 0
+
+    fmt, fmt_err = _parse_output_format(rest, "wingbox surfaces")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    files: Optional[list[str]] = None
+    diff_ref: Optional[str] = None
+    strict = False
+    no_refresh = False
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox surfaces] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--strict":
+            strict = True
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--files":
+            if files is None:
+                files = []
+            idx += 1
+            while idx < len(rest) and not rest[idx].startswith("-"):
+                files.append(rest[idx])
+                idx += 1
+            continue
+        if tok == "--diff":
+            if idx + 1 < len(rest) and not rest[idx + 1].startswith("-"):
+                diff_ref = rest[idx + 1]
+                idx += 2
+            else:
+                diff_ref = "HEAD"
+                idx += 1
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox surfaces] ERROR: unknown option {tok!r}\n{SURFACES_USAGE}", file=sys.stderr)
+            return 2
+        if files is None:
+            files = []
+        files.append(tok)
+        idx += 1
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["surfaces", "--root", root], cwd)
+
+    load_script("architecture")
+    from architecture import surfaces
+
+    result = surfaces.run_surfaces(
+        root,
+        files=files,
+        diff_ref=diff_ref,
+        strict=strict,
+        cwd=cwd,
+    )
+    out_fmt = fmt or "sexp"
+    if out_fmt == "json":
+        print(surfaces.format_surfaces_json(result))
+    elif out_fmt == "human":
+        print(surfaces.format_surfaces_human(result))
+    else:
+        print(surfaces.format_surfaces_sexp(result))
+    return result.exit_code
+
+
 def _affected_tests_command(rest: list[str], cwd: str) -> int:
     """Dispatch `wingbox affected-tests`."""
     if not rest or any(a in ("-h", "--help", "help") for a in rest):
@@ -2425,6 +2527,8 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _arch_command(rest, cwd)
     if command == "inspect":
         return _inspect_command(rest, cwd)
+    if command == "surfaces":
+        return _surfaces_command(rest, cwd)
     if command == "affected-tests":
         return _affected_tests_command(rest, cwd)
     if command in _ARCHITECTURE_COMMANDS:

@@ -572,21 +572,18 @@ class CapabilityDetectorTest(_Gate):
     def test_a_language_the_detector_does_not_read_is_named(self) -> None:
         """/* REQ-CAP-010: in a part with capability rules, the files of a language the capability detector does not read are stated: the graph holds their number per part and language (arch-capability-unread), and boundaries prints a capability-not-read fact with the part, the language and the number; the status does not change. */"""
         files = {
-            "Cargo.toml": '[package]\nname = "shop"\nversion = "0.1.0"\n',
-            "src/lib.rs": "pub mod models;\npub mod repositories;\npub mod routes;\npub mod services;\n",
-            **{f"src/{folder}/mod.rs": "".join(f"pub mod {folder}{i};\n" for i in range(4))
-               for folder in ("routes", "services", "models", "repositories")},
-            **{f"src/{folder}/{folder}{i}.rs": f"pub fn {folder}{i}() -> i32 {{ {i} }}\n"
+            "src/main.cpp": "int main() { return 0; }\n",
+            **{f"src/{folder}/{folder}{i}.cpp": f"int {folder}{i}() {{ return {i}; }}\n"
                for folder in ("routes", "services", "models", "repositories") for i in range(4)},
-            "src/models/models0.rs": 'pub async fn find(pool: &sqlx::PgPool) {\n    sqlx::query("SELECT id FROM orders").fetch_one(pool).await;\n}\n',
+            "src/models/models0.cpp": 'const char* find_order() { return "SELECT id FROM orders"; }\n',
         }
         root = self.project(files)
-        self.assertIn('(arch-capability-unread "." "Rust" :files 21)', self.graph(root))
+        self.assertIn('(arch-capability-unread "." "C and C++" :files 17)', self.graph(root))
         status, lines = self.strict(root)
         self.assertEqual(0, status, lines)
-        self.assertIn("(capability-not-read :part . :language Rust :files 21)", lines)
+        self.assertIn('(capability-not-read :part . :language "C and C++" :files 17)', lines)
         self.assertTrue(lines[-1].startswith("(boundaries-result :status pass "), lines)
-        self.assertIn("(capability-not-read :part . :language Rust :files 21)", self.plain(root)[1])
+        self.assertIn('(capability-not-read :part . :language "C and C++" :files 17)', self.plain(root)[1])
 
     def test_languages_the_detector_reads_give_no_such_fact(self) -> None:
         """/* REQ-CAP-011: a part whose files the capability detector reads (TypeScript) has no arch-capability-unread fact and boundaries prints no capability-not-read line. */"""

@@ -38,13 +38,15 @@ from .arch_engine import (
     _strip_c_comments_preserve_lines,
 )
 from .sexp import q
+from .surfaces import SurfaceFinding, format_surface_finding_sexp, run_surfaces
 
 # ---------------------------------------------------------------------------
 # Constants and language barrel definitions
 # ---------------------------------------------------------------------------
 
 INSPECTION_BARREL_EXPORT = "barrel-export"
-KNOWN_INSPECTIONS: frozenset[str] = frozenset({INSPECTION_BARREL_EXPORT})
+INSPECTION_SURFACES = "surfaces"
+KNOWN_INSPECTIONS: frozenset[str] = frozenset({INSPECTION_BARREL_EXPORT, INSPECTION_SURFACES})
 
 _TS_EXTENSIONS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _TS_BARREL_PRIORITY: tuple[str, ...] = (
@@ -243,7 +245,7 @@ class InspectResult:
     workspace_root: str
     checked_files: tuple[str, ...]
     checks: tuple[str, ...]
-    findings: tuple[BarrelExportFinding, ...]
+    findings: tuple[BarrelExportFinding | SurfaceFinding, ...]
     elapsed_ms: float
     exit_code: int
     error: str = ""
@@ -955,20 +957,29 @@ def run_inspect(
             error=f"--min-coverage must be in (0.0, 1.0], got {min_coverage}",
         )
 
-    graph, graph_err = _load_code_graph(abs_root)
-    if graph is None:
-        return InspectResult(
-            status="error",
-            workspace_root=abs_root,
-            checked_files=(),
-            checks=selected_checks,
-            findings=(),
-            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            exit_code=3,
-            error=graph_err,
-        )
+    needs_graph = INSPECTION_BARREL_EXPORT in selected_checks
+    graph: Any = None
+    graph_err = ""
+    if needs_graph:
+        graph, graph_err = _load_code_graph(abs_root)
+        if graph is None:
+            return InspectResult(
+                status="error",
+                workspace_root=abs_root,
+                checked_files=(),
+                checks=selected_checks,
+                findings=(),
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                exit_code=3,
+                error=graph_err,
+            )
+    elif os.path.isfile(os.path.join(abs_root, ".wingbox", "index.sexp")):
+        graph, _ = _load_code_graph(abs_root)
 
-    file_list, edges, _caps = _edges_from_graph(graph)
+    file_list: list[str] = []
+    edges: list[GraphEdge] = []
+    if graph is not None:
+        file_list, edges, _caps = _edges_from_graph(graph)
     known_files: set[str] = set(file_list)
 
     target_files: Optional[list[str]] = None
@@ -995,7 +1006,7 @@ def run_inspect(
                         barrel_rel = f"{folder}/{barrel_name}" if folder else barrel_name
                         known_files.add(barrel_rel)
 
-    findings: list[BarrelExportFinding] = []
+    findings: list[BarrelExportFinding | SurfaceFinding] = []
     if INSPECTION_BARREL_EXPORT in selected_checks:
         findings.extend(
             inspect_barrel_exports(
@@ -1006,6 +1017,27 @@ def run_inspect(
                 read_text=_disk_text_reader(abs_root),
             )
         )
+    if INSPECTION_SURFACES in selected_checks:
+        surf_result = run_surfaces(
+            abs_root,
+            files=files,
+            diff_ref=diff_ref,
+            strict=strict,
+            cwd=cwd,
+            graph=graph,
+        )
+        if surf_result.error:
+            return InspectResult(
+                status="error",
+                workspace_root=abs_root,
+                checked_files=tuple(target_files) if target_files is not None else (),
+                checks=selected_checks,
+                findings=(),
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                exit_code=surf_result.exit_code,
+                error=surf_result.error,
+            )
+        findings.extend(surf_result.findings)
 
     status = "findings" if findings else "clean"
     exit_code = 1 if (strict and findings) else 0
@@ -1159,16 +1191,20 @@ def run_affected_tests(
 # ---------------------------------------------------------------------------
 
 def format_inspect_json(result: InspectResult) -> str:
-    barrel_count = sum(1 for f in result.findings if f.inspection == INSPECTION_BARREL_EXPORT)
+    barrel_count = sum(1 for f in result.findings if isinstance(f, BarrelExportFinding))
+    surface_count = sum(1 for f in result.findings if isinstance(f, SurfaceFinding))
+    counts: dict[str, int] = {
+        "total": len(result.findings),
+        "barrelExport": barrel_count,
+    }
+    if surface_count or INSPECTION_SURFACES in result.checks:
+        counts["surfaces"] = surface_count
     payload: dict[str, Any] = {
         "status": result.status,
         "workspaceRoot": result.workspace_root,
         "checkedFiles": list(result.checked_files),
         "checks": list(result.checks),
-        "counts": {
-            "total": len(result.findings),
-            "barrelExport": barrel_count,
-        },
+        "counts": counts,
         "elapsedMs": result.elapsed_ms,
         "findings": [f.to_dict() for f in result.findings],
     }
@@ -1181,20 +1217,25 @@ def format_inspect_sexp(result: InspectResult) -> str:
     if result.error:
         return f"(inspect :status error :error {q(result.error)})"
     checked = " ".join(q(f) for f in result.checked_files)
-    barrel_count = sum(1 for f in result.findings if f.inspection == INSPECTION_BARREL_EXPORT)
+    barrel_count = sum(1 for f in result.findings if isinstance(f, BarrelExportFinding))
+    surface_count = sum(1 for f in result.findings if isinstance(f, SurfaceFinding))
+    surface_part = f" :surfaces {surface_count}" if (surface_count or INSPECTION_SURFACES in result.checks) else ""
     lines = [
         f"(inspect :status {result.status} :checked-files ({checked}) "
-        f":total {len(result.findings)} :barrel-export {barrel_count} "
+        f":total {len(result.findings)} :barrel-export {barrel_count}{surface_part} "
         f":elapsed-ms {result.elapsed_ms})"
     ]
     for f in result.findings:
-        lines.append(
-            f"(inspect-finding {f.code} {q(f.file)} :inspection {f.inspection} "
-            f":severity {f.severity} :barrel {q(f.barrel)} :dir {q(f.directory)} "
-            f":lang {f.language} :reexported {len(f.reexported_siblings)} "
-            f":total-siblings {f.total_siblings} :coverage {f.coverage} "
-            f":message {q(f.message)} :hint {q(f.hint)})"
-        )
+        if isinstance(f, SurfaceFinding):
+            lines.append(format_surface_finding_sexp(f, head="inspect-finding"))
+        else:
+            lines.append(
+                f"(inspect-finding {f.code} {q(f.file)} :inspection {f.inspection} "
+                f":severity {f.severity} :barrel {q(f.barrel)} :dir {q(f.directory)} "
+                f":lang {f.language} :reexported {len(f.reexported_siblings)} "
+                f":total-siblings {f.total_siblings} :coverage {f.coverage} "
+                f":message {q(f.message)} :hint {q(f.hint)})"
+            )
     return "\n".join(lines)
 
 
@@ -1204,18 +1245,28 @@ def format_inspect_human(result: InspectResult) -> str:
     if not result.findings:
         scope = ", ".join(result.checked_files) if result.checked_files else "workspace"
         return f"[wingbox inspect] CLEAN ({scope}): 0 findings ({result.elapsed_ms}ms)"
-    barrel_count = sum(1 for f in result.findings if f.inspection == INSPECTION_BARREL_EXPORT)
+    barrel_count = sum(1 for f in result.findings if isinstance(f, BarrelExportFinding))
+    surface_count = sum(1 for f in result.findings if isinstance(f, SurfaceFinding))
     noun = "finding" if len(result.findings) == 1 else "findings"
+    breakdown = [f"{barrel_count} barrel-export"] if barrel_count or not surface_count else []
+    if surface_count:
+        breakdown.append(f"{surface_count} surfaces")
     lines = [
         f"[wingbox inspect] {len(result.findings)} {noun} "
-        f"({barrel_count} barrel-export, {result.elapsed_ms}ms)"
+        f"({', '.join(breakdown)}, {result.elapsed_ms}ms)"
     ]
     for f in result.findings:
-        lines.append(
-            f"- {f.code} [{f.inspection}] {f.file}: not re-exported from {f.barrel} "
-            f"({len(f.reexported_siblings)}/{f.total_siblings} siblings are re-exported)"
-        )
-        lines.append(f"  Hint: {f.hint}")
+        if isinstance(f, SurfaceFinding):
+            lines.append(f"- {f.code} [{f.inspection}] {f.file}:{f.line}: {f.message}")
+            if f.dependents:
+                lines.append(f"  Dependents: {', '.join(f.dependents)}")
+            lines.append(f"  Hint: {f.hint}")
+        else:
+            lines.append(
+                f"- {f.code} [{f.inspection}] {f.file}: not re-exported from {f.barrel} "
+                f"({len(f.reexported_siblings)}/{f.total_siblings} siblings are re-exported)"
+            )
+            lines.append(f"  Hint: {f.hint}")
     return "\n".join(lines)
 
 

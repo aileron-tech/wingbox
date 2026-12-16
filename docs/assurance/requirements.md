@@ -6,7 +6,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 
 1193 tests carry a requirement id, each its own, in 47 areas.
 
-48 tests carry no requirement id:
+59 tests carry no requirement id:
 
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_parse_and_roundtrip_formal_arch_schema`
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_pin_requires_non_empty_reason`
@@ -56,6 +56,17 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_inspections.py::InspectionsCliEndToEndTest::test_inspect_files_live_overlay_and_resolution`
 - `tests/test_inspections.py::InspectionsCliEndToEndTest::test_affected_tests_direct_and_transitive_json_sexp_human`
 - `tests/test_inspections.py::InspectionsCliEndToEndTest::test_affected_tests_diff_and_error_handling`
+- `tests/test_surfaces.py::RustCapabilitiesAndSurfaceMapTest::test_surface_map_covers_all_canonical_surfaces`
+- `tests/test_surfaces.py::RustCapabilitiesAndSurfaceMapTest::test_rust_capabilities_all_eight_and_comment_stripping`
+- `tests/test_surfaces.py::RustCapabilitiesAndSurfaceMapTest::test_rust_secondary_libraries_detected`
+- `tests/test_surfaces.py::NormalizationHelpersTest::test_path_normalization_across_frameworks`
+- `tests/test_surfaces.py::NormalizationHelpersTest::test_canonical_table_key_matches_models_and_tables`
+- `tests/test_surfaces.py::SurfacesEndToEndTest::test_ts_nextjs_frontend_and_express_fastify_backend`
+- `tests/test_surfaces.py::SurfacesEndToEndTest::test_python_fastapi_backend_and_ts_frontend`
+- `tests/test_surfaces.py::SurfacesEndToEndTest::test_go_backend_data_access_surf002_and_surf003`
+- `tests/test_surfaces.py::SurfacesEndToEndTest::test_rust_axum_sqlx_fs_and_diesel_surf002_surf003`
+- `tests/test_surfaces.py::SurfacesEndToEndTest::test_zero_false_positives_on_pure_frontend_openapi_and_wingbox_self`
+- `tests/test_surfaces.py::SurfacesEndToEndTest::test_microservices_per_service_surfaces_and_cross_service_data_access_leak`
 
 | Area | Requirements | Tests | Test files |
 |---|---:|---:|---|
