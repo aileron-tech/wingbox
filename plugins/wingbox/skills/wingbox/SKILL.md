@@ -188,6 +188,8 @@ its command table also includes the MCP setup row.
 | `invariants [id\|all]` | Check naming convention violations | `invariants all` |
 | `layers` | Show all modules by layer, with the part, style and rule that set each layer | `layers` |
 | `cycles [folder]` | What the import graph says without a layer style: `(cycle ...)` groups of files that depend on each other, `(hub ...)` files with ten or more dependents and dependencies, `(folder-cycle a b ...)` folders that depend on each other, `(folder-order ...)` the folders from dependents to dependencies; with a folder, its files and subfolders | `cycles`, `cycles engine/src` |
+| `wingbox inspect [PATH ...] [--files PATH ...] [--diff [REF]] [--check barrel-export] [--min-coverage FLOAT] [--strict] [--format sexp\|json\|human] [--no-refresh]` | Static code-graph inspection (`INSP001`, `barrel-export`): flags source files in directories whose siblings are re-exported from a barrel (`index.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`, `__init__.py`, `mod.rs`) when the file is not re-exported. Works without `.wingbox/config.yaml`, overlays live on-disk edits, ignores non-exporting entrypoints, tests/mocks/fixtures/declarations, Python `_*.py`, and selective facades below `--min-coverage` (default `0.5`). Exit 0 by default (1 with `--strict` when findings > 0), 2 invalid args, 3 missing graph/error | `wingbox inspect --diff --strict`, `wingbox inspect src/sinks/NoOpSink.ts --json` |
+| `wingbox affected-tests [FILE ...] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp\|json\|human] [--no-refresh]` | Reverse-dependency BFS from edited source files (with C/C++ paired-header expansion and cycle safety) returning affected test files sorted deterministically into `direct` (distance 1) and `transitive` (distance >= 2). `--depth 0` (default) is unlimited; `--depth 1` returns direct tests only. Unresolved inputs appear in `missingFiles` / `:missing` with exit 0; exit 2 on invalid args or missing inputs, 3 on missing graph/error | `wingbox affected-tests src/sinks/ConsoleSink.ts`, `wingbox affected-tests --diff --depth 1 --json` |
 | `find_function <name>` | Find function/method definitions | `find_function createOrder` |
 | `find_type <name>` | Find type/class/module/interface/enum definitions | `find_type DriveDbCommitResponse` |
 | `find_callchain <src> <tgt> [depth]` | Trace call path between functions | `find_callchain createOrder processPayment` |
@@ -281,6 +283,10 @@ Key patterns:
 (usages <Name> cls :at <file>:<line> :uses 7 :files 2 (<file> import 1:17 call 8:11) ...)
 (entity-def cls <mod> <Name> <line> :lang py :file <path>)
 (violation <src> <tgt> :src-layer domain :tgt-layer api :via imports :lang ts "<reason>")
+(inspect :status findings :checked-files ("src/sinks/NoOpSink.ts") :total 1 :barrel-export 1 :elapsed-ms 4.12)
+(inspect-finding INSP001 "src/sinks/NoOpSink.ts" :inspection barrel-export :severity warning :barrel "src/sinks/index.ts" :dir "src/sinks" :lang ts :reexported 2 :total-siblings 3 :coverage 0.6667 :message "..." :hint "...")
+(affected-tests :status ok :inputs ("src/sinks/ConsoleSink.ts") :total 2 :direct 1 :transitive 1 :elapsed-ms 2.45)
+(affected-test "__tests__/sinks/console.spec.ts" :kind direct :distance 1 :sources ("src/sinks/ConsoleSink.ts"))
 (result <module-or-path>)
 (result-count 42)
 ```

@@ -206,6 +206,8 @@ Benchmarks with charts, a sample report and the live map: [wingbox.dev](https://
 - Which modules depend on this service, class, function, or type?
 - Where exactly is this function, class or constant used, line by line?
 - What could break if I change this file?
+- Which test files depend on the files I just edited, directly or transitively?
+- Did I forget to re-export a new file from its directory barrel (`index.ts`, `__init__.py`, `mod.rs`)?
 - Which two or three files should I read before fixing a bug?
 - How does a request or data value move through the system?
 - Does this dependency cross an architecture boundary?
@@ -614,6 +616,71 @@ then reads the files that hold its name; `=1` takes that way in a small
 repository too. Python, TypeScript, JavaScript, Rust, C and C++
 have use positions; in other languages `usages` names the files that
 reference the symbol.
+
+### Static inspections: `wingbox inspect` and `wingbox affected-tests`
+
+Version 0.20.1 adds two zero-config static inspections over the local code graph.
+Neither requires `.wingbox/config.yaml`, and both support S-expressions (default),
+`--json` (`--format json`), and `--human` (`--format human`).
+
+#### Barrel / sibling export inspection (`wingbox inspect`)
+
+`wingbox inspect` (`INSP001`, check `barrel-export`) finds source files in a
+directory where sibling files are re-exported by a barrel or facade
+(`index.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`, `__init__.py`, `mod.rs`) while the
+file itself is missing from that barrel:
+
+```text
+$ wingbox inspect --human
+[wingbox inspect] 1 finding (1 barrel-export, 4.12ms)
+- INSP001 [barrel-export] src/sinks/NoOpSink.ts: not re-exported from src/sinks/index.ts (2/3 siblings are re-exported)
+  Hint: Re-export 'NoOpSink' from 'src/sinks/index.ts' (siblings ConsoleSink.ts, FileSink.ts are re-exported)
+```
+
+```bash
+wingbox inspect                                        # check the whole workspace
+wingbox inspect src/sinks/NoOpSink.ts --json           # scope to specific files (or --files ...)
+wingbox inspect --diff --check barrel-export --strict  # gate uncommitted changes in CI or hooks
+```
+
+- **Live on-disk overlay:** newly created or edited files are inspected against
+  the current workspace files even with `--no-refresh`.
+- **High-SNR guards:** ignores non-exporting entrypoints, implementation
+  `index.ts`/`__init__.py` modules, test/spec/mock/fixture/story/declaration/config
+  files, Python private modules (`_*.py`, `__main__.py`, `conftest.py`), and
+  selective facades whose sibling coverage is below `--min-coverage` (default `0.5`).
+- **Exit codes:** `0` by default (`1` with `--strict` when findings are reported),
+  `2` on invalid arguments, `3` when the graph is missing or unreadable.
+
+#### Affected-test lookup (`wingbox affected-tests`)
+
+`wingbox affected-tests` runs multi-source reverse-dependency BFS from one or
+more edited source files (including C/C++ paired-header expansion and cycle
+safety) and returns every affected test file grouped deterministically into
+`direct` (distance 1, lexicographical) and `transitive` (distance >= 2, sorted
+by distance and path):
+
+```text
+$ wingbox affected-tests src/sinks/ConsoleSink.ts --human
+[wingbox affected-tests] 2 affected tests (1 direct, 1 transitive) for src/sinks/ConsoleSink.ts (2.45ms)
+  direct (1):
+    - __tests__/sinks/console.spec.ts
+  transitive (1):
+    - __tests__/core/runner.test.ts (depth 2, via src/core/runner.ts)
+```
+
+```bash
+wingbox affected-tests src/sinks/ConsoleSink.ts        # unlimited transitive closure (--depth 0)
+wingbox affected-tests --diff --depth 1 --json         # direct affected tests for git diff
+wingbox affected-tests --files a.py b.py --no-refresh  # multiple edited files in one call
+```
+
+- **Depth control:** `--depth 0` (default) walks the full reverse-dependency
+  closure; `--depth 1` returns direct test dependents only.
+- **Exit codes:** `0` on success (paths not in the graph are reported in
+  `missingFiles` / `:missing` without failing), `2` on invalid arguments or
+  missing inputs, `3` when the graph is missing or unreadable.
+
 ### Architecture commands, with examples from immich (server)
 
 Version 0.6.0 judges the architecture of each part of a repository by a
@@ -1652,6 +1719,8 @@ anything.
 | The tests to run for a change, with the CMake targets and tests it reaches | `impact path/to/file.cpp --only tests` |
 | A few lines in place of a list of hundreds of dependents | `impact path/to/file.h --summary` |
 | What the changes of the working tree or of a branch reach | `impact --diff`, `impact --diff main --only tests` |
+| Check for source files missing from sibling barrel exports (`INSP001`) | `wingbox inspect`, `wingbox inspect --diff --strict --json` |
+| Direct and transitive test files affected by edited source files | `wingbox affected-tests path/to/file.ts`, `wingbox affected-tests --diff --depth 1 --json` |
 | Find every use of one symbol | `usages path/to/file.py::create_order` |
 | Measure blast radius as a tree | `rdeps path/to/module 2` |
 | Find a class, module, interface, enum, or type | `find_type OrderService` |

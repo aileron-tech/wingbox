@@ -910,6 +910,39 @@ A malformed expression answers one `error invalid-query` line and no result:
 parentheses that do not match, a string that is not closed, an empty
 expression, a function the language does not have.
 
+## inspect Output
+
+```scheme
+(inspect :status clean|findings :checked-files (<path> ...) :total <n> :barrel-export <n> :elapsed-ms <ms>)
+(inspect-finding INSP001 "<file>" :inspection barrel-export :severity warning :barrel "<barrel>" :dir "<dir>" :lang ts|py|rs :reexported <n> :total-siblings <n> :coverage <float> :message "<text>" :hint "<text>")
+(inspect :status error :error "<reason>")
+```
+
+`wingbox inspect` checks for source files in directories whose siblings are
+re-exported from a barrel (`index.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`,
+`__init__.py`, `mod.rs`) without needing `.wingbox/config.yaml`. With `--json`
+it emits `{"status", "workspaceRoot", "checkedFiles", "checks", "counts":
+{"total", "barrelExport"}, "elapsedMs", "findings": [...]}`. Exit status: `0`
+by default (`1` with `--strict` when findings > 0), `2` invalid arguments, `3`
+missing graph or error.
+
+## affected-tests Output
+
+```scheme
+(affected-tests :status ok :inputs (<path> ...) :total <n> :direct <n> :transitive <n> [:missing (<path> ...)] :elapsed-ms <ms>)
+(affected-test "<test-file>" :kind direct|transitive :distance <n> [:via "<path>"] :sources (<path> ...))
+(affected-tests :status error :error "<reason>")
+```
+
+`wingbox affected-tests` traverses reverse dependencies in the code graph (with
+C/C++ paired-header expansion) and orders results deterministically: `direct`
+(distance 1, lexicographical) then `transitive` (distance >= 2, sorted by
+`(distance, file)`). With `--json` it emits `{"status", "workspaceRoot",
+"inputFiles", "missingFiles", "maxDepth", "counts": {"total", "direct",
+"transitive"}, "direct", "transitive", "tests", "entries", "elapsedMs"}`. Exit
+status: `0` on success (unresolved files listed in `missingFiles` / `:missing`),
+`2` invalid arguments or missing inputs, `3` missing graph or error.
+
 ## :lang Values
 
 | Value | Language | Naming | Example |

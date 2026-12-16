@@ -4,6 +4,7 @@ What is being built next. Items move to the [Changelog](CHANGELOG.md) when they 
 
 ## Recently shipped
 
+- **0.20:** `wingbox inspect` (`INSP001` barrel/sibling export inspection across TypeScript/JavaScript, Python and Rust) and `wingbox affected-tests` (direct and transitive reverse-dependency test lookup for edited files or `--diff`); `wingbox arch init --ratchet`, `wingbox arch check` and `wingbox arch ratchet --shrink` for formal architecture rules with Schema v2 export persistence and lazy tree-sitter grammar loading.
 - **0.19:** `wingbox impact <file> --summary` for a file with hundreds of dependents; `wingbox init --from-folders` gives layers to a repository that fits no style; `wingbox init` adds `/.wingbox/` to the project's `.gitignore`; `usages` of C and C++ code misses far fewer uses.
 - **0.18:** `impact --only tests` (the tests to run for a change, with the CMake targets and tests it reaches) and `impact --diff`; `impact` of a C or C++ source file answers through its header; `wingbox cycles` for repositories that fit no layer style; the first `usages` after a build no longer takes as long as the build; benchmark pages for C and C++ and for Python names that collide.
 - **0.17:** C and C++; a generated file depends on its generator and its inputs, and a launched script on its launcher; a question about a file the graph does not cover says why; an `impact` row says what it rests on when the code does not state it.

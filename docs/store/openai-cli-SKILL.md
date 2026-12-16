@@ -22,7 +22,9 @@ wingbox usages src/example.py::example_function
 
 Run only one build at a time. Before source reads, use `quick` or `search`,
 then `analyze` on the module it names. Before edits, run `impact` and use the
-reported dependents to choose affected tests. Use `source` for named passages,
+reported dependents (or `wingbox affected-tests <files>` / `--diff`) to choose
+affected tests; after adding files, run `wingbox inspect` to check for missing
+barrel exports (`INSP001`). Use `source` for named passages,
 `grep` for source text, `find_function` or `find_type` for definitions, and
 `find_callers`, `find_calls` or `find_callchain` for call relationships. Add
 `--json` when another program consumes the answer.
