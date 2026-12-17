@@ -2649,6 +2649,282 @@ class Usage:
     pending: bool = False
 
 
+_SITE_IDENT_STD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SITE_IDENT_JS = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_SITE_OPERATOR = re.compile(
+    r"operator\s*(?:\(\)|\[\]|->\*?|<<=?|>>=?|<=>|\+\+|--|&&|\|\||[+\-*/%^&|~!=<>]=?|,|new\[\]|delete\[\]|new\b|delete\b)"
+)
+_DECL_STARTERS = (
+    "export ", "import ", "class ", "interface ", "type ", "enum ", "function ",
+    "const ", "let ", "var ", "func ", "struct ", "pub ", "fn ", "impl ", "trait ",
+    "mod ", "public ", "private ", "protected ", "internal ", "namespace ", "record ",
+)
+
+
+def _cached_source_lines(
+    g: CodeGraph, module: str, cache: dict[str, Optional[list[str]]]
+) -> Optional[list[str]]:
+    """Read and cache the lines of a source file of the graph, or None if unavailable."""
+    if module not in cache:
+        located = _source_file(g, module)
+        if located is None:
+            cache[module] = None
+        else:
+            try:
+                cache[module] = _read_source_lines(located[0])
+            except OSError:
+                cache[module] = None
+    return cache[module]
+
+
+def _site_end_col(
+    g: CodeGraph,
+    module: str,
+    line: int,
+    column: int,
+    fallback_name: str,
+    file_cache: dict[str, Optional[list[str]]],
+) -> int:
+    """1-based exclusive end column of the token starting at (line, column) in module."""
+    if line <= 0 or column <= 0:
+        return 0
+    lines = _cached_source_lines(g, module, file_cache)
+    lang = g.module_lang(module)
+    if lines is not None and 1 <= line <= len(lines):
+        raw = lines[line - 1].encode("utf-8")
+        offset = column - 1
+        if 0 <= offset < len(raw):
+            tail = raw[offset:].decode("utf-8", errors="replace")
+            token = ""
+            if fallback_name.startswith("operator") and tail.startswith("operator"):
+                if tail.startswith(fallback_name):
+                    token = fallback_name
+                else:
+                    op_match = _SITE_OPERATOR.match(tail)
+                    if op_match is not None:
+                        token = op_match.group(0)
+            if not token and lang == "rs" and tail.startswith("r#"):
+                raw_match = _SITE_IDENT_STD.match(tail, 2)
+                if raw_match is not None:
+                    token = tail[: raw_match.end()]
+            if not token and lang == "cs" and tail.startswith("@"):
+                cs_match = _SITE_IDENT_STD.match(tail, 1)
+                if cs_match is not None:
+                    token = tail[: cs_match.end()]
+            if not token and lang in ("cpp", "c") and tail.startswith("~"):
+                dtor_match = _SITE_IDENT_STD.match(tail, 1)
+                if dtor_match is not None:
+                    token = tail[: dtor_match.end()]
+            if not token:
+                ident_re = _SITE_IDENT_JS if lang in ("ts", "tsx", "js") else _SITE_IDENT_STD
+                ident_match = ident_re.match(tail)
+                if ident_match is not None:
+                    token = ident_match.group(0)
+            if token:
+                return column + len(token.encode("utf-8"))
+    if fallback_name:
+        return column + len(fallback_name.encode("utf-8"))
+    return 0
+
+
+def _python_end_line(lines: list[str], start_idx: int) -> int:
+    """1-based inclusive end line of a Python def/class starting at 0-based start_idx."""
+    total = len(lines)
+    own = _indentation(lines[start_idx])
+    depth = 0
+    header_done = False
+    idx = start_idx
+    while idx < total:
+        line = lines[idx]
+        in_str: Optional[str] = None
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_str is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if line.startswith(in_str, i):
+                    i += len(in_str)
+                    in_str = None
+                    continue
+                i += 1
+                continue
+            if ch == "#":
+                break
+            if line.startswith(('"""', "'''"), i):
+                in_str = line[i : i + 3]
+                i += 3
+                continue
+            if ch in ('"', "'"):
+                in_str = ch
+                i += 1
+                continue
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}" and depth > 0:
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                rest = line[i + 1 :].strip()
+                if rest and not rest.startswith("#"):
+                    return idx + 1
+                header_done = True
+                break
+            i += 1
+        if header_done:
+            break
+        idx += 1
+    last_body = idx
+    for j in range(idx + 1, total):
+        stripped = lines[j].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            if _indentation(lines[j]) > own:
+                last_body = j
+            continue
+        if _indentation(lines[j]) <= own:
+            break
+        last_body = j
+    return last_body + 1
+
+
+def _brace_end_line(lines: list[str], start_idx: int, lang: str) -> Optional[int]:
+    """1-based inclusive end line of a brace-delimited declaration, or None if unclosed."""
+    total = len(lines)
+    own = _indentation(lines[start_idx])
+    brace_depth = 0
+    paren_depth = 0
+    saw_brace = False
+    in_block_comment = False
+    last_nonblank = start_idx
+    for idx in range(start_idx, total):
+        line = lines[idx]
+        stripped = line.strip()
+        if stripped:
+            if not saw_brace and idx > start_idx and paren_depth == 0 and _indentation(line) <= own:
+                if stripped.startswith(_DECL_STARTERS):
+                    return last_nonblank + 1
+            last_nonblank = idx
+        i = 0
+        n = len(line)
+        in_str: Optional[str] = None
+        while i < n:
+            ch = line[i]
+            if in_block_comment:
+                end_c = line.find("*/", i)
+                if end_c < 0:
+                    break
+                in_block_comment = False
+                i = end_c + 2
+                continue
+            if in_str is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+                i += 1
+                continue
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                break
+            if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                in_block_comment = True
+                i += 2
+                continue
+            if ch in ('"', "`"):
+                in_str = ch
+                i += 1
+                continue
+            if ch == "'":
+                # Rust lifetimes ('a) start with ' without a closing quote on the token;
+                # only skip char literals ('.' or '\.') in Rust.
+                if lang == "rs":
+                    if i + 2 < n and line[i + 1] == "\\" and i + 3 < n and line[i + 3] == "'":
+                        i += 4
+                        continue
+                    if i + 2 < n and line[i + 2] == "'":
+                        i += 3
+                        continue
+                    i += 1
+                    continue
+                in_str = "'"
+                i += 1
+                continue
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            elif ch == "{":
+                saw_brace = True
+                brace_depth += 1
+            elif ch == "}" and brace_depth > 0:
+                brace_depth -= 1
+                if saw_brace and brace_depth == 0:
+                    return idx + 1
+            elif ch == ";" and not saw_brace and paren_depth == 0:
+                return idx + 1
+            i += 1
+        if lang == "go" and not saw_brace and paren_depth == 0 and stripped and not stripped.endswith((",", "{", "(")):
+            return idx + 1
+    return None
+
+
+def entity_end_line(
+    g: CodeGraph,
+    ent: EntityFact,
+    lines_cache: Optional[dict[str, Optional[list[str]]]] = None,
+) -> int:
+    """1-based inclusive end line of an entity definition in its source file."""
+    if ent.line <= 0:
+        return 0
+    cache = lines_cache if lines_cache is not None else {}
+    lines = _cached_source_lines(g, ent.module, cache)
+    if lines is None or ent.line > len(lines):
+        return ent.line
+    lang = g.module_lang(ent.module)
+    start_idx = ent.line - 1
+    if lang == "py":
+        return max(ent.line, _python_end_line(lines, start_idx))
+    if lang in ("ts", "tsx", "js", "rs", "go", "cs", "java", "cpp", "c", "php", "dart"):
+        found = _brace_end_line(lines, start_idx, lang)
+        if found is not None:
+            return max(ent.line, found)
+    elif lang == "rb":
+        own = _indentation(lines[start_idx])
+        for idx in range(start_idx + 1, len(lines)):
+            stripped = lines[idx].strip()
+            if stripped == "end" and _indentation(lines[idx]) <= own:
+                return idx + 1
+    prefix_dot = f"{ent.name}."
+    prefix_col = f"{ent.name}::"
+    later = sorted(
+        e.line
+        for e in g.entities.get(ent.module, [])
+        if e.line > ent.line and not e.name.startswith((prefix_dot, prefix_col))
+    )
+    end = min(later[0] - 1, len(lines)) if later else len(lines)
+    while end > ent.line and not lines[end - 1].strip():
+        end -= 1
+    return max(ent.line, end)
+
+
+    # Keep usages_answer right below
+def _usages_sites_with_end_col(g: CodeGraph, usages: list[Usage], symbol: str) -> tuple[usages_forms.Site, ...]:
+    short_name = symbol.rsplit(".", 1)[-1]
+    file_cache: dict[str, Optional[list[str]]] = {}
+    return tuple(
+        usages_forms.Site(
+            usage.file,
+            usage.line,
+            usage.column,
+            usage.kind,
+            _site_end_col(g, usage.module, usage.line, usage.column, short_name, file_cache),
+        )
+        for usage in usages
+    )
+
+
 def _usages_definitions(g: CodeGraph, target: str) -> tuple[str, list[EntityFact]]:
     """The symbol asked (Name, Class.method, Outer.Inner) and its definitions: of the named file, or of every file."""
     file_part, separator, symbol = target.rpartition("::")
@@ -2839,7 +3115,7 @@ def usages_answer(g: CodeGraph, target: str) -> usages_forms.UsagesAnswer:
         f"method of {symbol.split('.', 1)[0]}" if method else _KIND_WORDS.get(definition.kind, definition.kind),
         _impact_file(g, definition.module),
         def_line,
-        tuple(usages_forms.Site(usage.file, usage.line, usage.column, usage.kind) for usage in usages),
+        _usages_sites_with_end_col(g, usages, symbol),
         unresolved,
         g._uses_gap or ("positions-pending" if any(usage.pending for usage in usages) else ""),
     )
@@ -4792,15 +5068,11 @@ def _short_function_name(entity_name: str) -> str:
     return entity_name[separator_index + 1 :]
 
 
-def cmd_find_function(g: CodeGraph, name: str) -> None:
-    """Find function/method definitions matching a name pattern.
-
-    Searches fn entities and cls methods. Exact match first, then safe pattern.
-    """
+def _collect_find_function(g: CodeGraph, name: str) -> Union[str, list[tuple[EntityFact, str, str, str]]]:
+    """Matched (entity, method, qualified_key, function_kind) tuples for find_function, or an error fact line."""
     parsed_pattern = parse_search_pattern(name)
     if isinstance(parsed_pattern, SearchPatternErr):
-        _print_invalid_pattern(name, parsed_pattern.error)
-        return
+        return f"(error invalid-pattern {_q(name)} {_q(parsed_pattern.error)})"
     results: list[tuple[EntityFact, str]] = []
     precise_methods: set[tuple[str, str]] = set()
 
@@ -4831,18 +5103,16 @@ def cmd_find_function(g: CodeGraph, name: str) -> None:
                         results.append((ent, method))
 
     if not results:
-        _print_no_match(g, name)
-        return
+        return _no_match_fact(name, CodeGraph._suggest_similar(name, g.nodes))
 
     seen: set[str] = set()
+    ordered: list[tuple[EntityFact, str, str, str]] = []
     for ent, method in sorted(results, key=lambda x: (x[0].module, x[0].line)):
-        lang = g.module_lang(ent.module)
-        fpath = g.module_to_file(ent.module)
         if method:
             key = f"{ent.module}::{ent.name}.{method}"
             if key not in seen:
                 seen.add(key)
-                print(f"(fn-def {_q(key)} :line {ent.line} :lang {lang} :file {_q(fpath)} :kind method)")
+                ordered.append((ent, method, key, "method"))
         else:
             key = f"{ent.module}::{ent.name}"
             if key not in seen:
@@ -4852,18 +5122,56 @@ def cmd_find_function(g: CodeGraph, name: str) -> None:
                     if _short_function_name(ent.name) != ent.name
                     else "function"
                 )
-                print(f"(fn-def {_q(key)} :line {ent.line} :lang {lang} :file {_q(fpath)} :kind {function_kind})")
+                ordered.append((ent, "", key, function_kind))
+    return ordered
 
 
-def cmd_find_type(g: CodeGraph, name: str) -> None:
-    """Find type/class/interface/enum definitions matching a name pattern.
+def cmd_find_function(g: CodeGraph, name: str) -> None:
+    """Find function/method definitions matching a name pattern.
 
-    Searches cls, mod, ifc, typ, enm entities.
+    Searches fn entities and cls methods. Exact match first, then safe pattern.
     """
+    matched = _collect_find_function(g, name)
+    if isinstance(matched, str):
+        print(matched)
+        return
+    for ent, _method, key, function_kind in matched:
+        lang = g.module_lang(ent.module)
+        fpath = g.module_to_file(ent.module)
+        print(f"(fn-def {_q(key)} :line {ent.line} :lang {lang} :file {_q(fpath)} :kind {function_kind})")
+
+
+def find_function_json(g: CodeGraph, name: str) -> dict[str, Any]:
+    """JSON document for `find_function --json`: preserves `facts` and adds structured `functions` with `end_line`."""
+    matched = _collect_find_function(g, name)
+    if isinstance(matched, str):
+        return {"facts": fact_json.facts_json(matched), "functions": []}
+    lines_cache: dict[str, Optional[list[str]]] = {}
+    fact_lines: list[str] = []
+    functions: list[dict[str, Any]] = []
+    for ent, method, key, function_kind in matched:
+        lang = g.module_lang(ent.module)
+        fpath = g.module_to_file(ent.module)
+        fact_lines.append(f"(fn-def {_q(key)} :line {ent.line} :lang {lang} :file {_q(fpath)} :kind {function_kind})")
+        fn_name = f"{ent.name}.{method}" if method else ent.name
+        functions.append({
+            "name": fn_name,
+            "module": ent.module,
+            "qualified": key,
+            "kind": function_kind,
+            "lang": lang,
+            "file": _impact_file(g, ent.module),
+            "line": ent.line,
+            "end_line": entity_end_line(g, ent, lines_cache),
+        })
+    return {"facts": fact_json.facts_json("\n".join(fact_lines)), "functions": functions}
+
+
+def _collect_find_type(g: CodeGraph, name: str) -> Union[str, list[EntityFact]]:
+    """Matched type entities for find_type, or an error fact line."""
     parsed_pattern = parse_search_pattern(name)
     if isinstance(parsed_pattern, SearchPatternErr):
-        _print_invalid_pattern(name, parsed_pattern.error)
-        return
+        return f"(error invalid-pattern {_q(name)} {_q(parsed_pattern.error)})"
     results: list[EntityFact] = []
 
     for ent_name, ent_list in g.entity_by_name.items():
@@ -4876,10 +5184,20 @@ def cmd_find_type(g: CodeGraph, name: str) -> None:
                     results.append(ent)
 
     if not results:
-        _print_no_match(g, name)
-        return
+        return _no_match_fact(name, CodeGraph._suggest_similar(name, g.nodes))
+    return sorted(results, key=lambda x: (x.module, x.line))
 
-    for ent in sorted(results, key=lambda x: (x.module, x.line)):
+
+def cmd_find_type(g: CodeGraph, name: str) -> None:
+    """Find type/class/interface/enum definitions matching a name pattern.
+
+    Searches cls, mod, ifc, typ, enm entities.
+    """
+    matched = _collect_find_type(g, name)
+    if isinstance(matched, str):
+        print(matched)
+        return
+    for ent in matched:
         lang = g.module_lang(ent.module)
         fpath = g.module_to_file(ent.module)
         extras = ""
@@ -4888,6 +5206,39 @@ def cmd_find_type(g: CodeGraph, name: str) -> None:
         if ent.methods:
             extras += " " + _sexp_list("methods", ent.methods)
         print(f"(type-def {ent.kind} {_q(f'{ent.module}::{ent.name}')} :line {ent.line} :lang {lang} :file {_q(fpath)}{extras})")
+
+
+def find_type_json(g: CodeGraph, name: str) -> dict[str, Any]:
+    """JSON document for `find_type --json`: preserves `facts` and adds structured `types` with `end_line`, `bases`, and `methods`."""
+    matched = _collect_find_type(g, name)
+    if isinstance(matched, str):
+        return {"facts": fact_json.facts_json(matched), "types": []}
+    lines_cache: dict[str, Optional[list[str]]] = {}
+    fact_lines: list[str] = []
+    types: list[dict[str, Any]] = []
+    for ent in matched:
+        lang = g.module_lang(ent.module)
+        fpath = g.module_to_file(ent.module)
+        extras = ""
+        if ent.bases:
+            extras += " " + _sexp_list("bases", ent.bases)
+        if ent.methods:
+            extras += " " + _sexp_list("methods", ent.methods)
+        qualified = f"{ent.module}::{ent.name}"
+        fact_lines.append(f"(type-def {ent.kind} {_q(qualified)} :line {ent.line} :lang {lang} :file {_q(fpath)}{extras})")
+        types.append({
+            "name": ent.name,
+            "module": ent.module,
+            "qualified": qualified,
+            "kind": ent.kind,
+            "lang": lang,
+            "file": _impact_file(g, ent.module),
+            "line": ent.line,
+            "end_line": entity_end_line(g, ent, lines_cache),
+            "bases": list(ent.bases),
+            "methods": list(ent.methods),
+        })
+    return {"facts": fact_json.facts_json("\n".join(fact_lines)), "types": types}
 
 
 def _resolve_fn_entity(g: CodeGraph, fn_name: str) -> list[tuple[str, EntityFact]]:
@@ -6645,6 +6996,10 @@ def _answer(raw_args: list[str], form: str, form_error: Optional[str], graph_sta
             answer = usages_answer(g, args[1])
             return _usages_status(g, args[1], answer), usages_forms.usages_json(answer)
         return cmd_usages(g, args[1], form, show_all), None
+    if cmd == "find_type" and len(args) >= 2 and form == "json":
+        return 0, find_type_json(g, args[1])
+    if cmd == "find_function" and len(args) >= 2 and form == "json":
+        return 0, find_function_json(g, args[1])
     g.gate.stale_files = graph_stale   # boundaries --strict: a graph known to miss changes is not a pass
     return _run_fact_command(g, args, sexp_path, show_all, strict), None
 

@@ -40,6 +40,7 @@ class Site:
     line: int
     column: int
     kind: str
+    end_col: int = 0
 
 
 @dataclass(frozen=True)
@@ -129,8 +130,13 @@ def usages_json(answer: UsagesAnswer) -> dict[str, Any]:
         "uses": uses, "files": files, "unresolved": answer.unresolved,
         # Only when the list may miss uses: a complete answer keeps its keys.
         **({"incomplete": answer.incomplete} if answer.incomplete else {}),
-        "rows": [{"file": site.file, "line": site.line or None, "column": site.column if site.line else None, "kind": site.kind}
-                 for site in answer.sites],
+        "rows": [{
+            "file": site.file,
+            "line": site.line or None,
+            "column": site.column if site.line else None,
+            "end_col": site.end_col if site.line and site.end_col else None,
+            "kind": site.kind,
+        } for site in answer.sites],
     }}
 
 

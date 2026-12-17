@@ -315,6 +315,12 @@ class JsonFormTest(OutputFormTest):
                 self.assertEqual(1, len(document.splitlines()))
                 if argv[0] in ("impact", "usages"):
                     self.assertIn(argv[0], parsed)
+                elif argv[0] == "find_type":
+                    self.assertEqual(fact_json.facts_json(default), parsed["facts"])
+                    self.assertIn("types", parsed)
+                elif argv[0] == "find_function":
+                    self.assertEqual(fact_json.facts_json(default), parsed["facts"])
+                    self.assertIn("functions", parsed)
                 else:
                     self.assertEqual({"facts": fact_json.facts_json(default)}, parsed)
         facts = json.loads(self.run_ok("rust", "deps", "src/native/actions", "2", "--json"))["facts"]
