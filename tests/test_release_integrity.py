@@ -451,5 +451,221 @@ class ReproducibleBuildTest(unittest.TestCase):
         self.assertEqual(tree, sorted(p.relative_to(REPO).as_posix() for p in REPO.iterdir()))
 
 
+VERIFY_TOOL = REPO / "tools" / "verify_release.py"
+
+
+def load_verify_tool():
+    spec = importlib.util.spec_from_file_location("verify_release", VERIFY_TOOL)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["verify_release"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class VerifyReleaseTest(unittest.TestCase):
+    def test_verify_release_parses_pypi_checksums_release_and_ecosystem_payloads(self) -> None:
+        """/* REQ-REL-016: `tools/verify_release.py` validates PyPI JSON (requiring both sdist and wheel with 64-hex SHA-256 digests), parses SHA256SUMS, checks exact SHA-256 equality between PyPI and GitHub Release, validates required GitHub Release assets (`SHA256SUMS`, SBOM, sdist, wheel) plus advisory `.mcpb`, MCP Registry, and Homebrew formula payloads, and imports only standard library modules. */"""
+        mod = load_verify_tool()
+        version = "1.2.3"
+        sdist_hash = "a" * 64
+        wheel_hash = "b" * 64
+        sbom_hash = "c" * 64
+        pypi_payload = {
+            "info": {"version": version},
+            "urls": [
+                {"filename": f"wingbox-{version}.tar.gz", "packagetype": "sdist", "digests": {"sha256": sdist_hash}},
+                {"filename": f"wingbox-{version}-py3-none-any.whl", "packagetype": "bdist_wheel", "digests": {"sha256": wheel_hash}},
+            ],
+        }
+        ok, files, detail = mod.extract_pypi_files(pypi_payload, "wingbox", version)
+        self.assertTrue(ok, detail)
+        self.assertEqual({f"wingbox-{version}.tar.gz": sdist_hash, f"wingbox-{version}-py3-none-any.whl": wheel_hash}, files)
+
+        half_payload = {"info": {"version": version}, "urls": [pypi_payload["urls"][0]]}
+        ok_half, _, detail_half = mod.extract_pypi_files(half_payload, "wingbox", version)
+        self.assertFalse(ok_half)
+        self.assertIn(".whl", detail_half)
+
+        sums_text = (
+            f"{wheel_hash}  wingbox-{version}-py3-none-any.whl\n"
+            f"{sbom_hash}  wingbox-{version}.cdx.json\n"
+            f"{sdist_hash}  wingbox-{version}.tar.gz\n"
+        )
+        checksums = mod.parse_sha256sums(sums_text)
+        matched, match_detail = mod.verify_sha256_match(files, checksums)
+        self.assertTrue(matched, match_detail)
+
+        tampered = dict(checksums)
+        tampered[f"wingbox-{version}.tar.gz"] = "f" * 64
+        ok_tampered, tamper_detail = mod.verify_sha256_match(files, tampered)
+        self.assertFalse(ok_tampered)
+        self.assertIn("mismatch", tamper_detail)
+
+        with self.assertRaises(ValueError):
+            mod.parse_sha256sums("not-a-checksum-line\n")
+
+        release = {
+            "tagName": f"v{version}",
+            "isDraft": False,
+            "assets": [
+                {"name": "SHA256SUMS"},
+                {"name": f"wingbox-{version}.cdx.json"},
+                {"name": f"wingbox-{version}.tar.gz"},
+                {"name": f"wingbox-{version}-py3-none-any.whl"},
+                {"name": f"wingbox-{version}.mcpb"},
+                {"name": "wingbox.mcpb"},
+            ],
+        }
+        core, mcpb = mod.check_release_assets(release, version)
+        self.assertEqual("PASS", core.status)
+        self.assertEqual("PASS", mcpb.status)
+
+        no_mcpb = {**release, "assets": release["assets"][:4]}
+        core2, mcpb2 = mod.check_release_assets(no_mcpb, version, strict_optional=False)
+        self.assertEqual("PASS", core2.status)
+        self.assertEqual("WARN", mcpb2.status)
+        _, mcpb_strict = mod.check_release_assets(no_mcpb, version, strict_optional=True)
+        self.assertEqual("FAIL", mcpb_strict.status)
+
+        mcp_ok = {
+            "servers": [{
+                "server": {"name": mod.MCP_SERVER_NAME, "version": version},
+                "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}},
+            }]
+        }
+        self.assertEqual("PASS", mod.check_mcp_registry_payload(mcp_ok, version).status)
+        mcp_old = {
+            "servers": [{
+                "server": {"name": mod.MCP_SERVER_NAME, "version": "1.2.2"},
+                "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}},
+            }]
+        }
+        self.assertEqual("WARN", mod.check_mcp_registry_payload(mcp_old, version).status)
+        self.assertEqual("FAIL", mod.check_mcp_registry_payload(mcp_old, version, strict_optional=True).status)
+
+        formula_ok = f'url "https://files.pythonhosted.org/.../wingbox-{version}-py3-none-any.whl"\nversion "{version}"\n'
+        self.assertEqual("PASS", mod.check_homebrew_formula(formula_ok, version).status)
+        formula_old = 'url "https://files.pythonhosted.org/.../wingbox-1.2.2-py3-none-any.whl"\nversion "1.2.2"\n'
+        old_res = mod.check_homebrew_formula(formula_old, version)
+        self.assertEqual("WARN", old_res.status)
+        self.assertIn("1.2.2", old_res.detail)
+
+        imported = set(re.findall(r"^(?:import|from)\s+([\w.]+)", VERIFY_TOOL.read_text(encoding="utf-8"), re.M))
+        self.assertLessEqual({name.split(".")[0] for name in imported} - {"__future__"}, set(sys.stdlib_module_names))
+
+    def test_verify_release_end_to_end_offline_with_mocked_runner(self) -> None:
+        """/* REQ-REL-017: `tools/verify_release.py` orchestrates PyPI, GitHub Release, SHA256SUMS comparison, clean `uvx` install smoke test (`--version`, `build`, `impact`, `surfaces --help`), optional `--upgrade-local` (`pipx install --force` and `wingbox --version`), and advisory ecosystem checks through a command runner so all failure and warning modes are verified offline. */"""
+        mod = load_verify_tool()
+        version = "1.2.3"
+        sdist_hash = "1" * 64
+        wheel_hash = "2" * 64
+        http_sdist = "3" * 64
+        http_wheel = "4" * 64
+
+        def make_runner(
+            *,
+            checksum_override: str | None = None,
+            uvx_impact_fail: bool = False,
+            homebrew_version: str = version,
+            pipx_fail: bool = False,
+        ):
+            calls: list[list[str]] = []
+
+            def runner(command: list[str], cwd: Path | None = None):
+                calls.append(list(command))
+                if command[0] == "curl":
+                    url = command[-1]
+                    if url.endswith(f"/pypi/wingbox/{version}/json"):
+                        return mod.CommandResult(0, json.dumps({
+                            "info": {"version": version},
+                            "urls": [
+                                {"filename": f"wingbox-{version}.tar.gz", "packagetype": "sdist", "digests": {"sha256": sdist_hash}},
+                                {"filename": f"wingbox-{version}-py3-none-any.whl", "packagetype": "bdist_wheel", "digests": {"sha256": wheel_hash}},
+                            ],
+                        }), "")
+                    if url.endswith(f"/pypi/wingbox-http/{version}/json"):
+                        return mod.CommandResult(0, json.dumps({
+                            "info": {"version": version},
+                            "urls": [
+                                {"filename": f"wingbox_http-{version}.tar.gz", "packagetype": "sdist", "digests": {"sha256": http_sdist}},
+                                {"filename": f"wingbox_http-{version}-py3-none-any.whl", "packagetype": "bdist_wheel", "digests": {"sha256": http_wheel}},
+                            ],
+                        }), "")
+                    if url == mod.MCP_REGISTRY_URL:
+                        return mod.CommandResult(0, json.dumps({
+                            "servers": [{
+                                "server": {"name": mod.MCP_SERVER_NAME, "version": version},
+                                "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}},
+                            }]
+                        }), "")
+                    if url.endswith("/Formula/wingbox.rb"):
+                        return mod.CommandResult(0, f'version "{homebrew_version}"\n', "")
+                    return mod.CommandResult(22, "", f"unexpected url: {url}")
+                if command[:3] == ["gh", "release", "view"]:
+                    return mod.CommandResult(0, json.dumps({
+                        "tagName": f"v{version}",
+                        "isDraft": False,
+                        "assets": [
+                            {"name": "SHA256SUMS"},
+                            {"name": f"wingbox-{version}.cdx.json"},
+                            {"name": f"wingbox-{version}.tar.gz"},
+                            {"name": f"wingbox-{version}-py3-none-any.whl"},
+                            {"name": f"wingbox-{version}.mcpb"},
+                            {"name": "wingbox.mcpb"},
+                        ],
+                    }), "")
+                if command[:3] == ["gh", "release", "download"]:
+                    sums = checksum_override if checksum_override is not None else (
+                        f"{wheel_hash}  wingbox-{version}-py3-none-any.whl\n"
+                        f"{sdist_hash}  wingbox-{version}.tar.gz\n"
+                    )
+                    return mod.CommandResult(0, sums, "")
+                if command[0] == "uvx":
+                    if "--version" in command:
+                        return mod.CommandResult(0, f"wingbox {version}\n", "")
+                    if "build" in command:
+                        return mod.CommandResult(0, "built\n", "")
+                    if "impact" in command:
+                        if uvx_impact_fail:
+                            return mod.CommandResult(1, "", "impact broken")
+                        return mod.CommandResult(0, "(impact a (direct b))\n", "")
+                    if "surfaces" in command:
+                        return mod.CommandResult(0, "usage: wingbox surfaces\n", "")
+                if command[:3] == ["pipx", "install", "--force"]:
+                    return mod.CommandResult(1 if pipx_fail else 0, "", "pipx error" if pipx_fail else "")
+                if command == ["wingbox", "--version"]:
+                    return mod.CommandResult(0, f"wingbox {version}\n", "")
+                return mod.CommandResult(1, "", f"unexpected command: {command}")
+
+            return runner, calls
+
+        runner, calls = make_runner()
+        results = mod.verify_release(version, upgrade_local=True, runner=runner)
+        self.assertTrue(mod.overall_ok(results), mod.format_report(version, results))
+        by_name = {item.name: item for item in results}
+        for key in ("pypi-wingbox", "github-release", "sha256-match", "pypi-install",
+                    "local-upgrade", "pypi-wingbox-http", "github-mcpb", "mcp-registry", "homebrew-tap"):
+            self.assertEqual("PASS", by_name[key].status, key)
+        self.assertTrue(any(c[:3] == ["pipx", "install", "--force"] for c in calls))
+
+        bad_runner, _ = make_runner(checksum_override=f"{'0' * 64}  wingbox-{version}.tar.gz\n")
+        bad_results = mod.verify_release(version, skip_optional=True, runner=bad_runner)
+        self.assertFalse(mod.overall_ok(bad_results))
+        self.assertEqual("FAIL", {item.name: item for item in bad_results}["sha256-match"].status)
+
+        impact_runner, _ = make_runner(uvx_impact_fail=True)
+        impact_results = mod.verify_release(version, skip_optional=True, runner=impact_runner)
+        self.assertFalse(mod.overall_ok(impact_results))
+        self.assertEqual("FAIL", {item.name: item for item in impact_results}["pypi-install"].status)
+
+        stale_hb_runner, _ = make_runner(homebrew_version="1.2.2")
+        warn_results = mod.verify_release(version, skip_install=True, runner=stale_hb_runner)
+        self.assertTrue(mod.overall_ok(warn_results))
+        self.assertEqual("WARN", {item.name: item for item in warn_results}["homebrew-tap"].status)
+        strict_results = mod.verify_release(version, skip_install=True, strict_optional=True, runner=stale_hb_runner)
+        self.assertFalse(mod.overall_ok(strict_results))
+        self.assertEqual("FAIL", {item.name: item for item in strict_results}["homebrew-tap"].status)
+
+
 if __name__ == "__main__":
     unittest.main()

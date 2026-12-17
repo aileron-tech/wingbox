@@ -149,7 +149,14 @@ Follow these steps in order when the maintainer asks for a release.
                 /tmp/wingbox-dist/wingbox-X.Y.Z-py3-none-any.whl
    ```
 
-6. Verify from PyPI in a clean environment:
+6. Verify from PyPI in a clean environment and optionally refresh the local install:
+
+   ```bash
+   python3 tools/verify_release.py X.Y.Z
+   ```
+
+   Pass `--upgrade-local` to also run `pipx install --force wingbox==X.Y.Z` and
+   verify `wingbox --version`. Or run the clean install check directly:
 
    ```bash
    uvx --refresh --from wingbox==X.Y.Z wingbox --version
@@ -282,6 +289,16 @@ when the release did not change what the item describes, and write
 the maintainer, never left for the next release.
 
 ### 6.1 The release exists everywhere
+
+Run the automated post-release gate first:
+
+```bash
+python3 tools/verify_release.py X.Y.Z --upgrade-local
+```
+
+It checks PyPI (`wingbox` and `wingbox-http`), GitHub Release assets and
+`SHA256SUMS` equality against PyPI digests, clean `uvx` install smoke tests,
+local `pipx` upgrade, MCP Registry status, and the Homebrew tap formula.
 
 | Check | Command | Expected |
 |---|---|---|

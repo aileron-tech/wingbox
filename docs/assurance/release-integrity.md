@@ -11,6 +11,7 @@ This page says, for a Wingbox release, what ties the files a user installs to th
 | `SHA256SUMS` on the GitHub release | The file a user holds is, byte for byte, a file of the release | `gh release download vX.Y.Z --pattern SHA256SUMS`, then `shasum -a 256 -c SHA256SUMS` (or `sha256sum -c`) in the folder with the downloaded files; a file that is not there is reported as missing | `tools/release_files.py`, REQ-REL-002 |
 | `wingbox-X.Y.Z.cdx.json` on the GitHub release | What the release is made of: the package, the SHA-256 of each of its built files, every dependency with its pinned version and its `pkg:pypi/...` identifier | Any CycloneDX 1.5 reader; `python3 -m json.tool wingbox-X.Y.Z.cdx.json` | `tools/release_files.py`, REQ-REL-003 to REQ-REL-005 |
 | The build gives the same bytes | Two builds of one tree are the same files, so anyone can rebuild a tag and compare | Section 2 | `tests/test_release_integrity.py` (REQ-REL-006), on every push, on Linux, macOS and Windows |
+| Post-release verification gate | PyPI sdist and wheel match GitHub Release `SHA256SUMS`, clean `uvx` PyPI install works, and ecosystem listings match | `python3 tools/verify_release.py X.Y.Z` (add `--upgrade-local` to refresh local `pipx` install) | `tools/verify_release.py`, `tests/test_release_integrity.py::VerifyReleaseTest` (REQ-REL-016, REQ-REL-017) |
 
 The first release that carries `SHA256SUMS` and the SBOM is the one after 0.14.0.
 

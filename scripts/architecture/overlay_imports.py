@@ -1740,7 +1740,8 @@ def _resolve_php_class(ctx: OverlayContext, fqn: str) -> str:
     for cand in candidates:
         if ctx.file_exists(cand):
             return cand
-    return f"pkg:composer/{norm_fqn.split('\\', 1)[0]}"
+    vendor = norm_fqn.split("\\", 1)[0]
+    return f"pkg:composer/{vendor}"
 
 
 def _extract_php_edges(ctx: OverlayContext, source_file: str, text: str) -> list[GraphEdge]:
