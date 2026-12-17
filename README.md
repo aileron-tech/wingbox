@@ -681,6 +681,29 @@ wingbox affected-tests --files a.py b.py --no-refresh  # multiple edited files i
   `missingFiles` / `:missing` without failing), `2` on invalid arguments or
   missing inputs, `3` when the graph is missing or unreadable.
 
+#### Bidirectional test coverage (`wingbox coverage`)
+
+`wingbox coverage` combines static code-graph coverage with optional dynamic
+coverage reports (`--from`: LCOV `lcov.info`, Cobertura `coverage.xml`, Go
+`cover.out`, Jest/Vitest `coverage-final.json`, and Python `coverage.py` JSON
+including per-test `contexts`) without executing project code:
+
+```bash
+wingbox coverage for app/calc.py                       # source -> tests ranked by specificity
+wingbox coverage for app/calc.py::add --from lcov.info # merge static graph + dynamic report
+wingbox coverage of tests/test_calc.py --json          # test -> covered modules and symbols
+wingbox coverage gaps                                  # repo-wide uncovered production files
+wingbox coverage gaps --diff HEAD                      # changed files & symbols without tests
+wingbox coverage gaps app/calc.py --from coverage.json # uncovered symbols in file with line spans
+wingbox coverage gaps app/calc.py::add --from lcov.info # single-symbol coverage & missed ranges
+```
+
+- **Specificity ranking:** `coverage for` ranks focused unit tests touching 1-2
+  production modules above broad integration tests touching dozens of modules,
+  and tags each entry with `:basis static-graph` or `:basis dynamic-coverage`.
+- **Exit codes:** `0` on success, `1` on unknown or ambiguous target, `2` on
+  invalid arguments or unreadable coverage report, `3` on missing graph.
+
 ### Architecture commands, with examples from immich (server)
 
 Version 0.6.0 judges the architecture of each part of a repository by a
@@ -1721,6 +1744,7 @@ anything.
 | What the changes of the working tree or of a branch reach | `impact --diff`, `impact --diff main --only tests` |
 | Check for source files missing from sibling barrel exports (`INSP001`) | `wingbox inspect`, `wingbox inspect --diff --strict --json` |
 | Direct and transitive test files affected by edited source files | `wingbox affected-tests path/to/file.ts`, `wingbox affected-tests --diff --depth 1 --json` |
+| Bidirectional static + dynamic test coverage (`for`, `of`, `gaps` by repo/diff/file/symbol) | `wingbox coverage for path/to/file.py`, `wingbox coverage of tests/test_file.py`, `wingbox coverage gaps path/to/file.py --from lcov.info` |
 | Find every use of one symbol | `usages path/to/file.py::create_order` |
 | Measure blast radius as a tree | `rdeps path/to/module 2` |
 | Find a class, module, interface, enum, or type | `find_type OrderService` |

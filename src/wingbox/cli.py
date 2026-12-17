@@ -53,6 +53,8 @@
                                             Extract Backend API, Frontend API, and Data Access surfaces and check cross-surface drift (SURF001..SURF003)
     wingbox affected-tests [FILE ...] [--root DIR] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp|json|human] [--no-refresh]
                                             Return direct and transitive test files affected by edited source files
+    wingbox coverage for|of|gaps [...] [--from REPORT] [--diff [REF]] [--root DIR] [--format sexp|json|human] [--no-refresh]
+                                            Bidirectional static + dynamic test coverage: source->tests, test->sources, and coverage gaps
     wingbox hook pre-search                 The Claude Code PreToolUse hook (reads the hook input on stdin)
     wingbox hook dirty                      The Claude Code PostToolUse hook on Edit and Write: marks the
                                             changed file so the graph is refreshed before its next use
@@ -2178,6 +2180,23 @@ Query reverse dependencies in the code graph and return affected test files sort
   --root DIR               Project root directory (default: nearest .wingbox/)
   --no-refresh             Skip automatic graph refresh before querying"""
 
+COVERAGE_USAGE = """usage: wingbox coverage <subcommand> [...] [--from REPORT] [--root DIR] [--format sexp|json|human] [--no-refresh]
+
+Bidirectional static + dynamic test coverage analysis (100% read-only).
+
+Subcommands:
+  for <file | file::symbol | symbol>   Source -> tests ranked by specificity (static graph + optional --from report)
+  of <test_file>                       Test -> covered production modules and symbols (static + optional --from report)
+  gaps [<file | file::symbol | symbol>] [--diff [REF]]
+                                       Coverage gaps by repo, git diff, file (per-symbol spans), or single symbol
+
+Options:
+  --from REPORT            Dynamic coverage artifact (lcov.info, Cobertura XML, Go cover.out, Jest JSON, coverage.py JSON)
+  --diff [REF]             (gaps only) Limit gap check to files and symbols changed against REF (default HEAD)
+  --format FMT             Output format: sexp (default), json, or human (or --json/--sexp/--human)
+  --root DIR               Project root directory (default: nearest .wingbox/)
+  --no-refresh             Skip automatic graph refresh before querying"""
+
 
 def _parse_output_format(rest: list[str], prefix: str) -> tuple[Optional[str], int]:
     """Parse --format / --json / --sexp / --human from `rest`; returns (fmt_or_None, error_code)."""
@@ -2489,6 +2508,140 @@ def _affected_tests_command(rest: list[str], cwd: str) -> int:
     return result.exit_code
 
 
+def _coverage_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox coverage for|of|gaps`."""
+    if not rest or rest[0] in ("-h", "--help", "help"):
+        print(COVERAGE_USAGE)
+        return 0 if rest else 2
+
+    subcommand = rest[0]
+    sub_rest = rest[1:]
+    if subcommand not in ("for", "of", "gaps"):
+        print(
+            f"[wingbox coverage] ERROR: unknown subcommand {subcommand!r} (expected for, of, or gaps)\n{COVERAGE_USAGE}",
+            file=sys.stderr,
+        )
+        return 2
+    if any(a in ("-h", "--help", "help") for a in sub_rest):
+        print(COVERAGE_USAGE)
+        return 0
+
+    asked_forms = [tok for tok in sub_rest if tok in ("--json", "--sexp", "--human")]
+    if len(set(asked_forms)) > 1:
+        print(
+            f"[wingbox coverage] ERROR: conflicting output formats: {' '.join(asked_forms)}",
+            file=sys.stderr,
+        )
+        return 2
+    fmt, fmt_err = _parse_output_format(sub_rest, "wingbox coverage")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    from_path: Optional[str] = None
+    diff_ref: Optional[str] = None
+    no_refresh = False
+    positionals: list[str] = []
+
+    idx = 0
+    while idx < len(sub_rest):
+        tok = sub_rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(sub_rest):
+                print("[wingbox coverage] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--from":
+            if idx + 1 >= len(sub_rest):
+                print("[wingbox coverage] ERROR: --from requires a coverage report file path", file=sys.stderr)
+                return 2
+            raw_from = sub_rest[idx + 1]
+            from_path = raw_from if os.path.isabs(raw_from) else os.path.normpath(os.path.join(cwd, raw_from))
+            idx += 2
+            continue
+        if tok == "--diff":
+            if subcommand != "gaps":
+                print("[wingbox coverage] ERROR: --diff is only supported with `coverage gaps`", file=sys.stderr)
+                return 2
+            if idx + 1 < len(sub_rest) and not sub_rest[idx + 1].startswith("-"):
+                diff_ref = sub_rest[idx + 1]
+                idx += 2
+            else:
+                diff_ref = "HEAD"
+                idx += 1
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox coverage] ERROR: unknown option {tok!r}\n{COVERAGE_USAGE}", file=sys.stderr)
+            return 2
+        positionals.append(tok)
+        idx += 1
+
+    if subcommand in ("for", "of") and len(positionals) != 1:
+        noun = "<file | file::symbol | symbol>" if subcommand == "for" else "<test_file>"
+        print(f"[wingbox coverage {subcommand}] ERROR: expected exactly one {noun}", file=sys.stderr)
+        return 2
+    if subcommand == "gaps" and len(positionals) > 1:
+        print("[wingbox coverage gaps] ERROR: expected at most one <file | file::symbol | symbol>", file=sys.stderr)
+        return 2
+    if subcommand == "gaps" and positionals and diff_ref is not None:
+        print("[wingbox coverage gaps] ERROR: pass either a target or --diff, not both", file=sys.stderr)
+        return 2
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["coverage", "--root", root], cwd)
+
+    cov = load_script("coverage")
+    out_fmt = fmt or "sexp"
+
+    if subcommand == "for":
+        res = cov.run_coverage_for(root, positionals[0], from_path=from_path, cwd=cwd)
+        if out_fmt == "json":
+            print(cov.format_coverage_for_json(res))
+        elif out_fmt == "human":
+            print(cov.format_coverage_for_human(res))
+        else:
+            print(cov.format_coverage_for_sexp(res))
+        return res.exit_code
+
+    if subcommand == "of":
+        res = cov.run_coverage_of(root, positionals[0], from_path=from_path, cwd=cwd)
+        if out_fmt == "json":
+            print(cov.format_coverage_of_json(res))
+        elif out_fmt == "human":
+            print(cov.format_coverage_of_human(res))
+        else:
+            print(cov.format_coverage_of_sexp(res))
+        return res.exit_code
+
+    res = cov.run_coverage_gaps(
+        root,
+        target=positionals[0] if positionals else None,
+        diff_ref=diff_ref,
+        from_path=from_path,
+        cwd=cwd,
+    )
+    if out_fmt == "json":
+        print(cov.format_coverage_gaps_json(res))
+    elif out_fmt == "human":
+        print(cov.format_coverage_gaps_human(res))
+    else:
+        print(cov.format_coverage_gaps_sexp(res))
+    return res.exit_code
+
+
 def _run(argv: Optional[list[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -2531,6 +2684,8 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _surfaces_command(rest, cwd)
     if command == "affected-tests":
         return _affected_tests_command(rest, cwd)
+    if command == "coverage":
+        return _coverage_command(rest, cwd)
     if command in _ARCHITECTURE_COMMANDS:
         # They read the graph like the query commands: bring it up to date first, or say it is stale.
         _refresh_before_query([command, *rest], cwd)
