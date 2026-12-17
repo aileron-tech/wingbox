@@ -563,7 +563,10 @@ class IncompleteUsagesTest(TemporaryProject):
         )
         document = json.loads(run(self.root, "usages", "src/button.ts::Button", "--json")[1])["usages"]
         self.assertEqual("positions-pending", document["incomplete"])
-        self.assertIn({"file": "src/uses_barrel.ts", "line": None, "column": None, "kind": "reference"}, document["rows"])
+        self.assertIn(
+            {"file": "src/uses_barrel.ts", "line": None, "column": None, "end_col": None, "kind": "reference"},
+            document["rows"],
+        )
         text = run(self.root, "usages", "src/button.ts::Button", "--human")[1]
         self.assertIn("  Not complete yet: ", text)
         self.assertIn("src/uses_barrel.ts\n  -   use (position not read yet)\n", text)
