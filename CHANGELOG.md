@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.22.0 - 2026-12-17
+
+### Changes
+
+- **Bidirectional read-only `wingbox coverage` command (`REQ-COV-001..REQ-COV-012`).**
+  Maps test coverage in both directions over the static code graph and optional dynamic coverage
+  reports without running tests or modifying files:
+  - `wingbox coverage for <file | file::symbol | symbol>`: ranks direct and transitive covering
+    tests by specificity so focused unit tests rank above broad integration tests.
+  - `wingbox coverage of <test_file>`: lists direct and transitive production modules and symbols
+    covered by a test file along with its specificity score.
+  - `wingbox coverage gaps [<file | file::symbol | symbol>] [--diff [REF]]`: reports uncovered
+    production files (repo mode), changed files and symbols (`--diff`), every uncovered function,
+    method, and class with exact line spans (`<file>`), or exact status and uncovered line ranges
+    for a single symbol (`<file::symbol>` / `<symbol>`).
+  - `--from REPORT`: overlays dynamic coverage artifacts in 5 formats (LCOV `lcov.info`,
+    Cobertura XML with XXE protection, Go `cover.out` with `go.mod` prefix stripping,
+    Jest/Vitest/Istanbul `coverage-final.json`, and Python `coverage.py` JSON including per-test
+    `contexts`) onto code-graph symbols in `--sexp`, `--json`, or `--human` output.
+- **Exact symbol spans and `end_col` in JSON symbol queries (`REQ-CS-236..REQ-CS-239`).**
+  - `usages <symbol> --json` now emits exact 1-based exclusive `end_col` on every positioned row
+    across all 6 use-position languages (Python, TypeScript/JavaScript, Rust, C#, C, and C++),
+    and `end_col: null` when a row has no line/column position.
+  - `find_function <name> --json` and `find_type <name> --json` preserve `facts` while adding
+    structured `functions` and `types` span lists (including bases and methods) without altering
+    `--sexp` compatibility output.
+
 ## 0.21.0 - 2026-12-16
 
 ### Features
