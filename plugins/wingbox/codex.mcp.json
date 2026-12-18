@@ -5,7 +5,7 @@
       "args": [
         "--quiet",
         "--from",
-        "git+https://github.com/aileron-tech/wingbox@16cff922f99e3deb8761ce5dd6823f6a1e93d9d8",
+        "git+https://github.com/aileron-tech/wingbox@6db4d93c05282a8f3eb2b00837681584d1ac5584",
         "wingbox",
         "mcp",
         "--build-missing"
