@@ -1,6 +1,6 @@
 # Wingbox Quality Gate GitHub Action
 
-Deterministic, offline code-graph quality gates for pull requests. Runs all 7 Wingbox gate families (architecture boundaries, 3-surface API/frontend/DB contracts, impact-surface coverage, wiring integrity, blast-radius risk, test integrity, and security guard parity) without executing project code or calling external LLMs.
+Deterministic, offline code-graph quality gates for pull requests (Wingbox `v0.23.0+`). Runs all 7 Wingbox gate families and 25 rules (`arch`: `ARCH001`–`ARCH006` + `ARCH007`; `surfaces`: `SURF001`–`SURF004`; `coverage`: `COV001`–`COV003`; `wiring`: `INSP001`/`INSP002`/`INSP004`; `risk`: `RISK001`–`RISK003`; `test-integrity`: `TEST001`–`TEST003`; `security`: `SEC001`–`SEC002`) across 8 CI output formats without executing project code or calling external LLMs.
 
 ## Quick Start
 

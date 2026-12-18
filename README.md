@@ -14,11 +14,15 @@
 > Wingbox builds a local **code graph** (a code knowledge graph made by static
 > parsing, with no model) of your repository so that AI coding
 > agents and developers can see dependencies, call flows, architecture
-> boundaries and the **blast radius** of a change before editing code.
+> boundaries, **blast radius**, 3-surface contracts, bidirectional test
+> coverage, and **deterministic Quality Gates** (`wingbox gate`) before
+> editing or merging code.
 > It works as an agent skill in Claude Code, Codex, Gemini CLI, Cursor and
-> GitHub Copilot, as an MCP server for any MCP client, and from the command
-> line. It supports Python, TypeScript, Rust, C, C++, C#, Java, Go, Ruby, Rails,
-> PHP, Laravel (Blade, Livewire), Dart, Flutter, Free Pascal, and Lazarus.
+> GitHub Copilot, as an MCP server (15 tools, including `quality_gate`) for any
+> MCP client, in CI/CD (GitHub Actions, GitLab CI, Azure DevOps), and from the
+> command line. It supports Python, TypeScript, Rust, C, C++, C#, Java, Go,
+> Ruby, Rails, PHP, Laravel (Blade, Livewire), Dart, Flutter, Free Pascal, and
+> Lazarus.
 >
 > **Runs fully locally:** no network access, no model, no telemetry. It can be
 > used inside a security perimeter and on a machine with no internet.
@@ -40,7 +44,7 @@
 >
 > **Skill only:** `npx skills add aileron-tech/wingbox` | [skills.sh](https://skills.sh)
 >
-> **Release notes:** [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md) · **What is next:** [Roadmap](https://github.com/aileron-tech/wingbox/blob/main/ROADMAP.md)
+> **Release notes (v0.23.0):** [Release Notes](https://github.com/aileron-tech/wingbox/blob/main/RELEASE_NOTES_v0.23.0.md) · [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md) · **What is next:** [Roadmap](https://github.com/aileron-tech/wingbox/blob/main/ROADMAP.md) · **Research preprint:** [Zenodo](https://zenodo.org/records/25050530)
 >
 > **Note:** Wingbox was formerly published as `codespaces`. The skill, the
 > scripts and the generated files were renamed on 2026-11-15; see the
@@ -208,6 +212,9 @@ Benchmarks with charts, a sample report and the live map: [wingbox.dev](https://
 - What could break if I change this file?
 - Which test files depend on the files I just edited, directly or transitively?
 - Did I forget to re-export a new file from its directory barrel (`index.ts`, `__init__.py`, `mod.rs`)?
+- Which changed public symbols or blast-radius callers lack test coverage (`wingbox coverage`, `wingbox gate`)?
+- Does a frontend API call target a missing backend route, or does data access leak across layers or services (`wingbox surfaces`)?
+- Does a pull request pass all 7 deterministic Quality Gate families (architecture, surfaces, coverage, wiring, risk, test integrity, security) offline before merge?
 - Which two or three files should I read before fixing a bug?
 - How does a request or data value move through the system?
 - Does this dependency cross an architecture boundary?
@@ -701,8 +708,97 @@ wingbox coverage gaps app/calc.py::add --from lcov.info # single-symbol coverage
 - **Specificity ranking:** `coverage for` ranks focused unit tests touching 1-2
   production modules above broad integration tests touching dozens of modules,
   and tags each entry with `:basis static-graph` or `:basis dynamic-coverage`.
-- **Exit codes:** `0` on success, `1` on unknown or ambiguous target, `2` on
-  invalid arguments or unreadable coverage report, `3` on missing graph.
+- **Coverage CI gate:** `wingbox coverage gate` runs the `coverage` quality-gate
+  family (`COV001`–`COV003`) with optional `--min-diff-coverage`,
+  `--min-impact-coverage`, `--depth`, and all 8 CI output formats.
+- **Exit codes:** `0` on success, `1` on unknown or ambiguous target (or
+  `--strict` gate breach), `2` on invalid arguments or unreadable coverage
+  report, `3` on missing graph.
+
+#### 3-Surface Tracking (`wingbox surfaces`)
+
+Version 0.21.0 adds deterministic pure-static 3-Surface Tracking across
+TypeScript/JavaScript, Python, Go, Rust, SQL, Prisma, and OpenAPI (with
+per-service microservice scoping):
+
+1. **Backend API Surface (`backend-api`):** Express, Fastify, Hono, Next.js
+   App/Pages Router, FastAPI, Flask, Django, Go `net/http`/`gin`/`chi`/`echo`,
+   Rust `axum`/`actix`, and OpenAPI specs.
+2. **Frontend API Surface (`frontend-api`):** `fetch(...)`, `axios.*(...)`,
+   `$fetch(...)`, `ky.*(...)`, and `apiClient.*(...)` with base-URL constant and
+   template-literal resolution.
+3. **Data Access Surface (`data-access`):** SQL migrations, Prisma, SQLAlchemy,
+   GORM, Diesel, Drizzle/TypeORM, SQL/ORM query table references, and filesystem
+   I/O.
+
+```bash
+wingbox surfaces --diff --json                         # cross-surface drift checks on git diff
+wingbox surfaces --files api/routes/orders.ts --human  # impacted frontend callers & data consumers
+wingbox inspect --check surfaces --diff --strict       # strict cross-surface inspection
+```
+
+#### Fast BM25 + Trigram / Jaro-Winkler Fuzzy Search
+
+Version 0.23.0 replaces O(N*M) Levenshtein scans across module search,
+architecture word matching, and purpose classification with an identifier-aware
+Okapi BM25 + inverted character trigram/bigram + Jaro-Winkler + acronym
+subsequence engine (`scripts/fuzzy_bm25.py`). On a 10,000-term fuzzy lookup
+benchmark, query latency drops from `1869.71ms` to `4.43ms` (**421.7x faster**),
+with sub-millisecond queries on 10,000-file corpora.
+
+### Deterministic Quality Gates: `wingbox gate` (v0.23.0)
+
+Version 0.23.0 introduces `wingbox gate` (and `wingbox coverage gate`, plus the
+read-only `quality_gate` MCP tool): a single offline, deterministic command that
+evaluates **7 graph-native verification families (25 rules)** across
+TypeScript/JS, Python, Go, Rust, C#, Java, and C/C++ without executing project
+code or calling external models.
+
+| Family | Rule IDs | What it enforces |
+|---|---|---|
+| `arch` | `ARCH001`–`ARCH006` (and `ARCH007`) | Formal architecture rules (layer order, `forbid`, closed `allow` matrix, `public_exports` deep-import bypass, cycles, required edges) plus transitive sink isolation for explicitly isolated modules (`safety_isolated`, `pure`, `no-io`) |
+| `surfaces` | `SURF001`–`SURF004` | Orphan frontend API calls, breaking backend/schema contract impact, cross-layer or cross-service data-access leaks, and removed/renamed exported symbols with active cross-file callers (`SURF004`) |
+| `coverage` | `COV001`–`COV003` | Newly added or modified public symbol coverage (requiring explicit symbol references in tests), barrel-filtered blast-radius impact-surface coverage including 3-surface consumers, and unexecuted high-signal affected tests against dynamic `--from` reports |
+| `wiring` | `INSP001`, `INSP002`, `INSP004` | Diff-scoped barrel export drift, unreferenced newly exported symbols with zero callers, and unreachable newly added route/handler modules |
+| `risk` | `RISK001`–`RISK003` | High-blast-radius hub changes (`--max-blast-radius`, default `20`), disconnected scope-creep edits outside the primary cluster, and new third-party dependencies in restricted core/safety layers |
+| `test-integrity` | `TEST001`–`TEST003` | Deleted or skipped tests (`.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `#[ignore]`), `.wingbox/` policy/baseline or strictness config tampering, and mock-only new tests covering zero changed production files |
+| `security` | `SEC001`–`SEC002` | New backend routes missing sibling auth/guard middleware parity and newly introduced transitive flows from auth/secret/PII modules to unapproved external sinks |
+
+```bash
+wingbox gate --diff origin/main --format human
+wingbox gate --diff origin/main --checks arch,surfaces,coverage --from coverage.xml --strict --format github
+wingbox gate --diff --format sarif --out wingbox.sarif
+wingbox coverage gate --diff --from lcov.info --min-diff-coverage 0.8 --strict --format markdown
+```
+
+- **8 CI and machine output formats:** `--format json|sexp|human|github|gitlab|azure|sarif|markdown`
+  (`sexp` is default; `--out PATH` writes the formatted report to disk), with
+  deterministic 32-character SHA-256 fingerprints across runs.
+- **Exit codes:** `0` clean or warning-only mode (without `--strict`), `1`
+  `--strict` enabled with findings or coverage threshold breaches, `2` invalid
+  CLI arguments, `3` missing code graph or unreadable coverage report.
+- **CI/CD integrations:**
+  - **GitHub Actions / Marketplace:**
+    [`aileron-tech/wingbox-action`](https://github.com/aileron-tech/wingbox-action)
+    and [`ci/github-action/`](https://github.com/aileron-tech/wingbox/tree/main/ci/github-action)
+    emit native `::warning`/`::error` annotations, post or update a sticky PR
+    summary comment (`<!-- wingbox-quality-gate -->`), and write SARIF 2.1.0 for
+    GitHub Code Scanning.
+  - **GitLab CI:**
+    [`ci/gitlab/wingbox-quality-gate.yml`](https://github.com/aileron-tech/wingbox/blob/main/ci/gitlab/wingbox-quality-gate.yml)
+    ([guide](https://github.com/aileron-tech/wingbox/blob/main/ci/gitlab/README.md))
+    emits native `gl-code-quality-report.json` reports for monorepo-root and
+    per-service (`.wingbox-service-quality-gate`) pipelines.
+  - **Azure DevOps:**
+    [`ci/azure-devops/`](https://github.com/aileron-tech/wingbox/tree/main/ci/azure-devops)
+    packages an offline `.vsix` extension (`WingboxQualityGate@0`) emitting
+    `##vso[task.logissue ...]` commands and Markdown/SARIF artifacts for cloud
+    and air-gapped enterprise or avionics self-hosted build agents.
+- **Verified QA and test suite:** backed by `1,323` passing tests and
+  adversarial QA validation across real production monorepos (Element Web,
+  ProtonMail WebClients, and NestJS/React microservices) plus a polyglot
+  TypeScript/Python/Go/Rust matrix covering all 7 families, all 8 CI formats,
+  and exit codes `0/1/2/3`.
 
 ### Architecture commands, with examples from immich (server)
 
@@ -1586,8 +1682,9 @@ The server speaks protocol revision 2026-07-28 (requests with per-request
 | `check_boundaries` | Imports that cross a layer rule, and the parts not checked (`scope`) | `boundaries` |
 | `list_changes` | Functions changed in the working files since a git ref (`ref`) | `diff_functions` |
 | `query_graph` | A query that combines sets of modules, for what no other tool answers; `(help)` lists its functions, a malformed expression is an error (`expression`) | `query` |
+| `quality_gate` | Run deterministic offline quality gates across 7 rule families (`diff_ref`, `files`, `checks`, `from_reports`, `depth`, `strict`, `format`) | `gate` |
 
-Fourteen tools, each named with a verb and a noun. Each description says what
+Fifteen tools, each named with a verb and a noun. Each description says what
 comes back, when to use the tool, which neighbour to use instead and what its
 parameters mean. The command line keeps its own command names; a tool returns
 the output of the command behind it. A tool called before the graph exists
@@ -1743,8 +1840,10 @@ anything.
 | A few lines in place of a list of hundreds of dependents | `impact path/to/file.h --summary` |
 | What the changes of the working tree or of a branch reach | `impact --diff`, `impact --diff main --only tests` |
 | Check for source files missing from sibling barrel exports (`INSP001`) | `wingbox inspect`, `wingbox inspect --diff --strict --json` |
+| Check Backend API, Frontend API, and Data Access surfaces (`SURF001`–`SURF003`) | `wingbox surfaces --diff --json`, `wingbox inspect --check surfaces --diff --strict` |
 | Direct and transitive test files affected by edited source files | `wingbox affected-tests path/to/file.ts`, `wingbox affected-tests --diff --depth 1 --json` |
-| Bidirectional static + dynamic test coverage (`for`, `of`, `gaps` by repo/diff/file/symbol) | `wingbox coverage for path/to/file.py`, `wingbox coverage of tests/test_file.py`, `wingbox coverage gaps path/to/file.py --from lcov.info` |
+| Bidirectional static + dynamic test coverage (`for`, `of`, `gaps`, `gate`) | `wingbox coverage for path/to/file.py`, `wingbox coverage of tests/test_file.py`, `wingbox coverage gaps path/to/file.py --from lcov.info`, `wingbox coverage gate --diff --strict --format github` |
+| Run all 7 offline Quality Gate families (25 rules, 8 CI formats) | `wingbox gate --diff origin/main --format human`, `wingbox gate --diff --format sarif --out wingbox.sarif` |
 | Find every use of one symbol | `usages path/to/file.py::create_order` |
 | Measure blast radius as a tree | `rdeps path/to/module 2` |
 | Find a class, module, interface, enum, or type | `find_type OrderService` |
@@ -2348,11 +2447,17 @@ does, from every file, without a model, and again after every change.
 - November 2026: renamed Wingbox; the belief map became the code graph.
 
 The papers do not evaluate Wingbox; the link between them and this tool is
-ours. The full story: [wingbox.dev/story](https://wingbox.dev/story).
+ours. For our own empirical research on deterministic code-graph grounding and
+architectural verification for LLM coding agents, see the
+[Aileron preprint on Zenodo](https://zenodo.org/records/25050530). The full
+story: [wingbox.dev/story](https://wingbox.dev/story).
 
 ## Project resources
 
 - Website: [wingbox.dev](https://wingbox.dev)
+- Research preprint: [Zenodo record 25050530](https://zenodo.org/records/25050530)
+- [Release notes (v0.23.0)](https://github.com/aileron-tech/wingbox/blob/main/RELEASE_NOTES_v0.23.0.md)
+- CI/CD integrations: [GitHub Action](https://github.com/aileron-tech/wingbox/tree/main/ci/github-action) ([`aileron-tech/wingbox-action`](https://github.com/aileron-tech/wingbox-action)), [GitLab CI](https://github.com/aileron-tech/wingbox/tree/main/ci/gitlab), [Azure DevOps Extension](https://github.com/aileron-tech/wingbox/tree/main/ci/azure-devops)
 - [Skill workflow and complete command reference](https://github.com/aileron-tech/wingbox/blob/main/SKILL.md)
 - [S-expression map format](https://github.com/aileron-tech/wingbox/blob/main/references/sexp-notation.md)
 - [Composable query language](https://github.com/aileron-tech/wingbox/blob/main/references/scheme-queries.md)
