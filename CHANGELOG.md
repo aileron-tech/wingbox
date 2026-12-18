@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.23.0 - 2026-12-18
+
+### Features
+
+- **Deterministic Quality Gates (`wingbox gate` and `wingbox coverage gate`, `REQ-GATE-CLI-001..REQ-GATE-CLI-016`).**
+  Unifies 7 graph-native verification families (25 rules) into a single offline CI/PR and agent shift-left gate:
+  - `arch` (`ARCH001`–`ARCH006`): formal architecture boundary checks plus transitive safety/capability isolation for explicitly isolated modules (`safety_isolated`, `pure`, `no-io`).
+  - `surfaces` (`SURF001`–`SURF004`): 3-surface drift checks plus breaking removed/renamed export detection with active cross-file callers (`SURF004`).
+  - `coverage` (`COV001`–`COV003`): newly added/changed public symbol coverage (requiring explicit symbol references in tests), barrel-filtered blast-radius impact-surface coverage including 3-surface consumers, and unexecuted high-signal affected tests against dynamic `--from` reports (LCOV, Cobertura, Go `cover.out`, Jest/Vitest JSON, `coverage.py`).
+  - `wiring` (`INSP001`, `INSP002`, `INSP004`): diff-scoped barrel export drift, dead/orphan new exports with 0 callers, and unreachable new route/handler modules.
+  - `risk` (`RISK001`–`RISK003`): high-blast-radius hub escalation, disconnected scope-creep detection (bridging cohesive full-stack clusters via matching 3-surface routes), and new third-party dependency checks in restricted core/safety layers.
+  - `test-integrity` (`TEST001`–`TEST003`): deleted/skipped tests (`.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `#[ignore]`), `.wingbox/` policy/baseline tampering and strictness weakening, and mock-only new tests covering 0 changed production files.
+  - `security` (`SEC001`–`SEC002`): sibling route auth/guard parity and newly introduced transitive paths from auth/secret/PII modules to unapproved sinks.
+- **8 CI & Machine Output Formats + Ready-to-Use CI Integrations (`ci/`).**
+  - `--format json|sexp|human|github|gitlab|azure|sarif|markdown` with deterministic SHA-256 fingerprints and exit codes `0/1/2/3`.
+  - GitHub Marketplace composite Action (`ci/github-action/action.yml`) with native PR annotations, sticky summary comment, and SARIF upload.
+  - GitLab CI template (`ci/gitlab/wingbox-quality-gate.yml`) emitting native `gl-code-quality-report.json` for monorepo and per-service pipelines.
+  - Azure DevOps Pipeline Extension (`ci/azure-devops/vss-extension.json` + task + offline `.vsix` flow) emitting `##vso[task.logissue ...]` commands for air-gapped enterprise/avionics pipelines.
+  - Read-only `quality_gate` MCP tool added to `wingbox mcp`.
+- **BM25 + Character N-Gram / Jaro-Winkler Fuzzy Engine (`scripts/fuzzy_bm25.py`).**
+  - Replaced O(N*M) Levenshtein scans in `scripts/architecture/words.py`, `scripts/code_graph_search.py`, and `scripts/lang/purpose.py` with identifier-aware Okapi BM25 + inverted-trigram / Jaro-Winkler / acronym subsequence matching (421x faster on 10k-term fuzzy lookup; <0.15ms queries on 10k-file corpora).
+
 ## 0.22.0 - 2026-12-17
 
 ### Changes

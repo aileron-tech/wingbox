@@ -53,8 +53,10 @@
                                             Extract Backend API, Frontend API, and Data Access surfaces and check cross-surface drift (SURF001..SURF003)
     wingbox affected-tests [FILE ...] [--root DIR] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp|json|human] [--no-refresh]
                                             Return direct and transitive test files affected by edited source files
-    wingbox coverage for|of|gaps [...] [--from REPORT] [--diff [REF]] [--root DIR] [--format sexp|json|human] [--no-refresh]
-                                            Bidirectional static + dynamic test coverage: source->tests, test->sources, and coverage gaps
+    wingbox coverage for|of|gaps|gate [...] [--from REPORT] [--diff [REF]] [--root DIR] [--format ...] [--no-refresh]
+                                            Bidirectional static + dynamic test coverage: source->tests, test->sources, gaps, and CI coverage gate
+    wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--strict] [--format FMT] [--out PATH] [--root DIR]
+                                            Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security)
     wingbox hook pre-search                 The Claude Code PreToolUse hook (reads the hook input on stdin)
     wingbox hook dirty                      The Claude Code PostToolUse hook on Edit and Write: marks the
                                             changed file so the graph is refreshed before its next use
@@ -2189,13 +2191,357 @@ Subcommands:
   of <test_file>                       Test -> covered production modules and symbols (static + optional --from report)
   gaps [<file | file::symbol | symbol>] [--diff [REF]]
                                        Coverage gaps by repo, git diff, file (per-symbol spans), or single symbol
+  gate [FILE ...] [--diff [REF]] [--from REPORT ...] [--depth N] [--include-surfaces|--no-surfaces]
+       [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--strict]
+       [--format json|sexp|human|github|gitlab|azure|sarif|markdown] [--out PATH]
+                                       Impact-surface coverage CI gate (COV001..COV003)
 
 Options:
   --from REPORT            Dynamic coverage artifact (lcov.info, Cobertura XML, Go cover.out, Jest JSON, coverage.py JSON)
-  --diff [REF]             (gaps only) Limit gap check to files and symbols changed against REF (default HEAD)
-  --format FMT             Output format: sexp (default), json, or human (or --json/--sexp/--human)
+  --diff [REF]             (gaps, gate) Limit check to files and symbols changed against REF (default HEAD)
+  --format FMT             Output format: sexp (default), json, human (gate also supports github, gitlab, azure, sarif, markdown)
   --root DIR               Project root directory (default: nearest .wingbox/)
   --no-refresh             Skip automatic graph refresh before querying"""
+
+GATE_USAGE = """usage: wingbox gate [FILE ...] [--files FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...]
+                    [--depth N] [--include-surfaces | --no-surfaces]
+                    [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--max-blast-radius N]
+                    [--strict] [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
+
+Run deterministic graph-native quality gates across 7 rule families (100% read-only, offline).
+
+Options:
+  FILE / --files FILE ...        Scope checks to specific file paths
+  --diff [REF]                   Evaluate files changed against git REF (default HEAD)
+  --checks LIST                  Comma-separated check families (repeatable):
+                                 arch, surfaces, coverage, wiring, risk, test-integrity, security, all
+  --from REPORT                  Dynamic coverage report (repeatable: LCOV, Cobertura, Go cover.out, Jest JSON, coverage.py JSON)
+  --depth N                      Blast-radius hop depth for impact coverage (default 2)
+  --include-surfaces             Include 3-surface API/frontend/DB consumers in impact coverage (default)
+  --no-surfaces                  Exclude 3-surface consumers from impact coverage
+  --min-diff-coverage FLOAT      Minimum diff symbol coverage ratio in [0.0, 1.0]
+  --min-impact-coverage FLOAT    Minimum impact-surface coverage ratio in [0.0, 1.0]
+  --max-blast-radius N           Transitive dependent threshold for RISK001 hub escalation (default 20)
+  --strict                       Exit 1 when any finding or coverage threshold violation is reported
+  --format FMT                   Output format: sexp (default), json, human, github, gitlab, azure, sarif, markdown
+                                 (or --json / --sexp / --human)
+  --out PATH                     Write formatted report to PATH instead of stdout
+  --root DIR                     Project root directory (default: nearest .wingbox/)
+  --no-refresh                   Skip automatic graph refresh before running gates
+
+Exit codes:
+  0  Clean, or warning-only mode (without --strict)
+  1  --strict enabled and findings or coverage thresholds failed
+  2  Invalid CLI arguments
+  3  Missing code graph or unreadable coverage artifact"""
+
+
+_GATE_ALLOWED_CHECKS = (
+    "arch",
+    "surfaces",
+    "coverage",
+    "wiring",
+    "risk",
+    "test-integrity",
+    "security",
+)
+_GATE_ALLOWED_FORMATS = (
+    "json",
+    "sexp",
+    "human",
+    "github",
+    "gitlab",
+    "azure",
+    "sarif",
+    "markdown",
+)
+
+
+def _run_gate_cli(
+    rest: list[str],
+    cwd: str,
+    *,
+    prefix: str,
+    usage: str,
+    default_checks: Optional[list[str]] = None,
+) -> int:
+    """Shared parser and dispatcher for `wingbox gate` and `wingbox coverage gate`."""
+    if any(a in ("-h", "--help", "help") for a in rest):
+        print(usage)
+        return 0
+
+    asked_forms: list[str] = []
+    fmt: Optional[str] = None
+    root_arg: Optional[str] = None
+    files: Optional[list[str]] = None
+    diff_ref: Optional[str] = None
+    checks: list[str] = []
+    checks_explicit = False
+    from_reports: list[str] = []
+    depth = 2
+    include_surfaces = True
+    min_diff_coverage: Optional[float] = None
+    min_impact_coverage: Optional[float] = None
+    max_blast_radius = 20
+    strict = False
+    no_refresh = False
+    out_path: Optional[str] = None
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            if idx + 1 >= len(rest):
+                print(
+                    f"[{prefix}] ERROR: --format requires a value ({', '.join(_GATE_ALLOWED_FORMATS)})",
+                    file=sys.stderr,
+                )
+                return 2
+            fmt_val = rest[idx + 1].strip().lower()
+            if fmt_val not in _GATE_ALLOWED_FORMATS:
+                print(
+                    f"[{prefix}] ERROR: unknown --format {rest[idx + 1]!r} "
+                    f"(expected one of: {', '.join(_GATE_ALLOWED_FORMATS)})",
+                    file=sys.stderr,
+                )
+                return 2
+            asked_forms.append(fmt_val)
+            fmt = fmt_val
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            short_fmt = tok[2:]
+            asked_forms.append(short_fmt)
+            fmt = short_fmt
+            idx += 1
+            continue
+        if tok == "--out":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --out requires a file path", file=sys.stderr)
+                return 2
+            raw_out = rest[idx + 1]
+            out_path = raw_out if os.path.isabs(raw_out) else os.path.normpath(os.path.join(cwd, raw_out))
+            idx += 2
+            continue
+        if tok == "--checks":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --checks requires a comma-separated list of check families", file=sys.stderr)
+                return 2
+            checks_explicit = True
+            for raw_item in rest[idx + 1].split(","):
+                item = raw_item.strip().lower()
+                if not item:
+                    continue
+                if item == "all":
+                    for fam in _GATE_ALLOWED_CHECKS:
+                        if fam not in checks:
+                            checks.append(fam)
+                    continue
+                if item not in _GATE_ALLOWED_CHECKS:
+                    print(
+                        f"[{prefix}] ERROR: unknown check family {item!r} "
+                        f"(expected: {', '.join(_GATE_ALLOWED_CHECKS)}, or all)",
+                        file=sys.stderr,
+                    )
+                    return 2
+                if item not in checks:
+                    checks.append(item)
+            if not checks:
+                print(f"[{prefix}] ERROR: --checks must name at least one check family", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok == "--from":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --from requires a coverage report file path", file=sys.stderr)
+                return 2
+            raw_from = rest[idx + 1]
+            resolved_from = raw_from if os.path.isabs(raw_from) else os.path.normpath(os.path.join(cwd, raw_from))
+            from_reports.append(resolved_from)
+            idx += 2
+            continue
+        if tok == "--depth":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --depth requires an integer >= 0", file=sys.stderr)
+                return 2
+            try:
+                depth = int(rest[idx + 1])
+            except ValueError:
+                print(f"[{prefix}] ERROR: invalid --depth {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if depth < 0:
+                print(f"[{prefix}] ERROR: --depth must be >= 0 (got {depth})", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok == "--include-surfaces":
+            include_surfaces = True
+            idx += 1
+            continue
+        if tok == "--no-surfaces":
+            include_surfaces = False
+            idx += 1
+            continue
+        if tok == "--min-diff-coverage":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --min-diff-coverage requires a float in [0.0, 1.0]", file=sys.stderr)
+                return 2
+            try:
+                min_diff_coverage = float(rest[idx + 1])
+            except ValueError:
+                print(f"[{prefix}] ERROR: invalid --min-diff-coverage {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if not (0.0 <= min_diff_coverage <= 1.0):
+                print(
+                    f"[{prefix}] ERROR: --min-diff-coverage must be in [0.0, 1.0] (got {min_diff_coverage})",
+                    file=sys.stderr,
+                )
+                return 2
+            idx += 2
+            continue
+        if tok == "--min-impact-coverage":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --min-impact-coverage requires a float in [0.0, 1.0]", file=sys.stderr)
+                return 2
+            try:
+                min_impact_coverage = float(rest[idx + 1])
+            except ValueError:
+                print(f"[{prefix}] ERROR: invalid --min-impact-coverage {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if not (0.0 <= min_impact_coverage <= 1.0):
+                print(
+                    f"[{prefix}] ERROR: --min-impact-coverage must be in [0.0, 1.0] (got {min_impact_coverage})",
+                    file=sys.stderr,
+                )
+                return 2
+            idx += 2
+            continue
+        if tok == "--max-blast-radius":
+            if idx + 1 >= len(rest):
+                print(f"[{prefix}] ERROR: --max-blast-radius requires an integer >= 1", file=sys.stderr)
+                return 2
+            try:
+                max_blast_radius = int(rest[idx + 1])
+            except ValueError:
+                print(f"[{prefix}] ERROR: invalid --max-blast-radius {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if max_blast_radius < 1:
+                print(
+                    f"[{prefix}] ERROR: --max-blast-radius must be >= 1 (got {max_blast_radius})",
+                    file=sys.stderr,
+                )
+                return 2
+            idx += 2
+            continue
+        if tok == "--strict":
+            strict = True
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--files":
+            if files is None:
+                files = []
+            idx += 1
+            while idx < len(rest) and not rest[idx].startswith("-"):
+                files.append(rest[idx])
+                idx += 1
+            continue
+        if tok == "--diff":
+            if idx + 1 < len(rest) and not rest[idx + 1].startswith("-"):
+                diff_ref = rest[idx + 1]
+                idx += 2
+            else:
+                diff_ref = "HEAD"
+                idx += 1
+            continue
+        if tok.startswith("-"):
+            print(f"[{prefix}] ERROR: unknown option {tok!r}\n{usage}", file=sys.stderr)
+            return 2
+        if files is None:
+            files = []
+        files.append(tok)
+        idx += 1
+
+    if len(set(asked_forms)) > 1:
+        print(
+            f"[{prefix}] ERROR: conflicting output formats: {' '.join(asked_forms)}",
+            file=sys.stderr,
+        )
+        return 2
+
+    if diff_ref is not None and diff_ref.startswith("-"):
+        print(f"[{prefix}] ERROR: invalid --diff ref {diff_ref!r}", file=sys.stderr)
+        return 2
+
+    effective_checks: Optional[list[str]] = checks if checks_explicit else default_checks
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["gate", "--root", root], cwd)
+
+    gates = load_script("quality_gates")
+    formats = load_script("quality_gate_formats")
+
+    result = gates.run_quality_gates(
+        root,
+        files=files,
+        diff_ref=diff_ref,
+        checks=effective_checks,
+        from_reports=from_reports or None,
+        depth=depth,
+        include_surfaces=include_surfaces,
+        min_diff_coverage=min_diff_coverage,
+        min_impact_coverage=min_impact_coverage,
+        max_blast_radius=max_blast_radius,
+        strict=strict,
+        no_refresh=no_refresh,
+        cwd=cwd,
+    )
+
+    out_fmt = fmt or "sexp"
+    rendered = formats.format_gate_result(
+        result,
+        out_fmt,
+        strict=strict,
+        tool_version=_version(),
+        rule_catalog=getattr(gates, "RULE_CATALOG", None),
+    )
+
+    if out_path is not None:
+        try:
+            parent = os.path.dirname(out_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(rendered + ("\n" if rendered and not rendered.endswith("\n") else ""))
+        except OSError as exc:
+            print(f"[{prefix}] ERROR: cannot write --out {out_path}: {exc}", file=sys.stderr)
+            return 3
+    elif rendered:
+        print(rendered)
+
+    return int(getattr(result, "exit_code", 0))
+
+
+def _gate_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox gate`."""
+    return _run_gate_cli(
+        rest,
+        cwd,
+        prefix="wingbox gate",
+        usage=GATE_USAGE,
+        default_checks=None,
+    )
 
 
 def _parse_output_format(rest: list[str], prefix: str) -> tuple[Optional[str], int]:
@@ -2509,16 +2855,24 @@ def _affected_tests_command(rest: list[str], cwd: str) -> int:
 
 
 def _coverage_command(rest: list[str], cwd: str) -> int:
-    """Dispatch `wingbox coverage for|of|gaps`."""
+    """Dispatch `wingbox coverage for|of|gaps|gate`."""
     if not rest or rest[0] in ("-h", "--help", "help"):
         print(COVERAGE_USAGE)
         return 0 if rest else 2
 
     subcommand = rest[0]
     sub_rest = rest[1:]
+    if subcommand == "gate":
+        return _run_gate_cli(
+            sub_rest,
+            cwd,
+            prefix="wingbox coverage gate",
+            usage=GATE_USAGE,
+            default_checks=["coverage"],
+        )
     if subcommand not in ("for", "of", "gaps"):
         print(
-            f"[wingbox coverage] ERROR: unknown subcommand {subcommand!r} (expected for, of, or gaps)\n{COVERAGE_USAGE}",
+            f"[wingbox coverage] ERROR: unknown subcommand {subcommand!r} (expected for, of, gaps, or gate)\n{COVERAGE_USAGE}",
             file=sys.stderr,
         )
         return 2
@@ -2686,6 +3040,8 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _affected_tests_command(rest, cwd)
     if command == "coverage":
         return _coverage_command(rest, cwd)
+    if command == "gate":
+        return _gate_command(rest, cwd)
     if command in _ARCHITECTURE_COMMANDS:
         # They read the graph like the query commands: bring it up to date first, or say it is stale.
         _refresh_before_query([command, *rest], cwd)

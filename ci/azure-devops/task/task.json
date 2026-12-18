@@ -1,0 +1,150 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Microsoft/azure-pipelines-task-lib/master/tasks.schema.json",
+  "id": "9f6b8e30-4c5a-4f7c-9a8d-7c2f3b5e1a09",
+  "name": "WingboxQualityGate",
+  "friendlyName": "Wingbox Quality Gate",
+  "description": "Run deterministic offline code-graph quality gates and emit native Azure Pipelines annotations and SARIF reports.",
+  "helpUrl": "https://wingbox.dev",
+  "helpMarkDown": "[Wingbox Quality Gate Documentation](https://wingbox.dev)",
+  "category": "Test",
+  "visibility": [
+    "Build",
+    "Release"
+  ],
+  "author": "Aileron Technologies",
+  "version": {
+    "Major": 0,
+    "Minor": 23,
+    "Patch": 0
+  },
+  "instanceNameFormat": "Wingbox Quality Gate ($(checks))",
+  "inputs": [
+    {
+      "name": "root",
+      "type": "filePath",
+      "label": "Project Root",
+      "defaultValue": "$(Build.SourcesDirectory)",
+      "required": false,
+      "helpMarkDown": "Repository or subproject directory to index and verify."
+    },
+    {
+      "name": "checks",
+      "type": "string",
+      "label": "Check Families",
+      "defaultValue": "all",
+      "required": false,
+      "helpMarkDown": "Comma-separated check families: arch, surfaces, coverage, wiring, risk, test-integrity, security, or all."
+    },
+    {
+      "name": "diffRef",
+      "type": "string",
+      "label": "Git Diff Reference",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Git ref to compare against. Leave blank to auto-detect System.PullRequest.TargetBranch or HEAD~1."
+    },
+    {
+      "name": "coverageReports",
+      "type": "multiLine",
+      "label": "Coverage Reports",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Optional dynamic coverage report paths, one per line (Cobertura XML, LCOV, Go cover.out, Jest JSON, coverage.py JSON)."
+    },
+    {
+      "name": "depth",
+      "type": "string",
+      "label": "Blast Radius Depth",
+      "defaultValue": "2",
+      "required": false,
+      "helpMarkDown": "Maximum hop depth for impact-surface coverage checks."
+    },
+    {
+      "name": "includeSurfaces",
+      "type": "boolean",
+      "label": "Include 3-Surface Consumers",
+      "defaultValue": "true",
+      "required": false,
+      "helpMarkDown": "Include backend-api, frontend-api, and data-access consumers in impact coverage."
+    },
+    {
+      "name": "minDiffCoverage",
+      "type": "string",
+      "label": "Minimum Diff Symbol Coverage",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Optional minimum diff symbol coverage ratio in [0.0, 1.0]."
+    },
+    {
+      "name": "minImpactCoverage",
+      "type": "string",
+      "label": "Minimum Impact Surface Coverage",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Optional minimum impact-surface coverage ratio in [0.0, 1.0]."
+    },
+    {
+      "name": "maxBlastRadius",
+      "type": "string",
+      "label": "Max Blast Radius Threshold",
+      "defaultValue": "20",
+      "required": false,
+      "helpMarkDown": "Transitive dependent count threshold for RISK001 hub escalation."
+    },
+    {
+      "name": "strict",
+      "type": "boolean",
+      "label": "Strict Mode (Fail Build on Findings)",
+      "defaultValue": "false",
+      "required": false,
+      "helpMarkDown": "Fail the task when findings or coverage threshold breaches are reported."
+    },
+    {
+      "name": "format",
+      "type": "pickList",
+      "label": "Primary Output Format",
+      "defaultValue": "azure",
+      "required": false,
+      "options": {
+        "azure": "Azure Pipelines Logging Commands",
+        "human": "Human Readable Summary",
+        "json": "JSON",
+        "sexp": "S-Expression",
+        "markdown": "Markdown",
+        "sarif": "SARIF 2.1.0"
+      },
+      "helpMarkDown": "Primary stdout format."
+    },
+    {
+      "name": "sarifFile",
+      "type": "string",
+      "label": "SARIF Output File",
+      "defaultValue": "$(Build.ArtifactStagingDirectory)/wingbox.sarif",
+      "required": false,
+      "helpMarkDown": "Optional path to write a SARIF 2.1.0 report."
+    },
+    {
+      "name": "wingboxExecutable",
+      "type": "string",
+      "label": "Wingbox Executable",
+      "defaultValue": "wingbox",
+      "required": false,
+      "helpMarkDown": "Path to pre-installed wingbox binary on air-gapped self-hosted agents."
+    },
+    {
+      "name": "offlineMode",
+      "type": "boolean",
+      "label": "Offline / Air-Gapped Mode",
+      "defaultValue": "true",
+      "required": false,
+      "helpMarkDown": "Never attempt to install wingbox over the network; require pre-installed executable."
+    }
+  ],
+  "execution": {
+    "Bash3": {
+      "target": "$(currentDirectory)/run.sh",
+      "argumentFormat": "",
+      "workingDirectory": "$(Build.SourcesDirectory)"
+    }
+  }
+}

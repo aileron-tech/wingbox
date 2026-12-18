@@ -1,0 +1,157 @@
+# Wingbox Quality Gate - GitLab CI Template
+#
+# Supports both monorepo-root pipelines and per-service .gitlab-ci.yml setups
+# (such as multi-service monorepos with cross-service API/DB surface checks).
+#
+# Usage (monorepo root):
+#   include:
+#     - local: "ci/gitlab/wingbox-quality-gate.yml"
+#
+# Usage (per-service job inside a monorepo):
+#   include:
+#     - local: "ci/gitlab/wingbox-quality-gate.yml"
+#
+#   billing-service:quality-gate:
+#     extends: .wingbox-service-quality-gate
+#     variables:
+#       WINGBOX_SERVICE_DIR: "services/billing-service"
+#       WINGBOX_COVERAGE_REPORTS: "services/billing-service/coverage/lcov.info"
+#       WINGBOX_STRICT: "true"
+
+.wingbox-quality-gate-base:
+  image: python:3.11-slim
+  stage: test
+  variables:
+    GIT_DEPTH: "0"
+    WINGBOX_ROOT: "."
+    WINGBOX_SERVICE_DIR: ""
+    WINGBOX_CHECKS: "all"
+    WINGBOX_DIFF_REF: ""
+    WINGBOX_COVERAGE_REPORTS: ""
+    WINGBOX_DEPTH: "2"
+    WINGBOX_INCLUDE_SURFACES: "true"
+    WINGBOX_MIN_DIFF_COVERAGE: ""
+    WINGBOX_MIN_IMPACT_COVERAGE: ""
+    WINGBOX_MAX_BLAST_RADIUS: "20"
+    WINGBOX_STRICT: "false"
+    WINGBOX_OFFLINE: "0"
+    WINGBOX_VERSION: ""
+    WINGBOX_CODEQUALITY_REPORT: "gl-code-quality-report.json"
+  before_script:
+    - |
+      set -euo pipefail
+      if ! command -v wingbox >/dev/null 2>&1; then
+        if [ "${WINGBOX_OFFLINE}" = "1" ]; then
+          echo "[wingbox] ERROR: wingbox binary not found in offline mode" >&2
+          exit 3
+        fi
+        PKG="wingbox"
+        if [ -n "${WINGBOX_VERSION}" ]; then
+          PKG="wingbox==${WINGBOX_VERSION}"
+        fi
+        python3 -m pip install --quiet --upgrade "${PKG}"
+      fi
+  script:
+    - |
+      set -euo pipefail
+      TARGET_ROOT="${WINGBOX_ROOT}"
+      wingbox build "${TARGET_ROOT}"
+
+      DIFF_REF="${WINGBOX_DIFF_REF}"
+      if [ -z "${DIFF_REF}" ]; then
+        if [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
+          git fetch --quiet origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" || true
+          if git rev-parse --verify "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" >/dev/null 2>&1; then
+            DIFF_REF="origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+          fi
+        fi
+        if [ -z "${DIFF_REF}" ]; then
+          if [ -n "${CI_COMMIT_BEFORE_SHA:-}" ] && [ "${CI_COMMIT_BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
+            DIFF_REF="${CI_COMMIT_BEFORE_SHA}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            DIFF_REF="HEAD~1"
+          else
+            DIFF_REF="HEAD"
+          fi
+        fi
+      fi
+
+      ARGS=(
+        --root "${TARGET_ROOT}"
+        --diff "${DIFF_REF}"
+        --checks "${WINGBOX_CHECKS}"
+        --depth "${WINGBOX_DEPTH}"
+        --max-blast-radius "${WINGBOX_MAX_BLAST_RADIUS}"
+        --no-refresh
+      )
+      if [ "${WINGBOX_INCLUDE_SURFACES}" = "true" ]; then
+        ARGS+=(--include-surfaces)
+      else
+        ARGS+=(--no-surfaces)
+      fi
+      if [ -n "${WINGBOX_MIN_DIFF_COVERAGE}" ]; then
+        ARGS+=(--min-diff-coverage "${WINGBOX_MIN_DIFF_COVERAGE}")
+      fi
+      if [ -n "${WINGBOX_MIN_IMPACT_COVERAGE}" ]; then
+        ARGS+=(--min-impact-coverage "${WINGBOX_MIN_IMPACT_COVERAGE}")
+      fi
+      if [ -n "${WINGBOX_COVERAGE_REPORTS}" ]; then
+        for report in ${WINGBOX_COVERAGE_REPORTS}; do
+          if [ -f "${report}" ]; then
+            ARGS+=(--from "${report}")
+          fi
+        done
+      fi
+      if [ "${WINGBOX_STRICT}" = "true" ]; then
+        ARGS+=(--strict)
+      fi
+
+      # Scope to changed files under WINGBOX_SERVICE_DIR when running per-service
+      if [ -n "${WINGBOX_SERVICE_DIR}" ]; then
+        SERVICE_FILES="$(git diff --name-only "${DIFF_REF}" -- "${WINGBOX_SERVICE_DIR}" || true)"
+        if [ -z "${SERVICE_FILES}" ]; then
+          echo "[]" > "${WINGBOX_CODEQUALITY_REPORT}"
+          echo "[wingbox] No changed files in ${WINGBOX_SERVICE_DIR}; skipping gate."
+          exit 0
+        fi
+        ARGS+=(--files)
+        while IFS= read -r changed_file; do
+          if [ -n "${changed_file}" ]; then
+            ARGS+=("${changed_file}")
+          fi
+        done <<< "${SERVICE_FILES}"
+      fi
+
+      set +e
+      wingbox gate "${ARGS[@]}" --format gitlab --out "${WINGBOX_CODEQUALITY_REPORT}"
+      GATE_EXIT=$?
+      set -e
+
+      wingbox gate "${ARGS[@]}" --format human || true
+      wingbox gate "${ARGS[@]}" --format json --out "wingbox-gate.json" || true
+      wingbox gate "${ARGS[@]}" --format markdown --out "wingbox-gate.md" || true
+
+      exit "${GATE_EXIT}"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - "${WINGBOX_CODEQUALITY_REPORT}"
+      - "wingbox-gate.json"
+      - "wingbox-gate.md"
+    reports:
+      codequality: "${WINGBOX_CODEQUALITY_REPORT}"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Default monorepo-root job (override variables or disable if using per-service jobs)
+wingbox:quality-gate:
+  extends: .wingbox-quality-gate-base
+
+# Reusable hidden job for per-service pipelines inside a monorepo
+.wingbox-service-quality-gate:
+  extends: .wingbox-quality-gate-base
+  variables:
+    WINGBOX_ROOT: "."
+    WINGBOX_INCLUDE_SURFACES: "true"

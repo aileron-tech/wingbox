@@ -12,27 +12,23 @@ from pathlib import Path
 
 from .interface import Entity, EntityPayload
 
+try:
+    from ..architecture.words import levenshtein as _levenshtein
+    from ..fuzzy_bm25 import char_trigrams as _char_trigrams
+    from ..fuzzy_bm25 import jaro_winkler as _jaro_winkler
+    from ..fuzzy_bm25 import ngram_dice as _ngram_dice
+except ImportError:  # loaded as a top-level script module
+    from architecture.words import levenshtein as _levenshtein
+    from fuzzy_bm25 import char_trigrams as _char_trigrams
+    from fuzzy_bm25 import jaro_winkler as _jaro_winkler
+    from fuzzy_bm25 import ngram_dice as _ngram_dice
+
 
 _ROLE_CACHE_SIZE = 1 << 16  # names and stems whose role is kept; a repository has fewer distinct ones
 
 
-def _levenshtein(a: str, b: str) -> int:
-    """Compute Levenshtein edit distance between two strings."""
-    if len(a) < len(b):
-        return _levenshtein(b, a)
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a):
-        curr = [i + 1]
-        for j, cb in enumerate(b):
-            curr.append(min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (ca != cb)))
-        prev = curr
-    return prev[-1]
-
-
 def _within_one_edit(a: str, b: str) -> bool:
-    """Whether one insertion, deletion or substitution at most turns a into b: _levenshtein(a, b) <= 1,
+    """Whether one insertion, deletion or substitution at most turns a into b,
     found by skipping the common start and comparing what is left."""
     difference = len(a) - len(b)
     if difference < -1 or difference > 1:
@@ -51,13 +47,22 @@ def _within_one_edit(a: str, b: str) -> bool:
 
 
 def _fuzzy_suffix_match(name: str, suffix: str, max_dist: int = 1) -> bool:
-    """Check if the tail of `name` fuzzy-matches `suffix` within edit distance."""
+    """Check if the tail of `name` fuzzy-matches `suffix` using Jaro-Winkler / trigram similarity."""
     if len(suffix) < 6:
         return False  # too short for fuzzy -- "Store"/"Storey" false positives
-    tail = name[-len(suffix) - max_dist:]  # grab suffix + slack for insertions
+    tail = name[-len(suffix) - max_dist:].lower()  # grab suffix + slack for insertions
+    sfx = suffix.lower()
+    if abs(len(tail) - len(sfx)) > max_dist:
+        return False
+    if tail == sfx:
+        return True
     if max_dist == 1:
-        return _within_one_edit(tail.lower(), suffix.lower())
-    return _levenshtein(tail.lower(), suffix.lower()) <= max_dist
+        # Fast Jaro-Winkler gate before exact one-edit verification (zero false positives).
+        if _jaro_winkler(tail, sfx) < 0.85:
+            return False
+        return _within_one_edit(tail, sfx)
+    min_jw = max(0.78, 1.0 - max_dist * 0.08)
+    return _jaro_winkler(tail, sfx) >= min_jw and _ngram_dice(tail, sfx, n=3, pad=False) >= 0.35
 
 
 # -- Suffix -> (purpose label, dedup keyword) --
@@ -141,19 +146,56 @@ _STEM_SUFFIX_MAP = [
 ]
 
 
+def _build_suffix_trigram_index(
+    entries: Sequence[tuple[str, ...]],
+) -> tuple[dict[str, tuple[int, ...]], int]:
+    """Build an unpadded trigram inverted index over fuzzy-eligible suffixes (len >= 6)."""
+    index: dict[str, list[int]] = {}
+    max_len = 0
+    for pos, entry in enumerate(entries):
+        suffix = entry[0]
+        if len(suffix) < 6:
+            continue
+        if len(suffix) > max_len:
+            max_len = len(suffix)
+        for gram in _char_trigrams(suffix, pad=False):
+            index.setdefault(gram, []).append(pos)
+    return {gram: tuple(positions) for gram, positions in index.items()}, max_len
+
+
+_ENTITY_SUFFIX_TRIGRAMS, _ENTITY_MAX_SUFFIX_LEN = _build_suffix_trigram_index(_ENTITY_SUFFIX_MAP)
+_STEM_SUFFIX_TRIGRAMS, _STEM_MAX_SUFFIX_LEN = _build_suffix_trigram_index(_STEM_SUFFIX_MAP)
+
+
+def _candidate_suffix_positions(
+    text: str,
+    trigram_index: dict[str, tuple[int, ...]],
+    max_suffix_len: int,
+) -> list[int]:
+    """Return sorted table indices whose suffix shares at least one unpadded trigram with text's tail."""
+    tail = text[-max_suffix_len - 1:].lower()
+    seen: set[int] = set()
+    for gram in _char_trigrams(tail, pad=False):
+        hits = trigram_index.get(gram)
+        if hits:
+            seen.update(hits)
+    return sorted(seen)
+
+
 @lru_cache(maxsize=_ROLE_CACHE_SIZE)
 def _entity_role(name: str) -> tuple[str, str] | None:
     """The (purpose label, dedup keyword) of a class or interface name: of the first suffix it ends with,
-    otherwise (names of five letters or more) of the first suffix it ends with but for one edit.
+    otherwise (names of five letters or more) of the first trigram-pruned suffix it fuzzy-matches.
 
     A pure function of the name, kept per name: the same class names come back in file after file, and a
-    name is compared with the suffixes letter by letter only the first time, and only when none ends it.
+    name is compared with candidate suffixes only the first time, and only when none ends it.
     """
     for suffix, purpose_label, dedup_kw in _ENTITY_SUFFIX_MAP:
         if name.endswith(suffix):
             return purpose_label, dedup_kw
     if len(name) >= 5:
-        for suffix, purpose_label, dedup_kw in _ENTITY_SUFFIX_MAP:
+        for pos in _candidate_suffix_positions(name, _ENTITY_SUFFIX_TRIGRAMS, _ENTITY_MAX_SUFFIX_LEN):
+            suffix, purpose_label, dedup_kw = _ENTITY_SUFFIX_MAP[pos]
             if _fuzzy_suffix_match(name, suffix):
                 return purpose_label, dedup_kw
     return None
@@ -161,8 +203,9 @@ def _entity_role(name: str) -> tuple[str, str] | None:
 
 @lru_cache(maxsize=_ROLE_CACHE_SIZE)
 def _stem_role(stem: str) -> str | None:
-    """The purpose label of the first stem suffix a file stem ends with but for one edit; kept per stem."""
-    for suffix, purpose_label in _STEM_SUFFIX_MAP:
+    """The purpose label of the first trigram-pruned stem suffix a file stem fuzzy-matches; kept per stem."""
+    for pos in _candidate_suffix_positions(stem, _STEM_SUFFIX_TRIGRAMS, _STEM_MAX_SUFFIX_LEN):
+        suffix, purpose_label = _STEM_SUFFIX_MAP[pos]
         if _fuzzy_suffix_match(stem, suffix):
             return purpose_label
     return None

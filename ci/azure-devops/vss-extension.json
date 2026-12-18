@@ -1,0 +1,64 @@
+{
+  "manifestVersion": 1,
+  "id": "wingbox-quality-gate",
+  "name": "Wingbox Quality Gate",
+  "version": "0.23.0",
+  "publisher": "aileron-tech",
+  "public": true,
+  "targets": [
+    {
+      "id": "Microsoft.VisualStudio.Services"
+    },
+    {
+      "id": "Microsoft.TeamFoundation.Server"
+    }
+  ],
+  "description": "Deterministic offline code-graph quality gates for Azure Pipelines (architecture, 3-surface contracts, impact-surface coverage, wiring, risk, test integrity, and security). Built for cloud and air-gapped self-hosted agents.",
+  "categories": [
+    "Azure Pipelines"
+  ],
+  "tags": [
+    "code-graph",
+    "quality-gate",
+    "impact-coverage",
+    "architecture",
+    "static-analysis",
+    "sarif",
+    "offline",
+    "air-gapped",
+    "avionics"
+  ],
+  "links": {
+    "home": {
+      "uri": "https://wingbox.dev"
+    },
+    "repository": {
+      "uri": "https://github.com/aileron-tech/wingbox"
+    },
+    "issues": {
+      "uri": "https://github.com/aileron-tech/wingbox/issues"
+    }
+  },
+  "content": {
+    "details": {
+      "path": "README.md"
+    }
+  },
+  "files": [
+    {
+      "path": "task"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "wingbox-quality-gate-task",
+      "type": "ms.vss-distributed-task.task",
+      "targets": [
+        "ms.vss-distributed-task.tasks"
+      ],
+      "properties": {
+        "name": "task"
+      }
+    }
+  ]
+}

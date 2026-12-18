@@ -115,6 +115,7 @@ if __package__:
     from .architecture.plan import PartPlan, layer_folders
     from .architecture.words import DEFAULT_SETTINGS as _MATCH_SETTINGS
     from .architecture.words import levenshtein as _levenshtein
+    from .fuzzy_bm25 import FuzzyBM25Index as _FuzzyBM25Index
     from . import fact_json, impact_forms, source_kinds, usages_forms
     from . import layer_guess as _layer_guess
     from . import portable
@@ -128,6 +129,7 @@ else:
     from architecture.plan import PartPlan, layer_folders
     from architecture.words import DEFAULT_SETTINGS as _MATCH_SETTINGS
     from architecture.words import levenshtein as _levenshtein
+    from fuzzy_bm25 import FuzzyBM25Index as _FuzzyBM25Index
     import fact_json
     import impact_forms
     import layer_guess as _layer_guess
@@ -756,6 +758,8 @@ class CodeGraph:
         self.declared_unread: dict[str, list[str]] = {}   # part -> its rule files that were not read
         self.exports: dict[str, tuple[str, ...]] = {}     # module -> exported symbol names
         self.abstract_exports: dict[str, tuple[str, ...]] = {}  # module -> exported abstract/port names
+        self._search_index: Optional[_FuzzyBM25Index] = None
+        self._search_index_size: int = -1
         self._root: str = ""
 
     def load(self, path: str, root: Optional[str] = None, focus: Optional[str] = None) -> MapLoadResult:
@@ -817,6 +821,8 @@ class CodeGraph:
         self.declared_unread = {}
         self.exports = {}
         self.abstract_exports = {}
+        self._search_index = None
+        self._search_index_size = -1
         self._root = os.path.abspath(root if root is not None else project_root_of(path))
         try:
             with open(path, "r", encoding="utf-8") as code_graph:
@@ -1400,26 +1406,92 @@ class CodeGraph:
         ]
         return sorted(matches)
 
+    def _get_search_index(self) -> _FuzzyBM25Index:
+        """Lazily build and cache the hybrid BM25 + fuzzy search index over graph modules."""
+        if self._search_index is not None and self._search_index_size == len(self.nodes):
+            return self._search_index
+        index = _FuzzyBM25Index()
+        for nid, node in self.nodes.items():
+            sym_names = [e.name for e in self.entities.get(nid, ())]
+            index.add_document(nid, path=nid, symbols=sym_names, purpose=node.purpose)
+        self._search_index = index
+        self._search_index_size = len(self.nodes)
+        return index
+
+    def rank_modules(
+        self,
+        query: str,
+        *,
+        candidates: Optional[Sequence[str]] = None,
+        top_k: int = 20,
+        min_score: float = 0.0,
+        fuzzy_min_similarity: float = 0.80,
+    ) -> list[str]:
+        """Rank module IDs using BM25 IDF + Jaro-Winkler/trigram + subsequence/acronym scoring."""
+        if not query.strip() or not self.nodes:
+            return list(candidates[:top_k]) if candidates is not None else []
+        candidate_set = set(candidates) if candidates is not None else None
+        hits = self._get_search_index().search(
+            query,
+            top_k=max(top_k, len(candidate_set)) if candidate_set is not None else top_k,
+            min_score=min_score,
+            fuzzy_min_similarity=fuzzy_min_similarity,
+            candidate_ids=candidate_set,
+        )
+        ranked = [h.doc_id for h in hits]
+        if candidate_set is not None and len(ranked) < len(candidate_set):
+            seen = set(ranked)
+            ranked.extend(sorted(cid for cid in candidate_set if cid not in seen))
+        return ranked[:top_k]
+
+    def fuzzy_search_modules(
+        self,
+        query: str,
+        *,
+        top_k: int = 20,
+        fuzzy_min_similarity: float = 0.82,
+    ) -> list[str]:
+        """High-precision BM25 + Jaro-Winkler/subsequence module retrieval for typos, multi-term queries, and acronyms."""
+        if not query.strip() or not self.nodes:
+            return []
+        hits = self._get_search_index().search(
+            query,
+            top_k=top_k,
+            min_score=0.0,
+            fuzzy_min_similarity=fuzzy_min_similarity,
+        )
+        return [h.doc_id for h in hits if h.bm25_score > 0.0 or h.fuzzy_score >= 0.80]
+
     @staticmethod
     def _suggest_similar(pattern: str, nodes: "dict[str, Node]", max_results: int = 5) -> list[str]:
-        """Return up to max_results node IDs whose path segments overlap with pattern.
+        """Return up to max_results node IDs matching pattern by segment overlap or BM25 + fuzzy similarity.
 
-        Splits pattern by '/', '.', '_', '-' and counts how many parts appear
-        (case-insensitively) in each candidate node ID.  Returns the top N
-        nodes with at least one matching part, sorted by match count descending.
+        Preserves deterministic segment-overlap ordering when path segments match literally,
+        and falls back to BM25 + Jaro-Winkler / acronym matching for typos and acronyms.
         """
-        import re as _re
-        parts = [p for p in _re.split(r"[/._-]", pattern.lower()) if p]
-        if not parts:
+        if not pattern or not pattern.strip() or not nodes:
             return []
-        scored: list[tuple[int, str]] = []
-        for nid in nodes:
-            nid_lower = nid.lower()
-            count = sum(1 for p in parts if p in nid_lower)
-            if count > 0:
-                scored.append((count, nid))
-        scored.sort(key=lambda x: (-x[0], x[1]))
-        return [nid for _, nid in scored[:max_results]]
+        parts = [p for p in re.split(r"[/._-]", pattern.lower()) if p]
+        if parts:
+            scored: list[tuple[int, str]] = []
+            for nid in nodes:
+                nid_lower = nid.lower()
+                count = sum(1 for p in parts if p in nid_lower)
+                if count > 0:
+                    scored.append((count, nid))
+            if scored:
+                scored.sort(key=lambda x: (-x[0], x[1]))
+                return [nid for _, nid in scored[:max_results]]
+        index = _FuzzyBM25Index()
+        for nid, node in nodes.items():
+            index.add_document(nid, path=nid, purpose=node.purpose)
+        hits = index.search(
+            pattern,
+            top_k=max_results,
+            min_score=0.0,
+            fuzzy_min_similarity=0.78,
+        )
+        return [h.doc_id for h in hits if h.bm25_score > 0.0 or h.fuzzy_score >= 0.72]
 
     def module_to_file(self, module_id: str) -> str:
         """Resolve a module ID to a file path on disk."""
@@ -3432,16 +3504,19 @@ def _analyze_sexp(
 
 
 def cmd_quick(g: CodeGraph, keyword: str, sexp_path: str, show_all: bool = False) -> None:
-    """Search for keyword then run analyze for the first match.
+    """Search for keyword then run analyze for the best match.
 
     Resolution order:
-    1. resolve_module (exact/suffix/substring/case-insensitive)
-    2. Literal search across the raw sexp file, extract module IDs from matches
+    1. resolve_module (exact/suffix/substring/case-insensitive), ranked by BM25 + fuzzy
+    2. Literal search across the raw sexp file, ranked by BM25 + fuzzy
+    3. High-precision BM25 + Jaro-Winkler/subsequence fuzzy retrieval (typos, multi-term, acronyms)
 
-    Runs cmd_analyze on the first unique module found.
+    Runs cmd_analyze on the top-ranked module found.
     """
     matches = g.resolve_module(keyword)
     if matches:
+        if len(matches) > 1:
+            matches = g.rank_modules(keyword, candidates=matches, top_k=len(matches))
         cmd_analyze(g, matches[0], show_all)
         return
 
@@ -3465,15 +3540,25 @@ def cmd_quick(g: CodeGraph, keyword: str, sexp_path: str, show_all: bool = False
                     seen_modules.append(resolved)
                     break
 
-    if not seen_modules:
-        _print_no_match(g, keyword)
+    if seen_modules:
+        if len(seen_modules) > 1:
+            seen_modules = g.rank_modules(keyword, candidates=seen_modules, top_k=len(seen_modules))
+        cmd_analyze(g, seen_modules[0], show_all)
         return
 
-    cmd_analyze(g, seen_modules[0], show_all)
+    # Hybrid BM25 + Jaro-Winkler / subsequence fallback for typos, multi-term queries, and acronyms.
+    # Never fuzzy-substitute when the caller passed an explicit source file path (REQ-MCP-040).
+    if not _names_file(g, keyword):
+        fuzzy_matches = g.fuzzy_search_modules(keyword, top_k=5)
+        if fuzzy_matches:
+            cmd_analyze(g, fuzzy_matches[0], show_all)
+            return
+
+    _print_no_match(g, keyword)
 
 
 def cmd_search(_g: CodeGraph, pattern: str, sexp_path: str, lines: bool = False) -> None:
-    """Search module IDs first, then fall back to raw fact grep.
+    """Search module IDs first (ranked by BM25 + fuzzy), then raw fact grep, then hybrid fuzzy fallback.
 
     The facts print as they did before edges carried lines; with `lines` they print as stored: imports and
     refs with :line or :lines, and the built-from fact of the header."""
@@ -3483,6 +3568,12 @@ def cmd_search(_g: CodeGraph, pattern: str, sexp_path: str, lines: bool = False)
         return
     module_matches = _g.search_modules(parsed_pattern.value)
     if module_matches:
+        if (
+            len(module_matches) > 1
+            and not parsed_pattern.value.anchor_start
+            and not parsed_pattern.value.anchor_end
+        ):
+            module_matches = _g.rank_modules(pattern, candidates=module_matches, top_k=len(module_matches))
         for nid in module_matches:
             print(f"(result {_q(nid)})")
         print(f"(result-count {len(module_matches)})")
@@ -3501,6 +3592,13 @@ def cmd_search(_g: CodeGraph, pattern: str, sexp_path: str, lines: bool = False)
     except OSError as error:
         print(f"(error search-read-failed {_q(str(error))})")
         return
+    if count == 0 and not lines and not parsed_pattern.value.anchor_start and not parsed_pattern.value.anchor_end:
+        fuzzy_matches = _g.fuzzy_search_modules(pattern, top_k=20)
+        if fuzzy_matches:
+            for nid in fuzzy_matches:
+                print(f"(result {_q(nid)})")
+            print(f"(result-count {len(fuzzy_matches)})")
+            return
     print(f"(result-count {count})")
 
 

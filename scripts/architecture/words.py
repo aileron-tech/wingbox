@@ -4,8 +4,9 @@ Two steps, cheapest first; the first that matches decides and is recorded:
 
 1. exact     the normalised name is a word of the dictionary (lowercase, "-" and
              "_" dropped, a dotted name read by its last word: index.toml).
-2. spelling  Levenshtein distance 1 to a dictionary word when both have at least
-             SPELLING_MIN_LENGTH letters (controlers, repositorys).
+2. spelling  trigram-indexed Jaro-Winkler + n-gram Dice match to a dictionary
+             word when both have at least SPELLING_MIN_LENGTH letters and differ
+             in length by at most 1 (controlers, conrtollers, repositorys).
 
 The results of both steps on the test half of benchmarks/architecture/labels.tsv
 are in benchmarks/architecture/README.md.
@@ -13,10 +14,19 @@ are in benchmarks/architecture/README.md.
 from __future__ import annotations
 
 import functools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Literal, Mapping, Optional
 
+try:
+    from ..fuzzy_bm25 import FuzzyIndex
+except ImportError:  # loaded as a top-level script module
+    from fuzzy_bm25 import FuzzyIndex
+
 SPELLING_MIN_LENGTH = 7
+SPELLING_MIN_SCORE = 0.83
+SPELLING_MIN_JARO_WINKLER = 0.935
+SPELLING_LONG_MIN_JARO_WINKLER = 0.96
+SPELLING_MIN_DICE = 0.45
 
 MatchStep = Literal["exact", "spelling"]
 
@@ -26,7 +36,7 @@ class WordMatch:
     role: str          # the role (layer, group) the name maps to
     step: MatchStep    # which step produced the match
     via: str           # the dictionary word it matched
-    similarity: float  # 1.0 for exact, 1 - distance / length for spelling
+    similarity: float  # 1.0 for exact, blended Jaro-Winkler + trigram Dice for spelling
 
 
 def normalise(segment: str) -> str:
@@ -37,7 +47,7 @@ def normalise(segment: str) -> str:
 
 
 def levenshtein(a: str, b: str) -> int:
-    """Levenshtein edit distance between two strings."""
+    """Levenshtein edit distance between two strings (kept for legacy callers/tests)."""
     if len(a) < len(b):
         return levenshtein(b, a)
     if not b:
@@ -61,6 +71,7 @@ class Dictionary:
     """Words -> role, for one style (or one group set)."""
 
     words: Mapping[str, str]                       # normalised word -> role
+    fuzzy_index: Optional[FuzzyIndex] = field(default=None, repr=False, compare=False)
 
 
 def make_dictionary(entries: Iterable[tuple[str, str]]) -> Dictionary:
@@ -70,7 +81,15 @@ def make_dictionary(entries: Iterable[tuple[str, str]]) -> Dictionary:
         key = normalise(word)
         if key and key not in words:
             words[key] = role
-    return Dictionary(words=words)
+    return Dictionary(words=words, fuzzy_index=FuzzyIndex(words.items()))
+
+
+@functools.lru_cache(maxsize=256)
+def _dictionary_index(dictionary: Dictionary) -> FuzzyIndex:
+    """Return the trigram/Jaro-Winkler index of a dictionary, building it once if needed."""
+    if dictionary.fuzzy_index is not None:
+        return dictionary.fuzzy_index
+    return FuzzyIndex(dictionary.words.items())
 
 
 @dataclass(frozen=True)
@@ -96,12 +115,26 @@ def _match_cached(segment: str, dictionary: Dictionary, settings: MatchSettings)
     if role is not None:
         return WordMatch(role=role, step="exact", via=key, similarity=1.0)
     if settings.spelling and len(key) >= settings.spelling_min_length:
-        close = sorted(
-            (word for word in dictionary.words if len(word) >= settings.spelling_min_length and abs(len(word) - len(key)) <= 1),
+        index = _dictionary_index(dictionary)
+        min_jw = SPELLING_LONG_MIN_JARO_WINKLER if len(key) >= 10 else SPELLING_MIN_JARO_WINKLER
+        hits = index.search(
+            key,
+            top_k=1,
+            min_score=SPELLING_MIN_SCORE,
+            min_jaro_winkler=min_jw,
+            min_dice=SPELLING_MIN_DICE,
+            min_length=settings.spelling_min_length,
+            max_length_diff=1,
+            include_subsequence=False,
         )
-        for word in close:
-            if levenshtein(key, word) == 1:
-                return WordMatch(role=dictionary.words[word], step="spelling", via=word, similarity=1 - 1 / len(word))
+        if hits:
+            best = hits[0]
+            return WordMatch(
+                role=best.payload if isinstance(best.payload, str) else dictionary.words[best.term],
+                step="spelling",
+                via=best.term,
+                similarity=best.score,
+            )
     return None
 
 

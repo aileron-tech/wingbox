@@ -11,7 +11,7 @@ from pathlib import Path
 from tests.test_mcp_server import McpSession, _call, _initialize, _make_shop, _request, _texts
 
 TOOLS = ("build_graph", "analyze_impact", "describe_module", "list_files", "read_source", "search_source", "find_definitions", "find_usages",
-         "list_dependencies", "trace_calls", "list_layers", "check_boundaries", "list_changes", "query_graph")
+         "list_dependencies", "trace_calls", "list_layers", "check_boundaries", "list_changes", "query_graph", "quality_gate")
 # Every name a tool had before: the first eighteen, then the three and the eleven one-word names that followed.
 REMOVED = ("analyze", "quick", "boundary", "deps", "rdeps", "entity", "find_function", "find_type", "find_callers", "find_calls",
            "find_callchain", "diff_functions", "build", "query", "module",
@@ -35,10 +35,10 @@ class ToolListTest(unittest.TestCase):
         self.root = Path(tmpdir.name).resolve()
 
     def test_the_server_offers_fourteen_tools_named_verb_noun(self) -> None:
-        """/* REQ-MCP-029: `tools/list` offers exactly fourteen tools (within the 3 to 15 a tool directory grades
+        """/* REQ-MCP-029: `tools/list` offers fifteen tools (within the 3 to 15 a tool directory grades
         best), in this order: build_graph, analyze_impact, describe_module, list_files, read_source, search_source,
         find_definitions, find_usages, list_dependencies, trace_calls, list_layers, check_boundaries, list_changes,
-        query_graph. Every name is a verb and a noun in lowercase snake_case; no name is a prefix of another;
+        query_graph, quality_gate. Every name is a verb and a noun in lowercase snake_case; no name is a prefix of another;
         no name a tool had before is left. */"""
         tools = McpSession(self.root, [_initialize(), _request(2, "tools/list")]).reply(2)["result"]["tools"]
         names = [tool["name"] for tool in tools]

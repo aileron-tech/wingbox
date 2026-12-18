@@ -1,0 +1,234 @@
+name: "Wingbox Quality Gate"
+author: "Aileron Technologies"
+description: "Deterministic offline code-graph quality gates (architecture, 3-surface contracts, impact-surface coverage, wiring, risk, test integrity, security)."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  checks:
+    description: "Comma-separated gate families to run (arch, surfaces, coverage, wiring, risk, test-integrity, security, or all)."
+    required: false
+    default: "all"
+  diff-ref:
+    description: "Git ref to diff against. Defaults to origin/<base_ref> on pull requests or HEAD~1 on push."
+    required: false
+    default: ""
+  coverage-report:
+    description: "Optional dynamic coverage report path(s) (LCOV, Cobertura XML, Go cover.out, Jest JSON, coverage.py JSON). Separate multiple paths with newlines."
+    required: false
+    default: ""
+  depth:
+    description: "Blast-radius hop depth for impact-surface coverage checks."
+    required: false
+    default: "2"
+  strict:
+    description: "Fail the workflow step when findings or coverage threshold breaches are reported."
+    required: false
+    default: "false"
+  format:
+    description: "Primary stdout format (github, json, sexp, human, gitlab, azure, sarif, markdown)."
+    required: false
+    default: "github"
+  comment:
+    description: "Post or update a sticky pull request summary comment (requires pull-requests: write)."
+    required: false
+    default: "true"
+  sarif-file:
+    description: "Optional file path to write a SARIF 2.1.0 report for GitHub Code Scanning."
+    required: false
+    default: ""
+  root:
+    description: "Repository or subproject root directory."
+    required: false
+    default: "."
+  include-surfaces:
+    description: "Include 3-surface API/frontend/data-access consumers in impact coverage."
+    required: false
+    default: "true"
+  min-diff-coverage:
+    description: "Optional minimum diff symbol coverage ratio in [0.0, 1.0]."
+    required: false
+    default: ""
+  min-impact-coverage:
+    description: "Optional minimum impact-surface coverage ratio in [0.0, 1.0]."
+    required: false
+    default: ""
+  max-blast-radius:
+    description: "Transitive dependent threshold for RISK001 hub escalation."
+    required: false
+    default: "20"
+  wingbox-version:
+    description: "Optional Wingbox package version to install from PyPI (empty installs latest)."
+    required: false
+    default: ""
+  github-token:
+    description: "GitHub token used to post sticky pull request comments."
+    required: false
+    default: "${{ github.token }}"
+
+outputs:
+  status:
+    description: "Quality gate status: pass, warn, or fail."
+    value: ${{ steps.gate.outputs.status }}
+  findings-count:
+    description: "Total number of quality gate findings."
+    value: ${{ steps.gate.outputs.findings_count }}
+  json-file:
+    description: "Path to the generated JSON quality gate report."
+    value: ${{ steps.gate.outputs.json_file }}
+  markdown-file:
+    description: "Path to the generated Markdown summary report."
+    value: ${{ steps.gate.outputs.markdown_file }}
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 report (when sarif-file input is set)."
+    value: ${{ steps.gate.outputs.sarif_file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Ensure Wingbox CLI
+      shell: bash
+      env:
+        INPUT_WINGBOX_VERSION: ${{ inputs.wingbox-version }}
+      run: |
+        set -euo pipefail
+        if command -v wingbox >/dev/null 2>&1 && [ -z "$INPUT_WINGBOX_VERSION" ]; then
+          wingbox --version
+          exit 0
+        fi
+        PKG="wingbox"
+        if [ -n "$INPUT_WINGBOX_VERSION" ]; then
+          PKG="wingbox==${INPUT_WINGBOX_VERSION}"
+        fi
+        if command -v uv >/dev/null 2>&1; then
+          uv tool install --force "$PKG"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        else
+          python3 -m pip install --quiet --upgrade "$PKG"
+        fi
+
+    - name: Run Wingbox Quality Gate
+      id: gate
+      shell: bash
+      env:
+        INPUT_ROOT: ${{ inputs.root }}
+        INPUT_CHECKS: ${{ inputs.checks }}
+        INPUT_DIFF_REF: ${{ inputs.diff-ref }}
+        INPUT_COVERAGE_REPORT: ${{ inputs.coverage-report }}
+        INPUT_DEPTH: ${{ inputs.depth }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_INCLUDE_SURFACES: ${{ inputs.include-surfaces }}
+        INPUT_MIN_DIFF_COVERAGE: ${{ inputs.min-diff-coverage }}
+        INPUT_MIN_IMPACT_COVERAGE: ${{ inputs.min-impact-coverage }}
+        INPUT_MAX_BLAST_RADIUS: ${{ inputs.max-blast-radius }}
+        GITHUB_BASE_REF_VAL: ${{ github.base_ref }}
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.local/bin:$PATH"
+
+        wingbox build "$INPUT_ROOT"
+
+        DIFF_REF="$INPUT_DIFF_REF"
+        if [ -z "$DIFF_REF" ]; then
+          if [ -n "$GITHUB_BASE_REF_VAL" ] && git rev-parse --verify "origin/${GITHUB_BASE_REF_VAL}" >/dev/null 2>&1; then
+            DIFF_REF="origin/${GITHUB_BASE_REF_VAL}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            DIFF_REF="HEAD~1"
+          else
+            DIFF_REF="HEAD"
+          fi
+        fi
+
+        COMMON_ARGS=(
+          --root "$INPUT_ROOT"
+          --diff "$DIFF_REF"
+          --checks "$INPUT_CHECKS"
+          --depth "$INPUT_DEPTH"
+          --max-blast-radius "$INPUT_MAX_BLAST_RADIUS"
+          --no-refresh
+        )
+        if [ "$INPUT_INCLUDE_SURFACES" = "true" ]; then
+          COMMON_ARGS+=(--include-surfaces)
+        else
+          COMMON_ARGS+=(--no-surfaces)
+        fi
+        if [ -n "$INPUT_MIN_DIFF_COVERAGE" ]; then
+          COMMON_ARGS+=(--min-diff-coverage "$INPUT_MIN_DIFF_COVERAGE")
+        fi
+        if [ -n "$INPUT_MIN_IMPACT_COVERAGE" ]; then
+          COMMON_ARGS+=(--min-impact-coverage "$INPUT_MIN_IMPACT_COVERAGE")
+        fi
+        if [ -n "$INPUT_COVERAGE_REPORT" ]; then
+          while IFS= read -r report_path; do
+            report_path="$(echo "$report_path" | xargs)"
+            if [ -n "$report_path" ]; then
+              COMMON_ARGS+=(--from "$report_path")
+            fi
+          done <<< "$INPUT_COVERAGE_REPORT"
+        fi
+        if [ "$INPUT_STRICT" = "true" ]; then
+          COMMON_ARGS+=(--strict)
+        fi
+
+        JSON_OUT="${RUNNER_TEMP:-/tmp}/wingbox-gate.json"
+        MD_OUT="${RUNNER_TEMP:-/tmp}/wingbox-gate.md"
+
+        set +e
+        wingbox gate "${COMMON_ARGS[@]}" --format "$INPUT_FORMAT"
+        GATE_EXIT=$?
+        set -e
+
+        wingbox gate "${COMMON_ARGS[@]}" --format json --out "$JSON_OUT" || true
+        wingbox gate "${COMMON_ARGS[@]}" --format markdown --out "$MD_OUT" || true
+
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          wingbox gate "${COMMON_ARGS[@]}" --format sarif --out "$INPUT_SARIF_FILE" || true
+        fi
+
+        STATUS="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("status","fail"))' "$JSON_OUT" 2>/dev/null || echo "fail")"
+        COUNT="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("findings",[])))' "$JSON_OUT" 2>/dev/null || echo "0")"
+
+        {
+          echo "status=${STATUS}"
+          echo "findings_count=${COUNT}"
+          echo "json_file=${JSON_OUT}"
+          echo "markdown_file=${MD_OUT}"
+          echo "sarif_file=${INPUT_SARIF_FILE}"
+          echo "gate_exit=${GATE_EXIT}"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$MD_OUT" ]; then
+          cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Post or Update PR Summary Comment
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        MD_FILE: ${{ steps.gate.outputs.markdown_file }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "$MD_FILE" ] || [ -z "$PR_NUMBER" ] || [ -z "$GH_TOKEN" ]; then
+          exit 0
+        fi
+        EXISTING_ID="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate \
+          --jq '.[] | select(.body | contains("<!-- wingbox-quality-gate -->")) | .id' | head -n 1 || true)"
+        if [ -n "$EXISTING_ID" ]; then
+          gh api --method PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" -F "body=@${MD_FILE}" >/dev/null
+        else
+          gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -F "body=@${MD_FILE}" >/dev/null
+        fi
+
+    - name: Enforce Gate Exit Code
+      shell: bash
+      env:
+        GATE_EXIT: ${{ steps.gate.outputs.gate_exit }}
+      run: |
+        set -euo pipefail
+        exit "${GATE_EXIT:-0}"

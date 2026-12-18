@@ -14,14 +14,14 @@ Protocol revisions:
   which is what most clients speak today.
 
 Each tool is a thin call into the functions behind the `wingbox` command; the
-answer is the command's output. Fourteen tools, each named verb_noun, with the
+answer is the command's output. Fifteen tools, each named verb_noun, with the
 command behind it: build_graph (build), list_files (files), describe_module
 (analyze, or quick for a keyword), read_source (source), search_source (grep), find_definitions
 (find_function, find_type, entity), find_usages (usages), analyze_impact
 (impact), list_dependencies (deps, rdeps), trace_calls (find_callers,
 find_calls, find_callchain), list_layers (layers), check_boundaries
-(boundaries), list_changes (diff_functions), query_graph (query). The command
-line keeps its own command names.
+(boundaries), list_changes (diff_functions), query_graph (query), quality_gate
+(gate). The command line keeps its own command names.
 The loaded graph is kept between calls and reloaded when the file changes.
 Before each tool reads it, the graph is brought up to date with the files
 changed since it was built (freshness.ensure_graph_fresh); an answer from a
@@ -542,6 +542,77 @@ def _calls_command(search: Any, graph: Any, _path: str, arguments: dict[str, Any
         search.cmd_find_callers(graph, arguments["function"], arguments.get("depth", 2))
 
 
+def _run_quality_gate(server: Server, arguments: dict[str, Any]) -> ToolAnswer:
+    """Run deterministic code-graph quality gates on the served repository."""
+    diff_ref = arguments.get("diff_ref")
+    if isinstance(diff_ref, str) and diff_ref.startswith("-"):
+        return ToolAnswer((f'(error invalid-argument "invalid diff_ref: {diff_ref}")',), is_error=True)
+
+    raw_checks = arguments.get("checks")
+    checks: Optional[list[str]] = None
+    if raw_checks is not None:
+        allowed = set(cli._GATE_ALLOWED_CHECKS)
+        checks = []
+        for item in raw_checks:
+            token = item.strip().lower()
+            if token == "all":
+                for fam in cli._GATE_ALLOWED_CHECKS:
+                    if fam not in checks:
+                        checks.append(fam)
+            elif token in allowed:
+                if token not in checks:
+                    checks.append(token)
+            else:
+                return ToolAnswer(
+                    (f'(error invalid-argument "unknown check family: {item}")',),
+                    is_error=True,
+                )
+
+    ready = server.graph()
+    if isinstance(ready, GraphMissing):
+        return ToolAnswer((ready.message,), is_error=True)
+
+    project = server.project()
+    raw_reports = arguments.get("from_reports")
+    from_reports: Optional[list[str]] = None
+    if raw_reports:
+        from_reports = [
+            p if os.path.isabs(p) else os.path.normpath(os.path.join(project, p))
+            for p in raw_reports
+        ]
+
+    gates = cli.load_script("quality_gates")
+    formats = cli.load_script("quality_gate_formats")
+
+    strict = bool(arguments.get("strict", False))
+    fmt = str(arguments.get("format", "sexp"))
+    depth = int(arguments.get("depth", 2))
+    files = list(arguments["files"]) if "files" in arguments else None
+
+    result = gates.run_quality_gates(
+        project,
+        files=files,
+        diff_ref=diff_ref,
+        checks=checks,
+        from_reports=from_reports,
+        depth=depth,
+        strict=strict,
+        no_refresh=True,
+        cwd=server.root,
+    )
+    rendered = formats.format_gate_result(
+        result,
+        fmt,
+        strict=strict,
+        tool_version=cli._version(),
+        rule_catalog=getattr(gates, "RULE_CATALOG", None),
+    )
+    is_operational_error = bool(getattr(result, "error", None)) or int(getattr(result, "exit_code", 0)) in (2, 3)
+    if fmt == "sexp" and ready.warning and not is_operational_error:
+        rendered = ready.warning + "\n" + rendered
+    return ToolAnswer((rendered or "(quality-gate :status pass :findings 0)",), is_error=is_operational_error)
+
+
 # What every description says, in this order: what the tool does (a verb first) and what comes back, when to use
 # it, which tool to use for the neighbouring question, and the two things an answer can do that a caller must
 # know: stop at ANSWER_LINE_LIMIT items, and answer an unknown name with an error.
@@ -812,6 +883,48 @@ TOOLS: tuple[Tool, ...] = (
         ("expression",),
         _simple(lambda a: ["query", a["expression"]], lambda s, g, p, a: s.cmd_query(g, a["expression"], p)),
     ),
+    Tool(
+        "quality_gate",
+        "Evaluates deterministic code-graph quality gates across architecture, 3-surface contracts, "
+        "impact-surface coverage, wiring, change risk, test integrity, and security. Use it before committing "
+        "or opening a pull request to verify changed code offline. For architecture rules alone use "
+        "`check_boundaries`; for a file's dependents use `analyze_impact`. Pass `diff_ref` to inspect a git "
+        "diff or `files` for explicit paths, `checks` to select rule families, `from_reports` to include "
+        "dynamic coverage files, `depth` for blast-radius hops, `strict` to mark findings as failures, and "
+        "`format` to choose the report format. Read-only: it never executes project code or modifies files.",
+        {
+            "diff_ref": _string("Git ref to diff against (for example HEAD or origin/main)."),
+            "files": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "description": "Specific repository-relative file paths to evaluate.",
+            },
+            "checks": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "description": "Gate families to run: arch, surfaces, coverage, wiring, risk, test-integrity, security.",
+            },
+            "from_reports": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "description": "Dynamic coverage report paths (LCOV, Cobertura XML, Go cover.out, Jest JSON, coverage.py JSON).",
+            },
+            "depth": _depth(2),
+            "strict": {
+                "type": "boolean",
+                "default": False,
+                "description": "Treat warnings and coverage threshold breaches as failures.",
+            },
+            "format": {
+                "type": "string",
+                "enum": ["sexp", "json", "human", "markdown", "github", "gitlab", "azure", "sarif"],
+                "default": "sexp",
+                "description": "Output format for the quality gate report.",
+            },
+        },
+        (),
+        _run_quality_gate,
+    ),
 )
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
 
@@ -885,6 +998,7 @@ TOOL_TITLES = {
     "check_boundaries": "Architecture boundaries",
     "list_changes": "Functions changed in a diff",
     "query_graph": "Query the code graph",
+    "quality_gate": "Run quality gates",
 }
 WRITING_TOOLS = frozenset({"build_graph"})
 
