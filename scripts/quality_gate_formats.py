@@ -70,6 +70,8 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "RISK001": ("High blast-radius hub change", "risk", "warning"),
     "RISK002": ("Disconnected scope-creep edit outside primary cluster", "risk", "warning"),
     "RISK003": ("New third-party dependency in restricted layer", "risk", "error"),
+    "RISK004": ("Missing historically co-changed companion file", "risk", "warning"),
+    "RISK005": ("High-churn hotspot with elevated blast radius", "risk", "warning"),
     "TEST001": ("Deleted or skipped test on impact surface", "test-integrity", "error"),
     "TEST002": ("Quality gate or strictness config tampering", "test-integrity", "error"),
     "TEST003": ("New test covers zero changed production files", "test-integrity", "warning"),
@@ -634,7 +636,7 @@ def _sarif_level(severity: str) -> str:
 def format_gate_sarif(
     result: Any,
     *,
-    tool_version: str = "0.24.2",
+    tool_version: str = "0.25.0",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Valid SARIF 2.1.0 JSON report."""
@@ -1046,6 +1048,21 @@ def _markdown_fix_example(
             "wingbox arch ratchet --shrink\n",
         )
 
+    if rid == "RISK004":
+        companion = sym or "companion-file"
+        return (
+            "bash",
+            f"# Check whether the co-changed companion needs a matching update:\n"
+            f"git log -n 10 --stat -- {fpath} {companion}\n",
+        )
+
+    if rid == "RISK005":
+        return (
+            "bash",
+            f"# Review all transitive dependents of this churn hotspot before merge:\n"
+            f"wingbox impact {fpath}\n",
+        )
+
     if rid.startswith("ARCH"):
         return (
             "ts",
@@ -1187,7 +1204,7 @@ def format_gate_result(
     strict: bool = False,
     fail_on: Optional[str] = None,
     block_rules: Optional[Sequence[str]] = None,
-    tool_version: str = "0.24.2",
+    tool_version: str = "0.25.0",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Dispatch to the requested Quality Gate output formatter."""

@@ -42,6 +42,7 @@ if _SCRIPTS_DIR not in sys.path:
 if __package__:
     from . import code_graph_search as _cgs
     from . import coverage as _coverage
+    from . import git_risk_gates as _git_risk_gates
     from . import infra_gates as _infra_gates
     from . import security_graph_gates as _security_graph_gates
     from .architecture import arch_engine as _arch_engine
@@ -54,6 +55,7 @@ if __package__:
 else:
     import code_graph_search as _cgs  # type: ignore[no-redef]
     import coverage as _coverage  # type: ignore[no-redef]
+    import git_risk_gates as _git_risk_gates  # type: ignore[no-redef]
     import infra_gates as _infra_gates  # type: ignore[no-redef]
     import security_graph_gates as _security_graph_gates  # type: ignore[no-redef]
     from architecture import arch_engine as _arch_engine  # type: ignore[no-redef]
@@ -208,6 +210,18 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "severity": "error",
         "title": "New third-party import in restricted layer",
         "description": "Restricted domain, core, or safety layer introduced a new external package dependency.",
+    },
+    "RISK004": {
+        "family": "risk",
+        "severity": "warning",
+        "title": "Missing historically co-changed companion file",
+        "description": "Changed file frequently co-changes in git history with a companion file omitted from this diff.",
+    },
+    "RISK005": {
+        "family": "risk",
+        "severity": "warning",
+        "title": "High-churn hotspot with elevated blast radius",
+        "description": "Changed file has elevated recent commit churn and substantial downstream blast radius.",
     },
     "TEST001": {
         "family": "test-integrity",
@@ -3208,7 +3222,8 @@ def _evaluate_risk_family(
     findings: list[QualityGateFinding] = []
 
     # 5a. RISK001: High-blast-radius hub escalation
-    if changed_prod_files and max_blast_radius > 0:
+    blast_radius_by_file: dict[str, int] = {}
+    if changed_prod_files:
         hub_stats: list[tuple[int, int, str, list[str]]] = []
         for pf in sorted(changed_prod_files):
             if _is_barrel_file(pf):
@@ -3218,8 +3233,9 @@ def _evaluate_risk_family(
                 abs_root, text_cache, sym_cache, max_depth=0,
             )
             trans_n = len(impact_map)
+            blast_radius_by_file[pf] = trans_n
             direct_n = sum(1 for n in impact_map.values() if n.distance == 1)
-            if trans_n >= max_blast_radius:
+            if max_blast_radius > 0 and trans_n >= max_blast_radius:
                 top_deps = sorted(impact_map, key=lambda f: (impact_map[f].distance, f))[:5]
                 hub_stats.append((trans_n, direct_n, pf, top_deps))
 
@@ -3413,6 +3429,23 @@ def _evaluate_risk_family(
                         "tags": sorted(tags),
                     },
                 ))
+
+    # 5d & 5e. RISK004 (git co-change coupling) & RISK005 (churn hotspot escalation)
+    if changed_prod_files:
+        all_changed = set(changed_prod_files)
+        if diff_ctx is not None:
+            all_changed.update(diff_ctx.changed_files)
+            all_changed.update(diff_ctx.added_files)
+        findings.extend(
+            _git_risk_gates.evaluate_git_risk_rules(
+                abs_root=abs_root,
+                changed_prod_files=changed_prod_files,
+                all_changed_files=all_changed,
+                blast_radius_by_file=blast_radius_by_file,
+                make_fingerprint=make_fingerprint,
+                finding_cls=QualityGateFinding,
+            )
+        )
 
     return findings
 

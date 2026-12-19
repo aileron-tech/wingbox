@@ -155,7 +155,7 @@ try:
             GitIgnoreUnavailable,
             load_git_ignored_paths,
         )
-        from . import generation, graph_snapshot, layer_guess, portable, source_kinds
+        from . import dispatch_roots, generation, graph_snapshot, layer_guess, portable, source_kinds
         from .architecture.config import CONFIG_FILE, ConfigErr, plan_from_config, read_config
         from .architecture.baseline import read_baseline_terms, terms_sexp
         from .architecture.facts import (
@@ -192,6 +192,7 @@ try:
             GitIgnoreUnavailable,
             load_git_ignored_paths,
         )
+        import dispatch_roots
         import generation
         import graph_snapshot
         import layer_guess
@@ -4520,9 +4521,18 @@ def use_position_lines(map_path: str, root: str, name: str) -> Result[list[str],
     id_of = {result.path: node_id for node_id, result in id_to_result.items()}
     chosen = frozenset(id_of[result.path] for result in candidates)
     resolved, unresolved = _resolve_symbol_uses(id_to_result, bound, resolve_import, chosen)
+    dispatch_extra = dispatch_roots.dispatch_uses_for_modules(root, id_to_result, sorted(chosen))
     lines: list[str] = []
     for node_id in sorted(chosen):
-        node: dict[str, Any] = {"id": node_id, "entities": id_to_result[node_id].entities, "uses": resolved.get(node_id, [])}
+        uses_list = list(resolved.get(node_id, []))
+        extra_sites = dispatch_extra.get(node_id)
+        if extra_sites:
+            seen_u = {(u[0], u[1], u[2], u[3]) for u in uses_list}
+            for item in extra_sites:
+                if (item[0], item[1], item[2], item[3]) not in seen_u:
+                    seen_u.add((item[0], item[1], item[2], item[3]))
+                    uses_list.append(item)
+        node: dict[str, Any] = {"id": node_id, "entities": id_to_result[node_id].entities, "uses": uses_list}
         if node_id in unresolved:
             node["unresolved_method_calls"] = unresolved[node_id]
         lines.extend(_use_block(node, path_to_sid, positions=True))
@@ -4664,10 +4674,21 @@ def write_use_positions(map_path: str, root: str) -> Result[UsePositions, str]:
         id_of = {result.path: node_id for node_id, result in id_to_result.items()}
         resolved, unresolved = _resolve_symbol_uses(
             id_to_result, bound, resolve_import, frozenset(id_of[file_path] for file_path in to_resolve))
+        dispatch_extra = dispatch_roots.dispatch_uses_for_modules(
+            root, id_to_result, sorted(id_of[file_path] for file_path in to_resolve)
+        )
         for file_path in to_resolve:
             node_id = id_of[file_path]
+            uses_list = list(resolved.get(node_id, []))
+            extra_sites = dispatch_extra.get(node_id)
+            if extra_sites:
+                seen_u = {(u[0], u[1], u[2], u[3]) for u in uses_list}
+                for item in extra_sites:
+                    if (item[0], item[1], item[2], item[3]) not in seen_u:
+                        seen_u.add((item[0], item[1], item[2], item[3]))
+                        uses_list.append(item)
             node: dict[str, Any] = {"id": node_id, "entities": id_to_result[node_id].entities,
-                                    "uses": resolved.get(node_id, [])}
+                                    "uses": uses_list}
             if node_id in unresolved:
                 node["unresolved_method_calls"] = unresolved[node_id]
             # The rendered lines stay valid while the surface (hence every short ID) is the same.
@@ -4962,6 +4983,10 @@ def _run_build(options: BuilderOptions) -> int:
     # A changed tsconfig.json, composer.json or compile_commands.json changes the key with no source change:
     # nothing resolved under the old settings (use file, fragment store) is taken over.
     configs = resolution_config_digest(root, config_paths)
+    configured_dispatch_roots = dispatch_roots.load_dispatch_roots(root)
+    if configured_dispatch_roots:
+        dr_digest = dispatch_roots.dispatch_roots_digest(configured_dispatch_roots)
+        configs = f"{configs}|{dr_digest}" if configs else dr_digest
     symbol_key = symbol_index_key(all_results, _builder_fingerprint(active_language_names, exclusions), mode, configs)
     # A fragment store that does not match these inputs is rewritten, which needs the uses resolved.
     stale_store = bool(options.fragments_path) and fragments_key(options.fragments_path or "") != symbol_key
@@ -4989,6 +5014,16 @@ def _run_build(options: BuilderOptions) -> int:
         return 1
     nodes = graph_result.value.nodes
     edges = graph_result.value.edges
+    if configured_dispatch_roots:
+        dr_path_to_id = assign_node_ids([r.path for r in all_results], root)
+        nodes, edges, dispatch_added = dispatch_roots.enrich_with_dispatch_roots(
+            root, all_results, nodes, edges, configured_dispatch_roots, path_to_id=dr_path_to_id
+        )
+        if dispatch_added:
+            print(
+                f"[code-graph] Dispatch roots ({', '.join(configured_dispatch_roots)}): "
+                f"+{dispatch_added} call edges"
+            )
 
     syntax_elapsed = time.monotonic() - t0
     print(

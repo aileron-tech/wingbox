@@ -49,10 +49,12 @@ from typing import Optional, Union
 
 if __package__:
     from . import build_code_graph as builder
+    from . import dispatch_roots
     from .git_ignore import GitIgnoreUnavailable, git_ignored_among
 else:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import build_code_graph as builder
+    import dispatch_roots
     from git_ignore import GitIgnoreUnavailable, git_ignored_among
 
 PARTIAL_LANGUAGES = frozenset({"python", "typescript"})
@@ -422,17 +424,24 @@ def update_graph(root: str, changed: list[str], fragments_path: str, jobs: int =
         for node_id, result in context.id_to_result.items()
     }
     graph = builder.assemble_graph(context, new_list, fragments)
-    built = builder.project_architecture(root, exclusions, new_list, graph.nodes)
+    configured_dispatch_roots = dispatch_roots.load_dispatch_roots(root)
+    if configured_dispatch_roots:
+        nodes_out, edges_out, _ = dispatch_roots.enrich_with_dispatch_roots(
+            root, new_list, graph.nodes, graph.edges, configured_dispatch_roots, path_to_id=context.path_to_id
+        )
+    else:
+        nodes_out, edges_out = graph.nodes, graph.edges
+    built = builder.project_architecture(root, exclusions, new_list, nodes_out)
     if isinstance(built, builder.Err):
         return NotApplicable(built.error)
-    content = builder.render_sexp(graph.nodes, graph.edges, root, _MODE, len(new_list), built.value[0],
+    content = builder.render_sexp(nodes_out, edges_out, root, _MODE, len(new_list), built.value[0],
                                   builder.built_from(root, new_list))
     new_key = builder.symbol_index_key(new_list, fingerprint, _MODE, configs)
-    uses = builder.render_uses_sexp(graph.nodes, new_key, content)
+    uses = builder.render_uses_sexp(nodes_out, new_key, content)
     _write_cache(root, fingerprint, configs, new_list)
     builder._atomic_write_text(output_path, content)
     builder._atomic_write_text(builder.uses_path(output_path), uses)
-    builder.publish_layer_guesses(root, graph.nodes)
+    builder.publish_layer_guesses(root, nodes_out)
     unchanged = {node_id: stored[node_id].line for node_id in context.id_to_result if node_id not in redo}
     builder.write_fragments(fragments_path, new_key, fragments, root, exclusions, unchanged)
     return Updated(

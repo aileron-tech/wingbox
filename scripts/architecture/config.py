@@ -298,7 +298,7 @@ def parse_config(text: str, library: Library) -> ConfigResult:
     data = {} if data is None else data
     if not isinstance(data, dict):
         return ConfigErr(f"{CONFIG_FILE} line 1: expected a mapping with `parts`")
-    allowed_file_keys = set(FILE_KEYS) | {"version", "arch", "security", "infra"}
+    allowed_file_keys = set(FILE_KEYS) | {"version", "arch", "security", "infra", "dispatch_roots"}
     extra = [key for key in data if key not in allowed_file_keys]
     if extra:
         return ConfigErr(f"{CONFIG_FILE} line {lines.get((str(extra[0]),), 1)}: unknown key {extra[0]!r}; "
@@ -308,6 +308,22 @@ def parse_config(text: str, library: Library) -> ConfigResult:
             return ConfigErr(
                 f"{CONFIG_FILE} line {lines.get((section,), 1)}: `{section}` must be a mapping"
             )
+    if data.get("dispatch_roots") is not None:
+        raw_roots = data["dispatch_roots"]
+        if not isinstance(raw_roots, list):
+            return ConfigErr(
+                f"{CONFIG_FILE} line {lines.get(('dispatch_roots',), 1)}: `dispatch_roots` must be a list of dotted identifier strings"
+            )
+        for idx, item in enumerate(raw_roots):
+            if (
+                not isinstance(item, str)
+                or not item.strip()
+                or not re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$", item.strip())
+            ):
+                return ConfigErr(
+                    f"{CONFIG_FILE} line {lines.get(('dispatch_roots',), 1)}: `dispatch_roots[{idx}]` ({item!r}) "
+                    "must be a dotted identifier path like `ctx.fns`"
+                )
     raw_version = data.get("version", 1)
     if not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version not in (1, 2):
         return ConfigErr(f"{CONFIG_FILE} line {lines.get(('version',), 1)}: `version` must be 1 or 2")
@@ -321,6 +337,7 @@ def parse_config(text: str, library: Library) -> ConfigResult:
         arch_cfg is not None
         or data.get("security") is not None
         or data.get("infra") is not None
+        or data.get("dispatch_roots") is not None
     )
     if data.get("parts") in (None, {}):
         # A small repository: 0.6.0 to 0.8.0 wrote `parts:` with no entry. Nothing is declared, so nothing is checked.

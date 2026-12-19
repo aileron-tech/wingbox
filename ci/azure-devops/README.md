@@ -57,7 +57,7 @@ chmod +x task/run.sh
 tfx extension create --manifest-globs vss-extension.json
 ```
 
-Install the generated `aileron-tech.wingbox-quality-gate-0.24.2.vsix` into your on-premises Azure DevOps Server via **Organization Settings -> Extensions -> Browse local extensions -> Upload extension**.
+Install the generated `aileron-tech.wingbox-quality-gate-0.25.0.vsix` into your on-premises Azure DevOps Server via **Organization Settings -> Extensions -> Browse local extensions -> Upload extension**.
 
 ## Self-Hosted Air-Gapped Agent Preparation
 
@@ -65,11 +65,11 @@ Pre-install Wingbox into an isolated virtualenv on the build agent using an offl
 
 ```bash
 # On a connected staging machine:
-pip download --dest wheelhouse wingbox==0.24.2
+pip download --dest wheelhouse wingbox==0.25.0
 
 # On the air-gapped build agent:
 python3.11 -m venv /opt/wingbox
-/opt/wingbox/bin/pip install --no-index --find-links wheelhouse wingbox==0.24.2
+/opt/wingbox/bin/pip install --no-index --find-links wheelhouse wingbox==0.25.0
 /opt/wingbox/bin/wingbox --version
 ```
 

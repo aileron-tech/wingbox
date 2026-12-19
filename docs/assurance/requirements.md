@@ -6,7 +6,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 
 1235 tests carry a requirement id, each its own, in 49 areas.
 
-156 tests carry no requirement id:
+164 tests carry no requirement id:
 
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_parse_and_roundtrip_formal_arch_schema`
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_pin_requires_non_empty_reason`
@@ -37,6 +37,10 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_dart_overlay_pubspec`
 - `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_pascal_overlay`
 - `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_overlay_imports_loads_zero_tree_sitter_modules`
+- `tests/test_dispatch_roots.py::test_scan_dispatch_sites_dot_bracket_and_ignores_comments_and_strings`
+- `tests/test_dispatch_roots.py::test_config_accepts_valid_dispatch_roots_and_rejects_invalid`
+- `tests/test_dispatch_roots.py::test_dispatch_roots_end_to_end_impact_rdeps_and_usages`
+- `tests/test_dispatch_roots.py::test_dispatch_roots_omitted_is_noop`
 - `tests/test_fuzzy_bm25.py::TokenizerAndNgramTest::test_identifier_tokenizer_splits_all_naming_styles`
 - `tests/test_fuzzy_bm25.py::TokenizerAndNgramTest::test_identifier_initials`
 - `tests/test_fuzzy_bm25.py::TokenizerAndNgramTest::test_char_ngrams_and_set_similarities`
@@ -52,6 +56,10 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_fuzzy_bm25.py::WordsAndPurposeIntegrationTest::test_purpose_suffix_matching_without_false_positives`
 - `tests/test_fuzzy_bm25.py::CodeGraphSearchIntegrationTest::test_search_and_quick_handle_typos_and_acronyms`
 - `tests/test_fuzzy_bm25.py::PerformanceBenchmarkTest::test_10k_file_corpus_query_under_50ms_and_faster_than_levenshtein`
+- `tests/test_git_risk_gates.py::test_risk004_flags_missing_cochanged_companion_and_clears_when_updated`
+- `tests/test_git_risk_gates.py::test_risk004_ignores_bulk_commits_and_non_git_dirs`
+- `tests/test_git_risk_gates.py::test_risk005_flags_high_churn_hotspot_with_blast_radius`
+- `tests/test_git_risk_gates.py::test_markdown_format_includes_fix_examples_for_risk004_and_risk005`
 - `tests/test_infra_gates.py::test_rule_catalog_and_finding_contract`
 - `tests/test_infra_gates.py::test_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm`
 - `tests/test_infra_gates.py::test_offline_fallback_yaml_parser_without_pyyaml`

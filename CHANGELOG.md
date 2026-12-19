@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.0 - 2026-12-19
+
+### Features
+
+- **Configurable Service-Locator / Context-Object Dispatch (`dispatch_roots`, `scripts/dispatch_roots.py`):** declare `dispatch_roots: ["ctx.fns", "this.services"]` in `.wingbox/config.yaml` to resolve dynamic `<root>.<symbol>(...)`, `<root>?.<symbol>(...)`, and `<root>["<symbol>"](...)` calls offline across languages without LSP. Emits `CALLS` (`:registry` + `:lines`) edges and exact `file:line:col` use sites so `wingbox impact`, `wingbox rdeps`, `wingbox usages`, and `wingbox gate` blast radius see every dispatched caller. Zero overhead when omitted.
+- **Offline Git-History Risk Gates (`RISK004` and `RISK005`, `scripts/git_risk_gates.py`):**
+  - `RISK004` (Temporal Co-Change Coupling): flags historically co-changed companion files (missing from the current diff) that changed alongside a modified file in `>= 3` recent commits at `>= 60%` coupling ratio, filtering out bulk commits (`> 25` files) and lockfile/changelog noise.
+  - `RISK005` (Churn Hotspot Escalation): flags modified production files whose recent commit churn meets `>= max(10, 3 * median)` combined with elevated downstream blast radius (`>= 5`).
+  - Added collapsible `<details>` Markdown fix examples for `RISK004` and `RISK005` in `--format markdown`.
+
 ## 0.24.2 - 2026-12-19
 
 ### Features
