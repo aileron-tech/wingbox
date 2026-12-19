@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "wingbox-quality-gate",
   "name": "Wingbox Quality Gate",
-  "version": "0.24.1",
+  "version": "0.24.2",
   "publisher": "aileron-tech",
   "public": true,
   "targets": [

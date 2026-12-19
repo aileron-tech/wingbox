@@ -399,6 +399,56 @@ class QualityGateFormattersTest(unittest.TestCase):
 
         clean_md = qgf.format_gate_markdown(_clean_result())
         self.assertIn("No quality gate findings.", clean_md)
+        # Verify fenced code/YAML/Caddyfile fix examples render in collapsible blocks
+        self.assertIn("<details>", md)
+        self.assertIn("<summary>Fix example (<code>COV001</code>)</summary>", md)
+        self.assertIn("```ts", md)
+
+        sec_infra_res = {
+            "status": "fail",
+            "diff_ref": "origin/main",
+            "checked_files": [".k8s/overlays/dev/deploy.yaml", "Caddyfile", "src/webhook.ts"],
+            "checks_run": ["security", "infra"],
+            "metrics": {},
+            "findings": [
+                {
+                    "rule_id": "SEC003",
+                    "family": "security",
+                    "severity": "error",
+                    "file": "src/webhook.ts",
+                    "line": 12,
+                    "symbol": "POST /webhook/tg",
+                    "message": "Webhook route lacks HMAC signature verification",
+                    "hint": "Verify webhook HMAC signature.",
+                },
+                {
+                    "rule_id": "INFRA002",
+                    "family": "infra",
+                    "severity": "error",
+                    "file": ".k8s/overlays/dev/deploy.yaml",
+                    "line": 18,
+                    "symbol": "app",
+                    "message": "Container lacks runAsNonRoot: true",
+                    "hint": "Set runAsNonRoot: true.",
+                },
+                {
+                    "rule_id": "INFRA004",
+                    "family": "infra",
+                    "severity": "error",
+                    "file": "Caddyfile",
+                    "line": 5,
+                    "symbol": "cors",
+                    "message": "CORS allows http:// with Allow-Credentials: true",
+                    "hint": "Restrict CORS to https://.",
+                },
+            ],
+        }
+        sec_md = qgf.format_gate_markdown(sec_infra_res)
+        self.assertIn("verifyWebhookSignature", sec_md)
+        self.assertIn("```yaml", sec_md)
+        self.assertIn("runAsNonRoot: true", sec_md)
+        self.assertIn("```caddyfile", sec_md)
+        self.assertIn("Access-Control-Allow-Credentials true", sec_md)
 
     def test_unknown_format_raises_value_error(self) -> None:
         """/* REQ-GATE-CLI-009: `format_gate_result` raises `ValueError` for unknown output format names. */"""

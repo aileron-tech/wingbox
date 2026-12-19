@@ -634,7 +634,7 @@ def _sarif_level(severity: str) -> str:
 def format_gate_sarif(
     result: Any,
     *,
-    tool_version: str = "0.23.0",
+    tool_version: str = "0.24.2",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Valid SARIF 2.1.0 JSON report."""
@@ -758,11 +758,309 @@ def _is_blocking_finding(
     return finding.severity == "error"
 
 
+def _code_lang_for_file(file_path: str) -> str:
+    """Choose a Markdown code fence language tag from a finding file path."""
+    low = (file_path or "").lower()
+    if low.endswith((".ts", ".tsx", ".mts", ".cts")):
+        return "ts"
+    if low.endswith((".js", ".jsx", ".mjs", ".cjs")):
+        return "js"
+    if low.endswith(".py"):
+        return "python"
+    if low.endswith(".go"):
+        return "go"
+    if low.endswith(".rs"):
+        return "rust"
+    if low.endswith(".java"):
+        return "java"
+    if low.endswith(".cs"):
+        return "csharp"
+    if low.endswith((".yaml", ".yml")):
+        return "yaml"
+    if "caddyfile" in low:
+        return "caddyfile"
+    return "ts"
+
+
+def _file_stem(file_path: str) -> str:
+    """Return basename without extension for import/export examples."""
+    base = (file_path or "").rsplit("/", 1)[-1]
+    return base.rsplit(".", 1)[0] if "." in base else (base or "module")
+
+
+def _markdown_fix_example(
+    rule_id: str,
+    items: Sequence[_NormFinding],
+) -> Optional[tuple[str, str]]:
+    """Return `(fence_lang, code_snippet)` tailored to `rule_id` and the first finding."""
+    rid = rule_id.strip().upper()
+    first = items[0] if items else None
+    fpath = first.file if first else ""
+    sym = (first.symbol if first and first.symbol else "targetSymbol").split("(")[0].strip() or "targetSymbol"
+    msg_low = (first.message.lower() if first else "")
+    lang = _code_lang_for_file(fpath)
+    stem = _file_stem(fpath)
+
+    if rid in ("SEC001", "SEC003"):
+        if "webhook" in msg_low or "hmac" in msg_low or "signature" in msg_low:
+            if lang == "python":
+                return (
+                    "python",
+                    "import hmac, hashlib\n\n"
+                    "def verify_webhook_signature(raw_body: bytes, sig_header: str, secret: bytes) -> bool:\n"
+                    "    expected = hmac.new(secret, raw_body, hashlib.sha256).hexdigest()\n"
+                    "    return hmac.compare_digest(expected, sig_header)\n",
+                )
+            return (
+                "ts",
+                "import { createHmac, timingSafeEqual } from 'node:crypto';\n\n"
+                "function verifyWebhookSignature(rawBody: Buffer, signature: string, secret: string): boolean {\n"
+                "  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');\n"
+                "  return timingSafeEqual(Buffer.from(expected), Buffer.from(signature));\n"
+                "}\n",
+            )
+        if "exclude" in msg_low:
+            return (
+                "ts",
+                "// Keep sensitive routes inside AuthMiddleware, or guard excluded routes explicitly:\n"
+                "@UseGuards(InternalTokenGuard)\n"
+                "@Controller('internal/hooks')\n"
+                "export class ChannelHooksController { ... }\n",
+            )
+        if lang == "python":
+            return (
+                "python",
+                "@router.post('/endpoint', dependencies=[Depends(require_auth)])\n"
+                "async def handler(user: User = Depends(current_user)):\n"
+                "    ...\n",
+            )
+        return (
+            "ts",
+            "// Protect the route with an auth guard, or opt out explicitly if public:\n"
+            "@UseGuards(AuthGuard)\n"
+            "@Post('endpoint')\n"
+            "async handler(@Req() req: AuthRequest) { ... }\n\n"
+            "// If intentionally public, annotate explicitly:\n"
+            "@Public()\n",
+        )
+
+    if rid == "SEC002":
+        return (
+            "yaml",
+            "# Route sensitive data through a redacting boundary, or allowlist a vetted sink in .wingbox/config.yaml:\n"
+            "security:\n"
+            "  approved_sinks: [src/audit/redacted-client.ts]\n",
+        )
+
+    if rid == "SEC004":
+        if lang == "python":
+            return (
+                "python",
+                "async def get_resource(item_id: str, workspace_id: str = Depends(require_workspace_id)):\n"
+                "    return await repo.find_by_id(item_id, workspace_id=workspace_id)\n",
+            )
+        return (
+            "ts",
+            "async getResource(@Param('id') id: string, @CurrentWorkspace() workspaceId: string) {\n"
+            "  return this.repo.findScoped({ id, workspaceId });\n"
+            "}\n",
+        )
+
+    if rid == "SEC005":
+        if lang == "python":
+            return (
+                "python",
+                "except Exception as exc:\n"
+                "    logger.exception('Upstream call failed')\n"
+                "    raise HTTPException(status_code=502, detail=sanitize_error(exc))\n",
+            )
+        return (
+            "ts",
+            "try {\n"
+            "  return await this.upstream.fetch(req);\n"
+            "} catch (error) {\n"
+            "  this.logger.error('Upstream call failed', { code: getErrorCode(error) });\n"
+            "  throw new BadGatewayException(sanitizeError(error));\n"
+            "}\n",
+        )
+
+    if rid == "SEC006":
+        if lang == "python":
+            return (
+                "python",
+                "logger.info('Auth request', extra=redact_secrets({'token': api_key, 'user_id': user_id}))\n",
+            )
+        return (
+            "ts",
+            "logger.info('Auth request', redactSecrets({ botToken, authorization, userId }));\n",
+        )
+
+    if rid == "SEC007":
+        return (
+            "ts",
+            "// 1. Declare tool side-effect class in BUILT_IN_TOOL_EFFECTS:\n"
+            "['my_tool', 'READ'],\n\n"
+            "// 2. Wrap execution with chroot/web boundary guard:\n"
+            "const handler = applyChrootGuard(async (input) => { ... });\n",
+        )
+
+    if rid == "INFRA001":
+        return (
+            "yaml",
+            "# Include the NetworkPolicy in stage/prod kustomization.yaml to match dev:\n"
+            "resources:\n"
+            "  - ../../base\n"
+            "  - network-policy.yaml\n",
+        )
+
+    if rid == "INFRA002":
+        return (
+            "yaml",
+            "spec:\n"
+            "  automountServiceAccountToken: false\n"
+            "  securityContext:\n"
+            "    runAsNonRoot: true\n"
+            "  containers:\n"
+            "    - name: app\n"
+            "      securityContext:\n"
+            "        allowPrivilegeEscalation: false\n"
+            "        capabilities:\n"
+            "          drop: [\"ALL\"]\n",
+        )
+
+    if rid == "INFRA003":
+        return (
+            "yaml",
+            "# Scope RBAC to least privilege (avoid secrets CRUD and pods/exec):\n"
+            "rules:\n"
+            "  - apiGroups: [\"\"]\n"
+            "    resources: [\"configmaps\"]\n"
+            "    verbs: [\"get\", \"list\"]\n",
+        )
+
+    if rid == "INFRA004":
+        if "cors" in msg_low or "http://" in msg_low or "credentials" in msg_low:
+            return (
+                "caddyfile",
+                "@allowed_origin header_regexp origin Origin ^https://([a-z0-9-]+\\.)?example\\.com$\n"
+                "header @allowed_origin {\n"
+                "    Access-Control-Allow-Origin {http.request.header.Origin}\n"
+                "    Access-Control-Allow-Credentials true\n"
+                "}\n",
+            )
+        return (
+            "caddyfile",
+            "header {\n"
+            "    Strict-Transport-Security \"max-age=31536000; includeSubDomains\"\n"
+            "    X-Frame-Options \"DENY\"\n"
+            "    X-Content-Type-Options \"nosniff\"\n"
+            "    Referrer-Policy \"strict-origin-when-cross-origin\"\n"
+            "}\n",
+        )
+
+    if rid == "SURF004":
+        if lang == "python":
+            return (
+                "python",
+                f"# Keep a compatibility alias or update all callers of `{sym}`:\n"
+                f"{sym} = new_{sym}\n",
+            )
+        return (
+            "ts",
+            f"// Update all callers or keep a deprecated re-export alias for `{sym}`:\n"
+            f"export {{ newSymbol as {sym} }} from './{stem}';\n",
+        )
+
+    if rid == "SURF005":
+        return (
+            "ts",
+            "// Deploy the consumer BEFORE the producer, or relax .strict() during rollout:\n"
+            "const PayloadSchema = z.object({ /* existing + optional new fields */ }).passthrough();\n",
+        )
+
+    if rid in ("COV001", "COV002"):
+        if lang == "python":
+            return (
+                "python",
+                f"def test_{sym}_behavior():\n"
+                f"    result = {sym}(...)\n"
+                f"    assert result == expected\n",
+            )
+        if lang == "go":
+            return (
+                "go",
+                f"func Test{sym}(t *testing.T) {{\n"
+                f"    got := {sym}(...)\n"
+                f"    if got != want {{ t.Fatalf(\"got %v, want %v\", got, want) }}\n"
+                f"}}\n",
+            )
+        return (
+            "ts",
+            f"it('handles {sym} changed behavior', () => {{\n"
+            f"  const result = {sym}(/* args */);\n"
+            f"  expect(result).toEqual(expected);\n"
+            f"}});\n",
+        )
+
+    if rid == "COV003":
+        return (
+            "bash",
+            f"# Execute the affected test suite and pass its coverage report via --from:\n"
+            f"wingbox gate --diff origin/main --from coverage/lcov.info\n",
+        )
+
+    if rid == "INSP001":
+        if lang == "python":
+            return ("python", f"from .{stem} import {sym}\n")
+        return ("ts", f"export * from './{stem}';\n")
+
+    if rid == "INSP002":
+        if lang == "python":
+            return ("python", f"# Either wire `{sym}` into a caller, or prefix as internal `_{sym}`\n")
+        return (
+            "ts",
+            f"// Wire `{sym}` into a caller/barrel, or remove `export` if internal:\n"
+            f"function {sym}(...) {{ ... }}\n",
+        )
+
+    if rid == "INSP004":
+        return (
+            "ts",
+            f"// Mount `{stem}` in the application router/module:\n"
+            f"import {{ {sym} }} from './{stem}';\n"
+            f"app.use('/api', {sym});\n",
+        )
+
+    if rid in ("TEST001", "TEST003"):
+        return (
+            "ts",
+            "// Keep existing test cases active and exercise the changed production module directly:\n"
+            f"import {{ {sym} }} from './{stem}';\n"
+            f"it('verifies {sym}', () => {{ expect({sym}(...)).toBeDefined(); }});\n",
+        )
+
+    if rid == "TEST002":
+        return (
+            "bash",
+            "# Shrink baseline safely instead of editing/deleting policy files:\n"
+            "wingbox arch ratchet --shrink\n",
+        )
+
+    if rid.startswith("ARCH"):
+        return (
+            "ts",
+            "// Depend on a shared interface/port instead of importing across forbidden layers:\n"
+            "export interface DomainPort { execute(input: Input): Result; }\n",
+        )
+
+    return None
+
+
 def _render_markdown_rule_groups(
     findings: Sequence[_NormFinding],
     catalog: Mapping[str, Any],
 ) -> list[str]:
-    """Render findings grouped by rule ID into compact Markdown tables."""
+    """Render findings grouped by rule ID into compact Markdown tables with fix examples."""
     grouped: dict[str, list[_NormFinding]] = {}
     for f in findings:
         grouped.setdefault(f.rule_id, []).append(f)
@@ -793,6 +1091,22 @@ def _render_markdown_rule_groups(
                 f"| `{f.severity}` | {loc_md} | {sym_md} | {_md_cell(f.message)} | {hint_md} |"
             )
         out.append("")
+        example = _markdown_fix_example(rule_id, items)
+        if example is not None:
+            fence_lang, snippet = example
+            out.extend(
+                [
+                    "<details>",
+                    f"<summary>Fix example (<code>{rule_id}</code>)</summary>",
+                    "",
+                    f"```{fence_lang}",
+                    snippet.rstrip("\n"),
+                    "```",
+                    "",
+                    "</details>",
+                    "",
+                ]
+            )
     return out
 
 
@@ -873,7 +1187,7 @@ def format_gate_result(
     strict: bool = False,
     fail_on: Optional[str] = None,
     block_rules: Optional[Sequence[str]] = None,
-    tool_version: str = "0.23.0",
+    tool_version: str = "0.24.2",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Dispatch to the requested Quality Gate output formatter."""

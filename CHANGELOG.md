@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.2 - 2026-12-19
+
+### Features
+
+- **Markdown PR/MR Comments (`--format markdown`):** render collapsible `<details>` fenced code/YAML/Caddyfile fix examples per rule group across all 8 gate families (`ARCH`, `SURF`, `COV`, `INSP`, `TEST`, `SEC001`--`SEC007`, `INFRA001`--`INFRA004`), tailored to file language and rule context (e.g., webhook HMAC verification, NestJS guards, Kubernetes `securityContext`/`NetworkPolicy`, Caddyfile headers/CORS, redactor/sanitizer wrappers, and unit test skeletons).
+
 ## 0.24.1 - 2026-12-19
 
 ### Fixes
