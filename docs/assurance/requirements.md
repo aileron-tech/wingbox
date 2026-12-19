@@ -6,7 +6,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 
 1235 tests carry a requirement id, each its own, in 49 areas.
 
-106 tests carry no requirement id:
+155 tests carry no requirement id:
 
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_parse_and_roundtrip_formal_arch_schema`
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_pin_requires_non_empty_reason`
@@ -52,6 +52,21 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_fuzzy_bm25.py::WordsAndPurposeIntegrationTest::test_purpose_suffix_matching_without_false_positives`
 - `tests/test_fuzzy_bm25.py::CodeGraphSearchIntegrationTest::test_search_and_quick_handle_typos_and_acronyms`
 - `tests/test_fuzzy_bm25.py::PerformanceBenchmarkTest::test_10k_file_corpus_query_under_50ms_and_faster_than_levenshtein`
+- `tests/test_infra_gates.py::test_rule_catalog_and_finding_contract`
+- `tests/test_infra_gates.py::test_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm`
+- `tests/test_infra_gates.py::test_offline_fallback_yaml_parser_without_pyyaml`
+- `tests/test_infra_gates.py::test_infra001_browserless_network_policy_dev_vs_prod_fr_repro`
+- `tests/test_infra_gates.py::test_infra001_multi_env_stage_prod_and_unwired_on_disk`
+- `tests/test_infra_gates.py::test_infra001_satisfied_via_base_or_pod_selector_and_scoping`
+- `tests/test_infra_gates.py::test_infra002_hardened_workload_and_custom_service_account_pass`
+- `tests/test_infra_gates.py::test_infra002_flags_missing_and_explicitly_insecure_controls`
+- `tests/test_infra_gates.py::test_infra002_kustomize_patch_overlays_no_false_positives_but_catch_explicit_downgrade`
+- `tests/test_infra_gates.py::test_infra003_flags_secrets_crud_cluster_read_and_pods_exec_attach`
+- `tests/test_infra_gates.py::test_infra004_caddyfile_headers_snippets_exempt_blocks_and_insecure_cors`
+- `tests/test_infra_gates.py::test_infra004_caddyfile_direct_http_cors_and_handle_scoped_cors`
+- `tests/test_infra_gates.py::test_infra002_container_line_number_and_other_workload_kinds`
+- `tests/test_infra_gates.py::test_infra003_wildcard_and_clusterrole_resource_names_semantics`
+- `tests/test_infra_gates.py::test_infra004_header_deletion_and_scoped_filtering`
 - `tests/test_inspections.py::TestFileClassificationTest::test_identifies_cross_language_test_files`
 - `tests/test_inspections.py::TestFileClassificationTest::test_avoids_false_positives_on_source_and_support_files`
 - `tests/test_inspections.py::PureBarrelInspectionTest::test_typescript_barrel_detects_missing_sibling_with_disk_refinement`
@@ -71,6 +86,9 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_inspections.py::InspectionsCliEndToEndTest::test_inspect_files_live_overlay_and_resolution`
 - `tests/test_inspections.py::InspectionsCliEndToEndTest::test_affected_tests_direct_and_transitive_json_sexp_human`
 - `tests/test_inspections.py::InspectionsCliEndToEndTest::test_affected_tests_diff_and_error_handling`
+- `tests/test_quality_gate_cli.py::QualityGateCliTest::test_gate_cli_accepts_infra_check_and_wave2_block_rules`
+- `tests/test_quality_gate_cli.py::QualityGateCliTest::test_biome_ignore_hint_is_emitted_once_and_skipped_when_ignored`
+- `tests/test_quality_gate_cli.py::QualityGateCliTest::test_formatters_preserve_leading_dot_directory_paths`
 - `tests/test_quality_gates.py::ArchFamilyTests::test_arch001_to_arch005_via_arch_engine`
 - `tests/test_quality_gates.py::ArchFamilyTests::test_arch006_transitive_safety_isolated_to_io_sink`
 - `tests/test_quality_gates.py::SurfacesFamilyTests::test_surf001_surf002_surf003`
@@ -103,6 +121,37 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_quality_gates.py::QARound2RegressionTests::test_r2_bug2_surface_prefilter_skips_unrelated_and_finds_real_consumer`
 - `tests/test_quality_gates.py::QARound2RegressionTests::test_r2_bug3_cov001_skips_private_and_protected_ts_methods`
 - `tests/test_quality_gates.py::QARound2RegressionTests::test_r2_bug4_mocks_excluded_and_type_only_diff_hunk_skips_cov002`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_sec001_two_level_service_baseline_catches_zero_guard_controller`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_sec001_sensitive_path_and_filename_escalation_at_zero_baseline`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_sec001_exemptions_public_health_metrics_auth_and_internal_guards`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_sec001_webhook_requires_hmac_verification_or_public`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_sec001_middleware_consumer_exclude_and_express_unless`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_fail_on_and_block_rules_exit_codes`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_cov001_skips_pure_reexports_and_credits_private_methods`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_test001_downgrades_replaced_tests_to_info`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_qa155_chained_exclude_strict_match_and_inline_hook_peer_scan`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_qa155_sensitive_oauth_auth_and_swagger_doc_only_not_exempted`
+- `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_qa155_cov001_reexport_alias_does_not_hide_untested_class_method`
+- `tests/test_quality_gates.py::Wave2SecurityAndInfraWiringTests::test_wave2_sec004_sec005_sec006_surf005_end_to_end`
+- `tests/test_quality_gates.py::Wave2SecurityAndInfraWiringTests::test_wave2_infra_family_wired_in_checks_infra_and_all`
+- `tests/test_security_graph_gates.py::test_sec006_flags_ts_js_secret_sinks_and_skips_static_and_redacted`
+- `tests/test_security_graph_gates.py::test_sec006_python_go_rust_sinks`
+- `tests/test_security_graph_gates.py::test_sec006_diff_mode_only_flags_changed_lines`
+- `tests/test_security_graph_gates.py::test_sec004_flags_unscoped_route_reaching_db_and_skips_scoped_and_public`
+- `tests/test_security_graph_gates.py::test_sec004_respects_intermediate_tenant_helper_and_custom_config`
+- `tests/test_security_graph_gates.py::test_sec005_ts_and_python_raw_error_and_upstream_disclosure`
+- `tests/test_security_graph_gates.py::test_sec007_auto_detects_built_in_tool_effects_and_boundary_wrappers`
+- `tests/test_security_graph_gates.py::test_sec007_zero_false_positives_on_ordinary_repo`
+- `tests/test_security_graph_gates.py::test_sec007_explicit_config_enforces_required_wrapper`
+- `tests/test_security_graph_gates.py::test_surf005_flags_new_producer_field_against_strict_zod_consumer`
+- `tests/test_security_graph_gates.py::test_surf005_skips_when_consumer_already_had_field_before_diff`
+- `tests/test_security_graph_gates.py::test_sec004_does_not_bleed_public_decorator_to_following_route_and_enforces_hop_limit`
+- `tests/test_security_graph_gates.py::test_surf005_cross_service_same_pr_update_still_warns_deploy_order`
+- `tests/test_security_graph_gates.py::test_qa171_norm_rel_preserves_leading_dot_directories`
+- `tests/test_security_graph_gates.py::test_qa171_sec004_skips_decorator_braces_and_reads_full_handler_body`
+- `tests/test_security_graph_gates.py::test_qa171_sec007_parses_new_map_and_spread_declare_effects`
+- `tests/test_security_graph_gates.py::test_qa171_sec005_skips_internal_result_objects_in_non_http_services`
+- `tests/test_security_graph_gates.py::test_qa175_sec007_ignores_python_comments_and_docstrings`
 - `tests/test_surfaces.py::RustCapabilitiesAndSurfaceMapTest::test_surface_map_covers_all_canonical_surfaces`
 - `tests/test_surfaces.py::RustCapabilitiesAndSurfaceMapTest::test_rust_capabilities_all_eight_and_comment_stripping`
 - `tests/test_surfaces.py::RustCapabilitiesAndSurfaceMapTest::test_rust_secondary_libraries_detected`
