@@ -241,6 +241,33 @@ class ConfigCheckTest(ProjectCase):
                           "    capabilities:\n      sql: {allowed_in: [shared]}\n    target:\n      - {layer: ui, folder: src/ui, proposed: true}\n"
                           "generators:\n  - run: tools/make.py\n    outputs: [src/made.ts]\n")
 
+    def test_security_and_infra_top_level_sections_are_accepted_by_build_and_config_parser(self) -> None:
+        """Top-level `security:` and `infra:` sections in `.wingbox/config.yaml` are accepted by `parse_config` and `wingbox build` without rc=2."""
+        self.assert_reads(
+            "version: 2\n"
+            "security:\n"
+            "  redactors: [redactSecrets]\n"
+            "  sanitizers: [sanitizeError]\n"
+            "infra:\n"
+            "  overlays_dir: .k8s/overlays\n"
+        )
+        self.assertIn("`security` must be a mapping", _error("version: 2\nsecurity: [bad]\n"))
+        self.assertIn("`infra` must be a mapping", _error("version: 2\ninfra: bad\n"))
+        _write(self.root, {
+            ".wingbox/config.yaml": (
+                "version: 2\n"
+                "security:\n"
+                "  redactors: [redactSecrets]\n"
+                "infra:\n"
+                "  overlays_dir: .k8s/overlays\n"
+            ),
+            "src/app.py": "def run():\n    return 1\n",
+        })
+        code, out, err = self.run_cli("build", ".")
+        self.assertEqual(0, code, err or out)
+        code2, out2, err2 = self.run_cli("impact", "src/app.py")
+        self.assertEqual(0, code2, err2 or out2)
+
     def test_a_folder_or_a_key_written_twice_is_an_error(self) -> None:
         """/* REQ-ARCH-082: a part folder listed twice (`src` and `src/`) is an error; so is a key that one mapping of the file holds twice, at any depth, with the lines of both - YAML alone would keep the last one in silence. */"""
         error = _error("parts:\n  src:\n    style: layered\n  src/:\n    style: none\n")

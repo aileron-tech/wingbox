@@ -6,7 +6,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 
 1235 tests carry a requirement id, each its own, in 49 areas.
 
-155 tests carry no requirement id:
+156 tests carry no requirement id:
 
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_parse_and_roundtrip_formal_arch_schema`
 - `tests/test_arch_cli.py::ArchConfigSchemaTest::test_pin_requires_non_empty_reason`
@@ -134,6 +134,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_quality_gates.py::Wave1SecurityAndCliUpgradeTests::test_qa155_cov001_reexport_alias_does_not_hide_untested_class_method`
 - `tests/test_quality_gates.py::Wave2SecurityAndInfraWiringTests::test_wave2_sec004_sec005_sec006_surf005_end_to_end`
 - `tests/test_quality_gates.py::Wave2SecurityAndInfraWiringTests::test_wave2_infra_family_wired_in_checks_infra_and_all`
+- `tests/test_review_wp4_archconfig.py::ConfigCheckTest::test_security_and_infra_top_level_sections_are_accepted_by_build_and_config_parser`
 - `tests/test_security_graph_gates.py::test_sec006_flags_ts_js_secret_sinks_and_skips_static_and_redacted`
 - `tests/test_security_graph_gates.py::test_sec006_python_go_rust_sinks`
 - `tests/test_security_graph_gates.py::test_sec006_diff_mode_only_flags_changed_lines`

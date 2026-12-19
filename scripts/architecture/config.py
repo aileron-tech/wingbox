@@ -298,11 +298,16 @@ def parse_config(text: str, library: Library) -> ConfigResult:
     data = {} if data is None else data
     if not isinstance(data, dict):
         return ConfigErr(f"{CONFIG_FILE} line 1: expected a mapping with `parts`")
-    allowed_file_keys = set(FILE_KEYS) | {"version", "arch"}
+    allowed_file_keys = set(FILE_KEYS) | {"version", "arch", "security", "infra"}
     extra = [key for key in data if key not in allowed_file_keys]
     if extra:
         return ConfigErr(f"{CONFIG_FILE} line {lines.get((str(extra[0]),), 1)}: unknown key {extra[0]!r}; "
                          "the keys of the file are " + " and ".join(f"`{key}`" for key in FILE_KEYS))
+    for section in ("security", "infra"):
+        if data.get(section) is not None and not isinstance(data[section], dict):
+            return ConfigErr(
+                f"{CONFIG_FILE} line {lines.get((section,), 1)}: `{section}` must be a mapping"
+            )
     raw_version = data.get("version", 1)
     if not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version not in (1, 2):
         return ConfigErr(f"{CONFIG_FILE} line {lines.get(('version',), 1)}: `version` must be 1 or 2")
@@ -312,10 +317,15 @@ def parse_config(text: str, library: Library) -> ConfigResult:
         if isinstance(parsed_arch, str):
             return ConfigErr(parsed_arch)
         arch_cfg = parsed_arch
+    has_extra_sections = (
+        arch_cfg is not None
+        or data.get("security") is not None
+        or data.get("infra") is not None
+    )
     if data.get("parts") in (None, {}):
         # A small repository: 0.6.0 to 0.8.0 wrote `parts:` with no entry. Nothing is declared, so nothing is checked.
         empty = PartConfig(path=".", style=UNDETERMINED, level="", layers=(), routing_root=(), declared=())
-        return ConfigOk((empty,), note="" if arch_cfg is not None else NO_PARTS_NOTE, version=raw_version, arch=arch_cfg)
+        return ConfigOk((empty,), note="" if has_extra_sections else NO_PARTS_NOTE, version=raw_version, arch=arch_cfg)
     if not isinstance(data["parts"], dict):
         return ConfigErr(f"{CONFIG_FILE} line {lines.get(('parts',), 1)}: `parts` must map each part folder to its style")
     known = {style.id for style in library.styles} | {alias for style in library.styles for alias in style.aliases}

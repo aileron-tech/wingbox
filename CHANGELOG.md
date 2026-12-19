@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.1 - 2026-12-19
+
+### Fixes
+
+- **Config parser (`scripts/architecture/config.py`):** allow top-level `security:` and `infra:` mapping sections in `.wingbox/config.yaml` directly inside `parse_config`, so `wingbox build`, `wingbox impact`, and auto-refresh work cleanly alongside `wingbox gate` without exiting with `rc=2` (`unknown key 'security'`).
+
 ## 0.24.0 - 2026-12-19
 
 ### Features
