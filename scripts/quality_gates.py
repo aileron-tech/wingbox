@@ -219,8 +219,11 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
     "SEC001": {
         "family": "security",
         "severity": "error",
-        "title": "Route missing sibling auth guard",
-        "description": "New or modified backend route lacks auth/guard middleware present on >=70% of sibling routes.",
+        "title": "Route missing auth guard",
+        "description": (
+            "New or modified backend route lacks auth/guard middleware present on sibling or service routes, "
+            "exposes a privileged/sensitive path or unverified webhook without guards, or excludes a route from auth middleware."
+        ),
     },
     "SEC002": {
         "family": "security",
@@ -418,6 +421,9 @@ _SENSITIVE_PATH_TOKENS: frozenset[str] = frozenset({
 })
 _APPROVED_SINK_TAGS: frozenset[str] = frozenset({
     "approved_sink", "approved-sink", "approved_telemetry", "audit", "telemetry-approved",
+})
+_PUBLIC_ROUTE_TAGS: frozenset[str] = frozenset({
+    "public-route", "public_route", "public-api", "public_api",
 })
 _EXTERNAL_LOG_HTTP_PKGS: tuple[str, ...] = (
     "axios", "node-fetch", "got", "undici", "ky", "superagent",
@@ -1911,52 +1917,225 @@ def _test_file_references_symbol(
     return re.search(rf"(?<![\w$]){re.escape(short_sym)}(?![\w$])", cleaned) is not None
 
 
-_PRIVATE_DECL_RE = re.compile(r"^\s*(?:(?:static|async|readonly|override)\s+)*(?:private|protected)\b")
+_PRIVATE_DECL_RE = re.compile(
+    r"^\s*(?:(?:static|async|readonly|override|final|virtual|abstract)\s+)*(?:private|protected)\b"
+)
 _TS_TYPE_BLOCK_RE = re.compile(
     r"""^[ \t]*(?:export\s+)?(?:declare\s+)?(?:interface|type)\s+[A-Za-z_$][A-Za-z0-9_$]*""",
     re.MULTILINE,
 )
 _TS_TYPE_ONLY_LINE_RE = re.compile(r"^\s*(?:import|export)\s+type\b")
+_TS_REEXPORT_FROM_RE = re.compile(
+    r"""^[ \t]*export\s+(?:type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{(?P<body>[^}]*)\})\s*from\b""",
+    re.MULTILINE | re.DOTALL,
+)
+_TS_EXPORT_TYPE_LIST_RE = re.compile(
+    r"""^[ \t]*export\s+type\s*\{(?P<body>[^}]*)\}""",
+    re.MULTILINE | re.DOTALL,
+)
+_TS_IMPORT_BINDINGS_RE = re.compile(
+    r"""^[ \t]*import\s+(?:type\s+)?(?P<clause>[^;\n]+?)\s+from\s+['"]""",
+    re.MULTILINE,
+)
+_PY_IMPORT_FROM_RE = re.compile(
+    r"""^[ \t]*from\s+[A-Za-z0-9_.]+\s+import\s+(?P<body>[^\n]+)$""",
+    re.MULTILINE,
+)
+
+
+def _extract_reexported_symbol_names(rel_path: str, text: Optional[str]) -> frozenset[str]:
+    """Return symbol names in `rel_path` that are pure re-exports or type-only exports."""
+    if not text:
+        return frozenset()
+    ext = _file_ext(rel_path)
+    reexports: set[str] = set()
+
+    if ext in _JS_EXTS:
+        cleaned = _overlay_imports.strip_c_comments_preserve_lines(text)
+        # 1. Explicit `export { A, B as C } from '...'` and `export type { ... }`
+        for pat in (_TS_REEXPORT_FROM_RE, _TS_EXPORT_TYPE_LIST_RE):
+            for m in pat.finditer(cleaned):
+                body = m.groupdict().get("body") or ""
+                for part in body.split(","):
+                    tok = part.strip()
+                    if not tok:
+                        continue
+                    if tok.startswith("type "):
+                        tok = tok[5:].strip()
+                    if " as " in tok:
+                        _left, right = (p.strip() for p in tok.split(" as ", 1))
+                        if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", right):
+                            reexports.add(right)
+                    elif re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", tok):
+                        reexports.add(tok)
+
+        # 2. Local declarations vs imported bindings re-exported via `export { Foo }` / `export default Foo`
+        local_declared: set[str] = set()
+        for lm in _TS_LOCAL_DECL_RE.finditer(cleaned):
+            local_declared.add(lm.group("name"))
+        for em in _TS_EXPORT_DECL_RE.finditer(cleaned):
+            local_declared.add(em.group("name"))
+
+        imported_names: set[str] = set()
+        for im in _TS_IMPORT_BINDINGS_RE.finditer(cleaned):
+            clause = im.group("clause").strip()
+            brace_m = re.search(r"\{([^}]*)\}", clause)
+            if brace_m:
+                for part in brace_m.group(1).split(","):
+                    tok = part.strip()
+                    if not tok:
+                        continue
+                    if tok.startswith("type "):
+                        tok = tok[5:].strip()
+                    local_id = tok.split(" as ", 1)[1].strip() if " as " in tok else tok
+                    if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", local_id):
+                        imported_names.add(local_id)
+                before_brace = clause[:brace_m.start()].strip().rstrip(",").strip()
+                if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", before_brace):
+                    imported_names.add(before_brace)
+            elif clause.startswith("* as "):
+                ns = clause[5:].strip()
+                if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", ns):
+                    imported_names.add(ns)
+            elif re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", clause):
+                imported_names.add(clause)
+
+        for m in _TS_EXPORT_LIST_RE.finditer(cleaned):
+            for part in m.group("body").split(","):
+                tok = part.strip()
+                if not tok:
+                    continue
+                is_type_item = tok.startswith("type ")
+                if is_type_item:
+                    tok = tok[5:].strip()
+                local_id = tok.split(" as ", 1)[0].strip()
+                exported_id = tok.split(" as ", 1)[1].strip() if " as " in tok else local_id
+                if is_type_item or (local_id in imported_names and local_id not in local_declared):
+                    reexports.add(exported_id)
+        for m in _TS_EXPORT_DEFAULT_ID_RE.finditer(cleaned):
+            dname = m.group("name")
+            if dname in imported_names and dname not in local_declared:
+                reexports.add(dname)
+        return frozenset(reexports)
+
+    if ext in _PY_EXTS:
+        local_defs = {m.group("name") for m in _PY_TOP_DEF_RE.finditer(text)}
+        imported_py: set[str] = set()
+        for im in _PY_IMPORT_FROM_RE.finditer(text):
+            body = im.group("body").strip().strip("()")
+            for part in body.split(","):
+                tok = part.strip()
+                if not tok or tok == "*":
+                    continue
+                alias = tok.split(" as ", 1)[1].strip() if " as " in tok else tok
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", alias):
+                    imported_py.add(alias)
+        m_all = _PY_ALL_RE.search(text)
+        if m_all is not None:
+            for item in re.findall(r"""['"]([A-Za-z_][A-Za-z0-9_]*)['"]""", m_all.group("body")):
+                if item in imported_py and item not in local_defs:
+                    reexports.add(item)
+        return frozenset(reexports)
+
+    return frozenset()
+
+
+def _is_pure_reexport_line(rel_path: str, source_lines: Optional[Sequence[str]], start_line: int) -> bool:
+    """True when `start_line` begins a pure re-export or `export type` statement."""
+    if not source_lines or start_line <= 0 or start_line > len(source_lines):
+        return False
+    ext = _file_ext(rel_path)
+    idx = start_line - 1
+    head = source_lines[idx].strip()
+    if ext in _JS_EXTS:
+        if re.match(r"^export\s+type\b", head):
+            return True
+        if re.match(r"^export\s+\*\s*(?:as\s+[A-Za-z_$][A-Za-z0-9_$]*\s+)?from\b", head):
+            return True
+        if re.match(r"^export\s*\{", head):
+            stmt = "\n".join(source_lines[idx:min(len(source_lines), idx + 8)])
+            if re.match(r"^\s*export\s*\{[^}]*\}\s*from\b", stmt, re.DOTALL):
+                return True
+    elif ext == ".rs":
+        if re.match(r"^pub(?:\s*\([^)]*\))?\s+use\b", head):
+            return True
+    return False
 
 
 def _extract_private_class_methods(rel_path: str, text: Optional[str]) -> frozenset[str]:
-    """Extract `ClassName.method` names declared `private`/`protected`/`#private` in TS/JS classes."""
-    if text is None or _file_ext(rel_path) not in _JS_EXTS:
+    """Extract `ClassName.method` names declared private/protected/internal across TS/JS and Python."""
+    if text is None:
         return frozenset()
-    cleaned = _overlay_imports.strip_c_comments_preserve_lines(text)
-    cleaned_lines = cleaned.splitlines()
-    lines = text.splitlines()
+    ext = _file_ext(rel_path)
     priv: set[str] = set()
-    cls_re = re.compile(
-        r"""^[ \t]*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?class\s+(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)""",
-        re.MULTILINE,
-    )
-    for m in cls_re.finditer(cleaned):
-        cls_name = m.group("name")
-        ln = cleaned.count("\n", 0, m.start()) + 1
-        end_ln = _find_block_end_line(lines, ln, "js")
-        if end_ln <= ln:
-            continue
-        body = "\n".join(cleaned_lines[ln:end_ln])
-        for mm in _TS_CLASS_METHOD_RE.finditer(body):
-            mods = mm.group("mods") or ""
-            mname = mm.group("name")
-            if re.search(r"\b(?:private|protected)\b", mods) or mname.startswith("#"):
+
+    if ext in _JS_EXTS:
+        cleaned = _overlay_imports.strip_c_comments_preserve_lines(text)
+        cleaned_lines = cleaned.splitlines()
+        lines = text.splitlines()
+        cls_re = re.compile(
+            r"""^[ \t]*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?class\s+(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)""",
+            re.MULTILINE,
+        )
+        # Match both single-line and multi-line method declarations + arrow-function private fields
+        method_head_re = re.compile(
+            r"""^[ \t]+(?P<mods>(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*)"""
+            r"""(?P<name>#?[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>\n]*>)?\s*\(""",
+            re.MULTILINE,
+        )
+        arrow_priv_re = re.compile(
+            r"""^[ \t]+(?:(?:static|readonly|override)\s+)*(?:private|protected)\s+"""
+            r"""(?:(?:static|readonly|override)\s+)*(?P<name>#?[A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=""",
+            re.MULTILINE,
+        )
+        for m in cls_re.finditer(cleaned):
+            cls_name = m.group("name")
+            ln = cleaned.count("\n", 0, m.start()) + 1
+            end_ln = _find_block_end_line(lines, ln, "js")
+            if end_ln <= ln:
+                continue
+            body = "\n".join(cleaned_lines[ln:end_ln])
+            for mm in method_head_re.finditer(body):
+                mods = mm.group("mods") or ""
+                mname = mm.group("name")
+                if mname in _TS_NON_METHOD_KEYWORDS:
+                    continue
+                if re.search(r"\b(?:private|protected)\b", mods) or mname.startswith(("#", "_")):
+                    priv.add(f"{cls_name}.{mname}")
+            for am in arrow_priv_re.finditer(body):
+                priv.add(f"{cls_name}.{am.group('name')}")
+        return frozenset(priv)
+
+    if ext in _PY_EXTS:
+        lines = text.splitlines()
+        for m in _PY_TOP_DEF_RE.finditer(text):
+            if m.group("kind") != "class":
+                continue
+            cls_name = m.group("name")
+            ln = text.count("\n", 0, m.start()) + 1
+            end_ln = _find_block_end_line(lines, ln, "py")
+            if end_ln <= ln:
+                continue
+            body = "\n".join(lines[ln:end_ln])
+            for mm in re.finditer(r"^[ \t]+(?:async\s+)?def\s+(?P<name>_[A-Za-z0-9_]*)\s*\(", body, re.MULTILINE):
+                mname = mm.group("name")
+                if mname.startswith("__") and mname.endswith("__"):
+                    continue
                 priv.add(f"{cls_name}.{mname}")
-        # Also catch `#privateMethod(...) {`
-        for pm in re.finditer(r"^[ \t]+(?:(?:static|async|get|set)\s+)*(#?[A-Za-z_$][A-Za-z0-9_$]*)\s*\(", body, re.MULTILINE):
-            if pm.group(1).startswith("#"):
-                priv.add(f"{cls_name}.{pm.group(1)}")
-    return frozenset(priv)
+        return frozenset(priv)
+
+    return frozenset()
 
 
 def _is_private_member_decl(source_lines: Optional[Sequence[str]], start_line: int, short_sym: str) -> bool:
-    """True when a class method/property declaration is `private`, `protected`, or JS `#private`."""
+    """True when a class method/property declaration is `private`, `protected`, JS `#private`, or `_internal`."""
     if short_sym.startswith("#"):
+        return True
+    if short_sym.startswith("_") and not (short_sym.startswith("__") and short_sym.endswith("__")):
         return True
     if not source_lines or start_line <= 0 or start_line > len(source_lines):
         return False
-    # Check declaration line and 1 line above (in case modifier/decorator splits lines)
+    # Check declaration line, 1 line above, and up to 4 lines below decorators (`@...` / `#[...]`)
     decl_line = source_lines[start_line - 1]
     if _PRIVATE_DECL_RE.match(decl_line):
         return True
@@ -1964,6 +2143,14 @@ def _is_private_member_decl(source_lines: Optional[Sequence[str]], start_line: i
         prev = source_lines[start_line - 2].strip()
         if prev in ("private", "protected"):
             return True
+    if decl_line.strip().startswith(("@", "#[", "[")):
+        for down in range(start_line, min(len(source_lines), start_line + 5)):
+            cand = source_lines[down]
+            if _PRIVATE_DECL_RE.match(cand):
+                return True
+            stripped = cand.strip()
+            if stripped and not stripped.startswith(("@", "#[", "[")):
+                break
     return False
 
 
@@ -2206,6 +2393,7 @@ def _evaluate_coverage_family(
 
         source_lines_for_file = text.splitlines() if text is not None else None
         private_class_methods = _extract_private_class_methods(fpath, text)
+        reexported_names = _extract_reexported_symbol_names(fpath, text)
         ts_has_exports = (
             _file_ext(fpath) in _JS_EXTS and text is not None and _inspections._ts_file_has_exports(text)
         )
@@ -2214,15 +2402,66 @@ def _evaluate_coverage_family(
             | {k for k, v in disk_exports.items() if v.kind in ("ifc", "typ")}
         )
 
+        # Precompute classes/files with at least one covered public method so changed private/internal
+        # class methods can be credited as covered when a public entry point in the same class/file is tested.
+        covered_public_owners: set[str] = set()
+        file_has_covered_public = False
+        if file_tests or has_report or candidate_sym_tests:
+            for psym, (pqual, pkind, ps_ln, pe_ln) in sym_entries.items():
+                pshort = psym.rsplit(".", 1)[-1]
+                if psym in private_class_methods or _is_private_member_decl(source_lines_for_file, ps_ln, pshort):
+                    continue
+                if psym in reexported_names or _is_pure_reexport_line(fpath, source_lines_for_file, ps_ln):
+                    continue
+                if not _is_public_testable_symbol(
+                    fpath, psym, pkind, graph, nid, disk_exports,
+                    non_runtime_owners=non_runtime_owners, ts_has_exports=ts_has_exports,
+                ):
+                    continue
+                if has_report:
+                    pspan = _coverage._span_coverage(psym, pqual, pkind, fpath, ps_ln, pe_ln, report)
+                    pub_cov = (pspan.hit_lines > 0) if pspan.executable_lines > 0 else bool(file_tests)
+                else:
+                    if nid is not None:
+                        pub_tests = _fast_effective_symbol_tests(
+                            graph, nid, psym, file_tests, nid_to_file, test_files, has_sym_info
+                        )
+                    else:
+                        pub_tests = file_tests
+                    pub_cov = bool(pub_tests) or any(
+                        _test_file_references_symbol(abs_root, tf, pshort, text_cache, cleaned_test_cache)
+                        for tf in candidate_sym_tests
+                    )
+                if pub_cov:
+                    file_has_covered_public = True
+                    if "." in psym:
+                        covered_public_owners.add(psym.split(".", 1)[0])
+                    elif pkind == "cls":
+                        covered_public_owners.add(psym)
+
         for sname, (qual, skind, s_ln, e_ln) in sorted(sym_entries.items(), key=lambda kv: (kv[1][2], kv[0])):
+            short_sym = sname.rsplit(".", 1)[-1]
+            # Skip pure re-exports (`export { Foo } from ...`, `export type { ... }`, `pub use ...`, Python `__all__` re-exports)
+            if (
+                sname in reexported_names
+                or _is_pure_reexport_line(fpath, source_lines_for_file, s_ln)
+            ):
+                continue
+            is_priv = (
+                sname in private_class_methods
+                or _is_private_member_decl(source_lines_for_file, s_ln, short_sym)
+            )
+            if is_priv:
+                if changed_lns is None or (changed_lns and any(s_ln <= ln <= e_ln for ln in changed_lns)):
+                    owner_cls = sname.split(".", 1)[0] if "." in sname else ""
+                    if (owner_cls and owner_cls in covered_public_owners) or file_has_covered_public:
+                        checked_symbols += 1
+                        covered_symbols += 1
+                continue
             if not _is_public_testable_symbol(
                 fpath, sname, skind, graph, nid, disk_exports,
                 non_runtime_owners=non_runtime_owners, ts_has_exports=ts_has_exports,
             ):
-                continue
-            short_sym = sname.rsplit(".", 1)[-1]
-            # Exclude private / protected class methods & JS `#private` methods (from graph entities)
-            if sname in private_class_methods or _is_private_member_decl(source_lines_for_file, s_ln, short_sym):
                 continue
             if changed_lns is not None and changed_lns:
                 if not any(s_ln <= ln <= e_ln for ln in changed_lns):
@@ -3098,10 +3337,11 @@ _SKIP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _TEST_CASE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"""^\s*(?:it|test)\s*\(\s*['"`]([^'"`]+)['"`]"""),
+    re.compile(r"""^\s*(?:it|test)(?:\.(?:only|concurrent|each\s*\([^)]*\)))?\s*\(\s*['"`]([^'"`]+)['"`]"""),
     re.compile(r"""^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\("""),
     re.compile(r"""^\s*func\s+(Test[A-Za-z0-9_]+)\s*\("""),
     re.compile(r"""^\s*(?:async\s+)?fn\s+(test_[A-Za-z0-9_]+)\s*\("""),
+    re.compile(r"""^\s*it\s+['"]([^'"]+)['"]"""),
 )
 
 _TSCONFIG_WEAKEN_RE = re.compile(
@@ -3139,6 +3379,19 @@ def _is_strictness_config(rel_path: str) -> str:
     return ""
 
 
+def _test_file_subject_stem(rel_path: str) -> str:
+    """Normalize a test filename to its production subject stem (e.g. `user.service.spec.ts` -> `user.service`)."""
+    base = os.path.basename(rel_path).lower()
+    stem = base.rsplit(".", 1)[0] if "." in base else base
+    for suffix in (".spec", ".test", "_spec", "_test", "-spec", "-test"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    if stem.startswith("test_"):
+        stem = stem[5:]
+    return stem
+
+
 def _evaluate_test_integrity_family(
     abs_root: str,
     diff_ctx: Optional[_GitDiffContext],
@@ -3156,22 +3409,65 @@ def _evaluate_test_integrity_family(
 
     if diff_ctx is not None:
         # 6a. TEST001: Deleted test files, deleted test cases, or newly added skip/ignore markers
+        deleted_prod_stems: set[str] = {
+            os.path.basename(p).lower().rsplit(".", 1)[0]
+            for p in diff_ctx.deleted_files
+            if not _is_test_file(p)
+        }
+        added_prod_exists = any(not _is_test_file(f) for f in diff_ctx.added_files)
+        added_tests_in_new_files = sum(
+            len(_extract_test_case_names([(ln, txt) for ln, txt in diff_ctx.added_lines.get(af, {}).items()]))
+            for af in diff_ctx.added_files
+            if _is_test_file(af)
+        )
         for df in sorted(diff_ctx.deleted_files):
             if _is_test_file(df):
+                deleted_in_df = len(_extract_test_case_names(diff_ctx.removed_lines.get(df, ())))
+                subject_stem = _test_file_subject_stem(df)
+                module_deleted_or_renamed = bool(subject_stem) and subject_stem in deleted_prod_stems
+                replaced_by_new_tests = (
+                    module_deleted_or_renamed
+                    and (
+                        added_tests_in_new_files >= deleted_in_df
+                        or not added_prod_exists
+                    )
+                )
                 fp = make_fingerprint("TEST001", "test-integrity", df, "", "deleted-test-file")
-                findings.append(QualityGateFinding(
-                    rule_id="TEST001",
-                    family="test-integrity",
-                    severity="error",
-                    file=df,
-                    line=1,
-                    end_line=1,
-                    symbol="",
-                    message=f"Test file '{df}' was deleted in diff",
-                    hint=f"Restore '{df}' or replace it with equivalent test coverage.",
-                    fingerprint=fp,
-                    metadata={"kind": "deleted-test-file"},
-                ))
+                if replaced_by_new_tests:
+                    findings.append(QualityGateFinding(
+                        rule_id="TEST001",
+                        family="test-integrity",
+                        severity="info",
+                        file=df,
+                        line=1,
+                        end_line=1,
+                        symbol="",
+                        message=(
+                            f"Test file '{df}' was removed along with its deleted/renamed module "
+                            f"({added_tests_in_new_files} added vs {deleted_in_df} deleted tests)"
+                        ),
+                        hint=f"Verify replacement test suite covers the renamed/refactored behavior of '{df}'.",
+                        fingerprint=fp,
+                        metadata={
+                            "kind": "test-replaced",
+                            "deleted_tests": deleted_in_df,
+                            "added_tests": added_tests_in_new_files,
+                        },
+                    ))
+                else:
+                    findings.append(QualityGateFinding(
+                        rule_id="TEST001",
+                        family="test-integrity",
+                        severity="error",
+                        file=df,
+                        line=1,
+                        end_line=1,
+                        symbol="",
+                        message=f"Test file '{df}' was deleted in diff",
+                        hint=f"Restore '{df}' or replace it with equivalent test coverage.",
+                        fingerprint=fp,
+                        metadata={"kind": "deleted-test-file"},
+                    ))
 
         for cf in sorted(diff_ctx.changed_files):
             if not _is_test_file(cf):
@@ -3207,23 +3503,47 @@ def _evaluate_test_integrity_family(
             # Deleted test cases (removed test def not present in added lines of same file)
             removed_cases = _extract_test_case_names(removed_list)
             added_cases = _extract_test_case_names([(ln, txt) for ln, txt in added_map.items()])
-            for case_name, old_ln in sorted(removed_cases.items()):
-                if case_name in added_cases:
-                    continue
+            deleted_cases = {name: old_ln for name, old_ln in removed_cases.items() if name not in added_cases}
+            new_cases = {name: new_ln for name, new_ln in added_cases.items() if name not in removed_cases}
+            tests_replaced = bool(deleted_cases) and len(new_cases) >= len(deleted_cases)
+
+            for case_name, old_ln in sorted(deleted_cases.items()):
                 fp = make_fingerprint("TEST001", "test-integrity", cf, case_name, "deleted-test-case")
-                findings.append(QualityGateFinding(
-                    rule_id="TEST001",
-                    family="test-integrity",
-                    severity="error",
-                    file=cf,
-                    line=max(1, old_ln),
-                    end_line=max(1, old_ln),
-                    symbol=case_name,
-                    message=f"Test case '{case_name}' was deleted from '{cf}'",
-                    hint=f"Restore test case '{case_name}' or verify replacement coverage.",
-                    fingerprint=fp,
-                    metadata={"kind": "deleted-test-case"},
-                ))
+                if tests_replaced:
+                    findings.append(QualityGateFinding(
+                        rule_id="TEST001",
+                        family="test-integrity",
+                        severity="info",
+                        file=cf,
+                        line=max(1, old_ln),
+                        end_line=max(1, old_ln),
+                        symbol=case_name,
+                        message=(
+                            f"Test case '{case_name}' in '{cf}' was replaced "
+                            f"({len(new_cases)} added >= {len(deleted_cases)} deleted)"
+                        ),
+                        hint=f"Verify the replacement test cases in '{cf}' preserve coverage.",
+                        fingerprint=fp,
+                        metadata={
+                            "kind": "test-replaced",
+                            "deleted_tests": len(deleted_cases),
+                            "added_tests": len(new_cases),
+                        },
+                    ))
+                else:
+                    findings.append(QualityGateFinding(
+                        rule_id="TEST001",
+                        family="test-integrity",
+                        severity="error",
+                        file=cf,
+                        line=max(1, old_ln),
+                        end_line=max(1, old_ln),
+                        symbol=case_name,
+                        message=f"Test case '{case_name}' was deleted from '{cf}'",
+                        hint=f"Restore test case '{case_name}' or verify replacement coverage.",
+                        fingerprint=fp,
+                        metadata={"kind": "deleted-test-case"},
+                    ))
 
         # 6b. TEST002: Tampering with .wingbox/config.yaml, .wingbox/baseline.sexp, or strictness configs
         all_diff_files = sorted(set(diff_ctx.changed_files) | set(diff_ctx.deleted_files))
@@ -3387,72 +3707,495 @@ def _evaluate_test_integrity_family(
 # ---------------------------------------------------------------------------
 
 _AUTH_GUARD_TOKEN_RE = re.compile(
-    r"""\b(?:(?:require|verify|ensure|check|validate|enforce|with|use|is)_?(?:auth|jwt|token|session|login|role|roles|perm|permission|permissions|guard|admin|access|authenticated)\w*"""
-    r"""|[A-Za-z0-9_]*(?:auth_?middleware|auth_?guard|jwt_?guard|roles_?guard|permission_?guard|session_?guard|auth_?required|login_?required)"""
+    r"""\b(?:(?:require|verify|ensure|check|validate|enforce|with|use|is)_?(?:auth|jwt|token|session|login|role|roles|perm|permission|permissions|guard|admin|access|authenticated|api_?key|mtls|client_?cert|basic_?auth|bearer|internal_?(?:token|auth|service)|service_?(?:token|auth)|hmac|sig(?:nature)?)\w*"""
+    r"""|[A-Za-z0-9_]*(?:auth_?middleware|auth_?guard|jwt_?guard|roles_?guard|permission_?guard|session_?guard|api_?key_?guard|mtls_?guard|basic_?auth_?guard|internal_?(?:api_?key_?)?guard|service_?(?:token_?)?guard|admin_?guard|bearer_?guard|webhook_?(?:sig(?:nature)?_?)?guard|auth_?required|login_?required|api_?key_?required|token_?required|roles_?required|roles_?accepted|staff_member_required|superuser_required|api_?key_?middleware|mtls_?middleware|basic_?auth_?middleware|service_?auth_?middleware|internal_?(?:token_?)?middleware|rbac_?middleware|acl_?middleware)"""
     r"""|authenticate\w*|jwt_?auth\w*|jwt_?required|permission_?required|permissions_?required|has_?role\w*|protected|protect|guard"""
-    r"""|UseGuards|Authorize|PreAuthorize|Secured|Security"""
-    r"""|get_current_user|get_current_active_user|current_user|oauth2_scheme|Depends\s*\(\s*[^)]*(?:auth|user|token|perm|role|guard|sec))""",
+    r"""|api_?key_?auth\w*|basic_?auth\w*|mtls_?auth\w*|bearer_?auth\w*|internal_?auth\w*|service_?auth\w*|client_?cert_?auth\w*|hmac_?auth\w*"""
+    r"""|UseGuards|Authorize|PreAuthorize|PostAuthorize|Secured|Security|RolesAllowed|RequiresAuthentication|RequiresRoles|RequiresPermissions"""
+    r"""|IsAuthenticated|IsAdminUser|DjangoModelPermissions|HasAPIKey"""
+    r"""|HTTPBearer|HTTPBasic|APIKeyHeader|APIKeyQuery|APIKeyCookie|OAuth2PasswordBearer"""
+    r"""|AuthUser|AuthenticatedUser|MtlsCert|ClientCert|JwtClaims|AdminUser"""
+    r"""|get_current_user|get_current_active_user|current_user|oauth2_scheme"""
+    r"""|Depends\s*\(\s*[^)]*(?:auth|user|token|perm|role|guard|sec|api_?key|mtls|cert|basic|bearer|internal|service|hmac|session|login|admin|rbac|oauth)[^)]*\))"""
+    r"""|@(?:Auth|Roles|Permissions)\s*\(""",
     re.IGNORECASE,
 )
 
+_LARAVEL_AUTH_MW_RE = re.compile(
+    r"""->\s*middleware\s*\([^)]*(?:auth|sanctum|passport|jwt|api_?key|guard|basic|mtls|signed)""",
+    re.IGNORECASE,
+)
+
+_STRING_LITERAL_RE = re.compile(
+    r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`""",
+)
+
+_HANDLER_DECL_NAME_RE = re.compile(
+    r"""^([ \t]*(?:(?:export|default|pub(?:\([^)]*\))?|public|private|protected|static|readonly|override|abstract|async|func|fn|def|function)\s+)+)([A-Za-z_$][A-Za-z0-9_$]*)(\s*(?:<[^>\n]*>)?\s*\()""",
+)
+_BARE_METHOD_DECL_NAME_RE = re.compile(
+    r"""^([ \t]+)([A-Za-z_$][A-Za-z0-9_$]*)(\s*(?:<[^>\n]*>)?\s*\([^;\n]*\)\s*(?::[^{;\n]+)?(?:\{|=>))""",
+)
+
 _ROUTER_LEVEL_AUTH_RE = re.compile(
-    r"""\.(?:use|addHook|beforeEach)\s*\([^)]*(?:auth|jwt|token|guard|session|protect|verify|rbac|perm)"""
-    r"""|APIRouter\s*\([^)]*dependencies\s*=\s*\[[^\]]*(?:auth|user|token|guard|perm)"""
-    r"""|@UseGuards\s*\([^)]*\)\s*(?:\n\s*@[^\n]*)*\n\s*(?:export\s+)?class\b""",
+    r"""\.(?:use|addHook|beforeEach|layer|route_layer|wrap)\s*\([^)]*(?:auth|jwt|token|guard|session|protect|verify|rbac|perm|api_?key|mtls|basic|bearer|cert|internal_?token|service_?token|security)"""
+    r"""|APIRouter\s*\([^)]*dependencies\s*=\s*\[[^\]]*(?:auth|user|token|guard|perm|sec|api_?key|mtls|basic|bearer|cert|internal|service)"""
+    r"""|(?:@(?:UseGuards|Auth|Authorize|PreAuthorize|PostAuthorize|Secured|RolesAllowed|ApiKeyAuth|BasicAuth|MtlsAuth|RequireAuth|RequireApiKey|RequiresAuthentication)\b(?:\s*\([^)]*\))?|\[Authorize(?:\([^)]*\))?\])(?:\s*(?:@[^\n]*|//[^\n]*|\[[^\]]*\]))*\s*(?:export\s+)?(?:default\s+)?(?:public\s+)?(?:abstract\s+)?(?:final\s+)?class\b"""
+    r"""|\bpermission_classes\s*=\s*[\[(][^\]\)]*(?:IsAuthenticated|IsAdminUser|DjangoModelPermissions|HasAPIKey|ApiKey|Auth|Guard|Perm)"""
+    r"""|\bbefore_action\s+:(?:authenticate|require_auth|require_login|require_admin|require_api_key|authorize|verify_auth|verify_token|verify_api_key)\w*"""
+    r"""|\bRoute::middleware\s*\([^)]*(?:auth|sanctum|passport|jwt|api_?key|guard|basic|mtls|signed)""",
+    re.IGNORECASE,
+)
+
+_PUBLIC_ANNOTATION_RE = re.compile(
+    r"""(?:@(?:Public|IsPublic|AllowAnonymous|PermitAll|SkipAuth|NoAuth|BypassAuth|Anonymous|AnonymousAllowed|Unauthenticated)\b"""
+    r"""|\[AllowAnonymous\]"""
+    r"""|\bAllowAny\b"""
+    r"""|\bskip_before_action\b[^;\n]*(?:auth|login|guard|verify|token))""",
+    re.IGNORECASE,
+)
+
+_CONTROLLER_PUBLIC_RE = re.compile(
+    r"""(?:@(?:Public|IsPublic|AllowAnonymous|PermitAll|SkipAuth|NoAuth|BypassAuth|AnonymousAllowed)\b(?:\s*\([^)]*\))?|\[AllowAnonymous\])(?:\s*(?:@[^\n]*|//[^\n]*|\[[^\]]*\]))*\s*(?:export\s+)?(?:default\s+)?(?:public\s+)?(?:abstract\s+)?(?:final\s+)?class\b"""
+    r"""|\bpermission_classes\s*=\s*[\[(]\s*(?:permissions\.)?AllowAny\s*[\])]""",
     re.IGNORECASE,
 )
 
 _PUBLIC_ROUTE_PATH_RE = re.compile(
-    r"""(?:^|/)(?:health|healthz|live|livez|ready|readyz|ping|status|metrics|version"""
-    r"""|login|signin|sign-in|signup|sign-up|register|logout|signout|forgot-password|reset-password"""
-    r"""|oauth|callback|webhook|webhooks|public|docs|openapi|swagger|redoc)(?:/|$)""",
+    r"""(?:^|/)(?:health|healthz|health-?check|health_check|live|livez|liveness|ready|readyz|readiness"""
+    r"""|ping|status|metrics|version"""
+    r"""|login|signin|sign-in|signup|sign-up|register|logout|signout|forgot-password|reset-password|verify-email|confirm-email"""
+    r"""|auth/refresh"""
+    r"""|oauth|oauth2|oidc|callback|public|docs|api-docs|swagger-ui|redoc|\.well-known)(?:/|$)"""
+    r"""|(?:^|/)(?:jwks|openapi|swagger)(?:\.[A-Za-z0-9]+)?(?:/|$)""",
     re.IGNORECASE,
 )
 
+_WEBHOOK_ROUTE_PATH_RE = re.compile(
+    r"""(?:^|/)(?:[a-z0-9_-]*webhooks?)(?:/|$)""",
+    re.IGNORECASE,
+)
 
-def _route_auth_guards(text: str, route_line: int) -> tuple[str, ...]:
-    """Extract auth/guard middleware or decorator tokens attached to `route_line`."""
+_WEBHOOK_VERIFY_RE = re.compile(
+    r"""\b(?:verify_?(?:webhook_?)?(?:sig(?:nature)?|hmac|payload|digest|request|event)"""
+    r"""|validate_?(?:webhook_?)?(?:sig(?:nature)?|hmac|payload|digest|request)"""
+    r"""|check_?(?:webhook_?)?(?:sig(?:nature)?|hmac|digest)"""
+    r"""|construct_?event|constructEvent"""
+    r"""|createHmac|hmac\.new|hmac\.compare_digest|hmac\.New|hmac\.Equal|timingSafeEqual|constant_time_compare|secure_compare|ConstantTimeCompare|hash_equals|MessageDigest\.isEqual"""
+    r"""|svix|Webhook\.verify|webhook_?secret|WEBHOOK_SECRET|signing_?secret|SIGNING_SECRET"""
+    r"""|x-hub-signature|x-signature|stripe-signature|x-slack-signature|x-webhook-signature|svix-signature)\b""",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_ROUTE_PATH_RE = re.compile(
+    r"""(?:^|/)_?(?:internal|admin|private|system|debug)(?:/|$)""",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_CONTROLLER_TOKENS: frozenset[str] = frozenset({"internal", "admin"})
+
+_ROUTE_DECORATOR_LINE_RE = re.compile(
+    r"""^(?:@(?:(?:Get|Post|Put|Patch|Delete|Options|Head|All|RequestMapping|GetMapping|PostMapping|PutMapping|PatchMapping|DeleteMapping)\s*\(|(?:app|router|bp|blueprint)\.)|#\[(?:actix_web::)?(?:get|post|put|patch|delete|head|options)\s*\()""",
+    re.IGNORECASE,
+)
+
+_AUTH_MIDDLEWARE_NAME_RE = re.compile(
+    r"""\b[A-Za-z0-9_$]*(?:auth|jwt|token|session|guard|rbac|perm|api_?key|mtls|basic_?auth|bearer|protect|verify_?(?:auth|jwt|token|user|session|api_?key)|security|internal_?(?:auth|token)|service_?(?:auth|token))[A-Za-z0-9_$]*\b""",
+    re.IGNORECASE,
+)
+
+_NEST_APPLY_EXCLUDE_RE = re.compile(
+    r"""\.apply\s*\((?P<mw>[^)]+)\)\s*\.exclude\s*\(""",
+    re.DOTALL,
+)
+
+_EXPRESS_UNLESS_RE = re.compile(
+    r"""(?P<mw>[A-Za-z0-9_$.]+(?:\s*\([^)]*\))?)\s*\.unless\s*\(""",
+    re.DOTALL,
+)
+
+_MW_HOOK_OPEN_RE = re.compile(
+    r"""\.(?:use|addHook)\s*\(""",
+)
+
+_MW_SKIP_PATH_COND_RE = re.compile(
+    r"""\b(?:req|request)\.(?:path|url|originalUrl|routerPath)\s*(?:===|==|\.startsWith\s*\(|\.includes\s*\()\s*['"]([^'"]+)['"]""",
+)
+
+_SECURITY_SERVICE_CONTAINER_DIRS: frozenset[str] = frozenset({
+    "services", "apps", "applications", "packages", "crates", "libs",
+})
+_SECURITY_STD_TOP_DIRS: frozenset[str] = frozenset({
+    "src", "app", "lib", "pkg", "cmd", "internal", "api", "server",
+    "routes", "controllers", "handlers", "views", "endpoints", "routers",
+    "web", "http", "rest", "graphql", "v1", "v2", "config", "common", "shared", "modules",
+})
+_SECURITY_SERVICE_SUBDIRS: frozenset[str] = frozenset({
+    "src", "app", "cmd", "internal", "pkg", "lib",
+})
+_SECURITY_SERVICE_MANIFESTS: tuple[str, ...] = (
+    "package.json", "pyproject.toml", "go.mod", "Cargo.toml",
+    "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile",
+    "composer.json", "nest-cli.json", "manage.py",
+)
+
+
+def _make_security_service_resolver(
+    abs_root: str,
+    parsed_cfg: Optional[_arch_config.ConfigOk],
+) -> _surfaces.ServiceResolver:
+    """Resolve owning service/app root for SEC001 service-wide baseline comparisons.
+
+    Uses configured monorepo `parts` (not inner `arch.modules`), then workspace container
+    directories (`services/*`, `apps/*`, `packages/*`), then top-level service folders
+    containing `src/` or a project manifest, falling back to `'root'`.
+    """
+    part_roots: list[str] = []
+    if parsed_cfg is not None:
+        for p in parsed_cfg.parts:
+            norm_p = _norm_rel(p.path).strip("/")
+            if norm_p and norm_p != ".":
+                part_roots.append(norm_p)
+    sorted_parts = sorted(set(part_roots), key=lambda p: (-len(p), p))
+    manifest_cache: dict[str, bool] = {}
+
+    def _has_manifest(top_dir: str) -> bool:
+        cached = manifest_cache.get(top_dir)
+        if cached is not None:
+            return cached
+        dir_full = os.path.join(abs_root, top_dir)
+        found = os.path.isdir(dir_full) and any(
+            os.path.isfile(os.path.join(dir_full, mf)) for mf in _SECURITY_SERVICE_MANIFESTS
+        )
+        manifest_cache[top_dir] = found
+        return found
+
+    def _resolve(rel_path: str) -> str:
+        norm = _norm_rel(rel_path)
+        for pr in sorted_parts:
+            if norm == pr or norm.startswith(pr + "/"):
+                return pr
+        parts = norm.split("/")
+        if len(parts) >= 3 and parts[0].lower() in _SECURITY_SERVICE_CONTAINER_DIRS:
+            return f"{parts[0]}/{parts[1]}"
+        if len(parts) >= 3 and parts[0].lower() not in _SECURITY_STD_TOP_DIRS:
+            if parts[1].lower() in _SECURITY_SERVICE_SUBDIRS or _has_manifest(parts[0]):
+                return parts[0]
+        return "root"
+
+    return _resolve
+
+
+def _is_sensitive_controller_filename(rel_path: str) -> bool:
+    """True when the route-defining file's basename contains an `internal` or `admin` token."""
+    base = os.path.basename(rel_path)
+    stem = base.split(".", 1)[0]
+    camel_split = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", stem)
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", camel_split.lower()) if tok]
+    return any(tok in _SENSITIVE_CONTROLLER_TOKENS for tok in tokens)
+
+
+def _is_public_route_tagged(fpath: str, node_map: Mapping[str, _arch_engine.NodeArchInfo]) -> bool:
+    ninfo = node_map.get(fpath)
+    return ninfo is not None and bool(ninfo.tags & _PUBLIC_ROUTE_TAGS)
+
+
+def _route_decorator_window(text: str, route_line: int) -> str:
+    """Return decorators/attributes and signature lines attached to `route_line`."""
     lines = text.splitlines()
     if not lines or route_line <= 0 or route_line > len(lines):
-        return ()
+        return ""
     idx = route_line - 1
     attached: list[str] = []
-    # Scan upward ONLY through contiguous decorator/attribute lines (`@` or `#[`), never crossing sibling statements
+
+    # Scan upward through contiguous decorators/attributes (never crossing sibling routes or statements)
     up = idx - 1
-    while up >= max(0, idx - 6):
-        s = lines[up].strip()
+    paren_balance = 0
+    while up >= max(0, idx - 10):
+        raw_up = lines[up]
+        s = raw_up.strip()
         if not s:
             break
-        if s.startswith(("@", "#[")):
-            attached.append(lines[up])
+        if _ROUTE_DECORATOR_LINE_RE.match(s):
+            break
+        if s.startswith(("@", "#[", "[Authorize", "[AllowAnonymous")):
+            attached.append(raw_up)
+            paren_balance = 0
             up -= 1
             continue
+        # Support multi-line decorators above the route line (e.g. `@ApiOperation({\n  summary: '...'\n})`)
+        if paren_balance > 0 or s.endswith((")", "})", "])", "),", "},")):
+            close_diff = (raw_up.count(")") + raw_up.count("}")) - (raw_up.count("(") + raw_up.count("{"))
+            if s.startswith("}") and paren_balance <= 0 and not s.startswith("})"):
+                break
+            paren_balance += close_diff
+            if paren_balance >= 0:
+                attached.append(raw_up)
+                up -= 1
+                continue
         break
     attached.reverse()
 
-    # Include the route line itself and continuation lines of the same call/signature (never crossing next route)
+    # Include the route line itself and continuation / following decorator & signature lines
     cur_line = lines[idx]
     attached.append(cur_line)
-    # If the route line is a decorator (`@app.get(...)` / `@Get(...)` / `#[get(...)]`) or has unclosed `(`,
-    # include the immediately following function signature / continuation lines (up to 3 lines).
     cur_stripped = cur_line.strip()
-    needs_next = cur_stripped.startswith(("@", "#[")) or (cur_line.count("(") > cur_line.count(")"))
+    is_decorator_route = cur_stripped.startswith(("@", "#["))
+    needs_next = is_decorator_route or (cur_line.count("(") > cur_line.count(")"))
     if needs_next:
         open_parens = cur_line.count("(") - cur_line.count(")")
-        for down in range(idx + 1, min(len(lines), idx + 4)):
+        for down in range(idx + 1, min(len(lines), idx + 12)):
             nxt = lines[down]
             nxt_s = nxt.strip()
             if not nxt_s:
                 break
+            if _ROUTE_DECORATOR_LINE_RE.match(nxt_s):
+                break
+            if nxt_s == "}":
+                break
             attached.append(nxt)
             open_parens += nxt.count("(") - nxt.count(")")
-            if not cur_stripped.startswith(("@", "#[")) and open_parens <= 0:
+            if not is_decorator_route and open_parens <= 0:
                 break
-            if cur_stripped.startswith(("@", "#[")) and (nxt_s.endswith(":") or "{" in nxt_s):
-                break
+            if is_decorator_route and not nxt_s.startswith(("@", "#[")) and open_parens <= 0:
+                if nxt_s.endswith(":") or "{" in nxt_s:
+                    break
 
-    window = "\n".join(attached)
-    return tuple(sorted(set(m.group(0) for m in _AUTH_GUARD_TOKEN_RE.finditer(window))))
+    return "\n".join(attached)
+
+
+def _sanitize_window_for_guard_scan(window: str) -> str:
+    """Strip comments, string literals, and handler method declaration names before guard token scanning."""
+    no_c_comments = _overlay_imports.strip_c_comments_preserve_lines(window)
+    out_lines: list[str] = []
+    for raw_ln in no_c_comments.splitlines():
+        stripped = raw_ln.strip()
+        # Strip Python/Ruby `#` comments while preserving Rust `#[...]` attribute macros
+        if not stripped.startswith("#[") and "#" in raw_ln:
+            # Strip only `#` outside quotes by blanking strings first
+            ln = _STRING_LITERAL_RE.sub('""', raw_ln)
+            ln = ln.split("#", 1)[0]
+        else:
+            ln = _STRING_LITERAL_RE.sub('""', raw_ln)
+        s = ln.strip()
+        if not s.startswith(("@", "#[", "[")):
+            ln = _HANDLER_DECL_NAME_RE.sub(r"\1\3", ln)
+            ln = _BARE_METHOD_DECL_NAME_RE.sub(r"\1\3", ln)
+        out_lines.append(ln)
+    return "\n".join(out_lines)
+
+
+def _route_auth_guards(text: str, route_line: int) -> tuple[str, ...]:
+    """Extract auth/guard middleware or decorator tokens attached to `route_line`."""
+    window = _route_decorator_window(text, route_line)
+    if not window:
+        return ()
+    tokens: set[str] = set()
+    for lm in _LARAVEL_AUTH_MW_RE.finditer(window):
+        tokens.add(lm.group(0))
+    sanitized = _sanitize_window_for_guard_scan(window)
+    for m in _AUTH_GUARD_TOKEN_RE.finditer(sanitized):
+        tokens.add(m.group(0))
+    return tuple(sorted(tokens))
+
+
+def _route_is_explicitly_public(text: str, route_line: int) -> bool:
+    """True when `route_line` carries an explicit public annotation (`@Public`, `@AllowAnonymous`, `AllowAny`)."""
+    window = _route_decorator_window(text, route_line)
+    if not window:
+        return False
+    return _PUBLIC_ANNOTATION_RE.search(window) is not None
+
+
+def _webhook_has_signature_verification(fpath: str, text: str, route_line: int) -> bool:
+    """True when a webhook route handler verifies HMAC/webhook signatures."""
+    lines = text.splitlines()
+    if not lines or route_line <= 0 or route_line > len(lines):
+        return False
+    ext = _file_ext(fpath)
+    lang = "py" if ext in _PY_EXTS else "js"
+    idx = route_line - 1
+    sig_start = route_line
+    if lines[idx].strip().startswith(("@", "#[")):
+        for scan in range(idx + 1, min(len(lines), idx + 12)):
+            s = lines[scan].strip()
+            if not s or s.startswith(("@", "#[")):
+                continue
+            sig_start = scan + 1
+            break
+    end_ln = _find_block_end_line(lines, sig_start, lang)
+    block = "\n".join(lines[max(0, route_line - 1):min(len(lines), max(end_ln, route_line + 1))])
+    if _WEBHOOK_VERIFY_RE.search(block):
+        return True
+
+    # If the route call delegates to a handler identifier defined in the same file (e.g. `router.post('/webhook', handleStripe)`),
+    # inspect that local handler's body as well.
+    route_sig_line = "\n".join(lines[idx:min(len(lines), idx + 3)])
+    callee_names = set(re.findall(r"""(?:,\s*|\bthis\.)([A-Za-z_$][A-Za-z0-9_$]*)\b""", route_sig_line))
+    for callee in sorted(callee_names):
+        if callee in ("req", "res", "next", "request", "response", "ctx", "async", "function"):
+            continue
+        def_pat = re.compile(
+            rf"""^[ \t]*(?:(?:export|async|public|private|protected|static)\s+)*(?:function\s+|def\s+|fn\s+)?{re.escape(callee)}\s*(?:=\s*(?:async\s*)?)?\(""",
+            re.MULTILINE,
+        )
+        dm = def_pat.search(text)
+        if dm is not None:
+            fn_ln = text.count("\n", 0, dm.start()) + 1
+            fn_end = _find_block_end_line(lines, fn_ln, lang)
+            fn_body = "\n".join(lines[max(0, fn_ln - 1):min(len(lines), fn_end)])
+            if _WEBHOOK_VERIFY_RE.search(fn_body):
+                return True
+    return False
+
+
+def _extract_balanced_call_span(text: str, open_paren_pos: int, max_chars: int = 4000) -> tuple[str, int]:
+    """Return `(body, close_paren_pos)` for matching `(...)` starting at `open_paren_pos`."""
+    if open_paren_pos < 0 or open_paren_pos >= len(text) or text[open_paren_pos] != "(":
+        return "", open_paren_pos
+    depth = 1
+    pos = open_paren_pos + 1
+    end_limit = min(len(text), open_paren_pos + max_chars)
+    in_quote: Optional[str] = None
+    while pos < end_limit and depth > 0:
+        ch = text[pos]
+        if in_quote is not None:
+            if ch == "\\" and pos + 1 < end_limit:
+                pos += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"', "`"):
+                in_quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return text[open_paren_pos + 1:pos], pos
+        pos += 1
+    return text[open_paren_pos + 1:pos], pos
+
+
+def _extract_balanced_call_body(text: str, open_paren_pos: int, max_chars: int = 4000) -> str:
+    """Return substring inside matching `(...)` starting at `open_paren_pos`."""
+    body, _ = _extract_balanced_call_span(text, open_paren_pos, max_chars=max_chars)
+    return body
+
+
+_CHAINED_EXCLUDE_RE = re.compile(r"\s*\.exclude\s*\(")
+_API_VERSION_PREFIX_RE = re.compile(r"^/(?:api(?:/v\d+)?|v\d+)(?=/|$)", re.IGNORECASE)
+
+
+def _paths_match_for_middleware_exclude(excluded_path: str, route_path: str) -> bool:
+    """Exact normalized path match allowing only optional leading `/api` or `/vN` prefix differences."""
+    if "*" in excluded_path:
+        return False
+    ex_norm = (_surfaces.normalize_api_path(excluded_path) or excluded_path.strip().lower()).rstrip("/") or "/"
+    rt_norm = (_surfaces.normalize_api_path(route_path) or route_path.strip().lower()).rstrip("/") or "/"
+    if ex_norm == rt_norm:
+        return True
+    ex_stripped = _API_VERSION_PREFIX_RE.sub("", ex_norm) or "/"
+    rt_stripped = _API_VERSION_PREFIX_RE.sub("", rt_norm) or "/"
+    return ex_stripped == rt_stripped
+
+
+def _extract_middleware_exclusions(text: str) -> list[tuple[str, str, int, str]]:
+    """Extract `(method, raw_path, line, middleware_name)` carved out of auth middleware."""
+    cleaned = _overlay_imports.strip_c_comments_preserve_lines(text)
+    out: list[tuple[str, str, int, str]] = []
+
+    # 1. NestJS MiddlewareConsumer: `.apply(AuthMiddleware).exclude(...)[.exclude(...)]*`
+    for m in _NEST_APPLY_EXCLUDE_RE.finditer(cleaned):
+        mw_raw = m.group("mw").strip()
+        if not _AUTH_MIDDLEWARE_NAME_RE.search(mw_raw):
+            continue
+        mw_name = " ".join(mw_raw.split())[:60]
+        open_paren = m.end() - 1
+        while True:
+            body, close_paren = _extract_balanced_call_span(cleaned, open_paren)
+            body_start = open_paren + 1
+            # Parse object literals `{ path: '...', method: RequestMethod.GET }` first, then standalone strings
+            obj_spans: list[tuple[int, int]] = []
+            for om in re.finditer(r"\{[^{}]*\}", body):
+                obj_spans.append((om.start(), om.end()))
+                obj_text = om.group(0)
+                pm = re.search(r"""\bpath\s*:\s*(['"`])([^'"`]+)\1""", obj_text)
+                if pm is None:
+                    continue
+                raw_path = pm.group(2).strip()
+                mm = re.search(r"""\bmethod\s*:\s*(?:RequestMethod\.)?([A-Za-z]+)""", obj_text)
+                method = mm.group(1).upper() if mm else "ANY"
+                if method == "ALL":
+                    method = "ANY"
+                ln = cleaned.count("\n", 0, body_start + om.start()) + 1
+                out.append((method, raw_path, ln, mw_name))
+            for sm in re.finditer(r"""(['"`])([^'"`]+)\1""", body):
+                if any(a <= sm.start() < b for a, b in obj_spans):
+                    continue
+                raw_path = sm.group(2).strip()
+                if not raw_path:
+                    continue
+                ln = cleaned.count("\n", 0, body_start + sm.start()) + 1
+                out.append(("ANY", raw_path, ln, mw_name))
+            if close_paren >= len(cleaned) or cleaned[close_paren] != ")":
+                break
+            nxt_excl = _CHAINED_EXCLUDE_RE.match(cleaned, close_paren + 1)
+            if nxt_excl is None:
+                break
+            open_paren = nxt_excl.end() - 1
+
+    # 2. Express/Fastify `.unless({ path: [...] })`
+    for m in _EXPRESS_UNLESS_RE.finditer(cleaned):
+        mw_raw = m.group("mw").strip()
+        if not _AUTH_MIDDLEWARE_NAME_RE.search(mw_raw):
+            continue
+        mw_name = " ".join(mw_raw.split())[:60]
+        open_paren = m.end() - 1
+        body = _extract_balanced_call_body(cleaned, open_paren)
+        body_start = open_paren + 1
+        path_arr = re.search(r"""\bpath\s*:\s*\[([^\]]*)\]""", body, re.DOTALL)
+        scan_slice = path_arr.group(1) if path_arr else body
+        slice_offset = body_start + (path_arr.start(1) if path_arr else 0)
+        obj_spans = []
+        for om in re.finditer(r"\{[^{}]*\}", scan_slice):
+            obj_spans.append((om.start(), om.end()))
+            obj_text = om.group(0)
+            um = re.search(r"""\b(?:url|path)\s*:\s*(['"`])([^'"`]+)\1""", obj_text)
+            if um is None:
+                continue
+            raw_path = um.group(2).strip()
+            mm = re.search(r"""\bmethods?\s*:\s*\[?\s*['"]([A-Za-z]+)['"]""", obj_text)
+            method = mm.group(1).upper() if mm else "ANY"
+            ln = cleaned.count("\n", 0, slice_offset + om.start()) + 1
+            out.append((method, raw_path, ln, mw_name))
+        for sm in re.finditer(r"""(['"`])(/[^'"`]*)\1""", scan_slice):
+            if any(a <= sm.start() < b for a, b in obj_spans):
+                continue
+            raw_path = sm.group(2).strip()
+            ln = cleaned.count("\n", 0, slice_offset + sm.start()) + 1
+            out.append(("ANY", raw_path, ln, mw_name))
+
+    # 3. Express/Fastify inline `.use(...)` / `.addHook(...)` callback that bypasses auth on specific paths
+    for hm in _MW_HOOK_OPEN_RE.finditer(cleaned):
+        open_paren = hm.end() - 1
+        body = _extract_balanced_call_body(cleaned, open_paren, max_chars=2000)
+        if not body or not _AUTH_MIDDLEWARE_NAME_RE.search(body):
+            continue
+        if "return" not in body:
+            continue
+        body_start = open_paren + 1
+        mw_m = _AUTH_MIDDLEWARE_NAME_RE.search(body)
+        mw_name = mw_m.group(0) if mw_m else "auth middleware"
+        for cm in _MW_SKIP_PATH_COND_RE.finditer(body):
+            tail = body[cm.end():cm.end() + 120]
+            if re.search(r"\breturn\s*(?:next\s*\(\s*\)|;|\n|$)", tail):
+                raw_path = cm.group(1).strip()
+                ln = cleaned.count("\n", 0, body_start + cm.start()) + 1
+                out.append(("ANY", raw_path, ln, mw_name))
+
+    return out
 
 
 def _is_sensitive_file(fpath: str, node_map: Mapping[str, _arch_engine.NodeArchInfo]) -> bool:
@@ -3533,26 +4276,64 @@ def _evaluate_security_family(
     rev_adj: Mapping[str, set[str]],
     text_cache: dict[str, Optional[str]],
     base_cache: dict[str, Optional[str]],
+    sec_svc_resolver: Optional[_surfaces.ServiceResolver] = None,
 ) -> list[QualityGateFinding]:
     findings: list[QualityGateFinding] = []
+    resolve_sec_svc = sec_svc_resolver or (lambda rel: _surfaces.default_service_for_file(rel))
 
-    # 7a. SEC001: New/modified backend route missing auth/guard present on >=70% of sibling routes
+    # 7a. SEC001: Two-level auth guard baseline (controller/sibling + service/app),
+    # sensitive-path escalation, webhook HMAC verification, and middleware exclusion checks.
+    code_routes: list[_surfaces.BackendRoute] = []
+    router_wide_auth: dict[str, bool] = {}
+    controller_public: dict[str, bool] = {}
+    route_guards: dict[tuple[str, int, str, str], tuple[str, ...]] = {}
+    route_explicit_public: dict[tuple[str, int, str, str], bool] = {}
+    route_webhook_verified: dict[tuple[str, int, str, str], bool] = {}
+    route_service: dict[str, str] = {}
+
     if surf_inventory is not None and surf_inventory.backend_api:
         # Exclude OpenAPI spec routes (only inspect real backend handler files)
         code_routes = [r for r in surf_inventory.backend_api if r.framework != "openapi"]
         by_file: dict[str, list[_surfaces.BackendRoute]] = defaultdict(list)
         by_dir: dict[str, list[_surfaces.BackendRoute]] = defaultdict(list)
+        by_service: dict[str, list[_surfaces.BackendRoute]] = defaultdict(list)
         for r in code_routes:
+            svc = route_service.get(r.file)
+            if svc is None:
+                svc = resolve_sec_svc(r.file)
+                route_service[r.file] = svc
             by_file[r.file].append(r)
             by_dir[r.file.rpartition("/")[0]].append(r)
+            by_service[svc].append(r)
 
-        router_wide_auth: dict[str, bool] = {}
-        route_guards: dict[tuple[str, int, str, str], tuple[str, ...]] = {}
         for r in code_routes:
             text = _read_disk_text(abs_root, r.file, text_cache) or ""
             if r.file not in router_wide_auth:
                 router_wide_auth[r.file] = bool(_ROUTER_LEVEL_AUTH_RE.search(text))
-            route_guards[(r.file, r.line, r.method, r.path)] = _route_auth_guards(text, r.line)
+                controller_public[r.file] = (
+                    bool(_CONTROLLER_PUBLIC_RE.search(text))
+                    or _is_public_route_tagged(r.file, node_map)
+                )
+            rkey = (r.file, r.line, r.method, r.path)
+            route_guards[rkey] = _route_auth_guards(text, r.line)
+            route_explicit_public[rkey] = controller_public[r.file] or _route_is_explicitly_public(text, r.line)
+            if _WEBHOOK_ROUTE_PATH_RE.search(r.path):
+                route_webhook_verified[rkey] = _webhook_has_signature_verification(r.file, text, r.line)
+
+        def _is_guarded_route(rt: _surfaces.BackendRoute) -> bool:
+            rk = (rt.file, rt.line, rt.method, rt.path)
+            return router_wide_auth.get(rt.file, False) or bool(route_guards.get(rk, ()))
+
+        def _is_exempt_public_route(rt: _surfaces.BackendRoute) -> bool:
+            rk = (rt.file, rt.line, rt.method, rt.path)
+            if route_explicit_public.get(rk, False):
+                return True
+            if _SENSITIVE_ROUTE_PATH_RE.search(rt.path):
+                return False
+            return bool(_PUBLIC_ROUTE_PATH_RE.search(rt.path))
+
+        def _is_baseline_eligible(rt: _surfaces.BackendRoute) -> bool:
+            return not _is_exempt_public_route(rt) and not _WEBHOOK_ROUTE_PATH_RE.search(rt.path)
 
         for r in code_routes:
             if scoped_files is not None and r.file not in scoped_files:
@@ -3562,39 +4343,16 @@ def _evaluate_security_family(
                 # Only check routes added or modified in the diff
                 if not any(abs(r.line - ln) <= 2 for ln in added_lns):
                     continue
-            if _PUBLIC_ROUTE_PATH_RE.search(r.path):
+            rkey = (r.file, r.line, r.method, r.path)
+            if _is_exempt_public_route(r):
                 continue
-            if router_wide_auth.get(r.file, False):
-                continue
-            guards = route_guards[(r.file, r.line, r.method, r.path)]
-            if guards:
+            if _is_guarded_route(r):
                 continue
 
-            # Compare against sibling routes in same file first, else same directory
-            file_siblings = [
-                s for s in by_file[r.file]
-                if not (s.file == r.file and s.line == r.line and s.method == r.method and s.path == r.path)
-                and not _PUBLIC_ROUTE_PATH_RE.search(s.path)
-            ]
-            siblings = file_siblings if len(file_siblings) >= 2 else [
-                s for s in by_dir[r.file.rpartition("/")[0]]
-                if not (s.file == r.file and s.line == r.line and s.method == r.method and s.path == r.path)
-                and not _PUBLIC_ROUTE_PATH_RE.search(s.path)
-            ]
-            if len(siblings) < 2:
-                continue
-
-            guarded_siblings: list[_surfaces.BackendRoute] = []
-            sibling_guard_names: set[str] = set()
-            for s in siblings:
-                s_guards = route_guards[(s.file, s.line, s.method, s.path)]
-                if s_guards or router_wide_auth.get(s.file, False):
-                    guarded_siblings.append(s)
-                    sibling_guard_names.update(s_guards)
-
-            ratio = len(guarded_siblings) / len(siblings)
-            if len(guarded_siblings) >= 2 and ratio + 1e-9 >= 0.70:
-                guard_preview = ", ".join(sorted(sibling_guard_names)[:3]) or "auth middleware"
+            # Webhook routes: require HMAC/signature verification (or explicit @Public() / auth guard)
+            if _WEBHOOK_ROUTE_PATH_RE.search(r.path):
+                if route_webhook_verified.get(rkey, False):
+                    continue
                 fp = make_fingerprint("SEC001", "security", r.file, f"{r.method} {r.path}", "missing-auth-guard")
                 findings.append(QualityGateFinding(
                     rule_id="SEC001",
@@ -3605,20 +4363,243 @@ def _evaluate_security_family(
                     end_line=max(1, r.line),
                     symbol=f"{r.method} {r.path}",
                     message=(
-                        f"Route '{r.method} {r.path}' in '{r.file}:{r.line}' is missing auth/guard "
-                        f"present on {len(guarded_siblings)}/{len(siblings)} ({int(round(ratio * 100))}%) sibling routes"
+                        f"Webhook route '{r.method} {r.path}' in '{r.file}:{r.line}' "
+                        f"lacks signature/HMAC verification and auth guard"
                     ),
-                    hint=f"Add auth guard ({guard_preview}) to '{r.method} {r.path}' or explicitly allowlist public access.",
+                    hint=(
+                        f"Verify webhook signature (HMAC/timingSafeEqual/constructEvent) on '{r.method} {r.path}' "
+                        f"or annotate explicitly with @Public()."
+                    ),
                     fingerprint=fp,
                     metadata={
                         "method": r.method,
                         "path": r.path,
-                        "guarded_siblings": len(guarded_siblings),
-                        "total_siblings": len(siblings),
-                        "sibling_guard_ratio": round(ratio, 4),
-                        "sibling_guards": sorted(sibling_guard_names)[:5],
+                        "baseline_scope": "webhook-unverified",
+                        "webhook_unverified": True,
                     },
                 ))
+                continue
+
+            # Level 1: Per-controller/file (or same-dir) sibling baseline (>= 70%)
+            file_siblings = [
+                s for s in by_file[r.file]
+                if not (s.file == r.file and s.line == r.line and s.method == r.method and s.path == r.path)
+                and _is_baseline_eligible(s)
+            ]
+            siblings = file_siblings if len(file_siblings) >= 2 else [
+                s for s in by_dir[r.file.rpartition("/")[0]]
+                if not (s.file == r.file and s.line == r.line and s.method == r.method and s.path == r.path)
+                and _is_baseline_eligible(s)
+            ]
+
+            emitted = False
+            if len(siblings) >= 2:
+                guarded_siblings: list[_surfaces.BackendRoute] = []
+                sibling_guard_names: set[str] = set()
+                for s in siblings:
+                    s_guards = route_guards[(s.file, s.line, s.method, s.path)]
+                    if _is_guarded_route(s):
+                        guarded_siblings.append(s)
+                        sibling_guard_names.update(s_guards)
+
+                ratio = len(guarded_siblings) / len(siblings)
+                if len(guarded_siblings) >= 2 and ratio + 1e-9 >= 0.70:
+                    guard_preview = ", ".join(sorted(sibling_guard_names)[:3]) or "auth middleware"
+                    fp = make_fingerprint("SEC001", "security", r.file, f"{r.method} {r.path}", "missing-auth-guard")
+                    findings.append(QualityGateFinding(
+                        rule_id="SEC001",
+                        family="security",
+                        severity="error",
+                        file=r.file,
+                        line=max(1, r.line),
+                        end_line=max(1, r.line),
+                        symbol=f"{r.method} {r.path}",
+                        message=(
+                            f"Route '{r.method} {r.path}' in '{r.file}:{r.line}' is missing auth/guard "
+                            f"present on {len(guarded_siblings)}/{len(siblings)} ({int(round(ratio * 100))}%) sibling routes"
+                        ),
+                        hint=f"Add auth guard ({guard_preview}) to '{r.method} {r.path}' or explicitly allowlist public access.",
+                        fingerprint=fp,
+                        metadata={
+                            "method": r.method,
+                            "path": r.path,
+                            "baseline_scope": "sibling",
+                            "guarded_siblings": len(guarded_siblings),
+                            "total_siblings": len(siblings),
+                            "sibling_guard_ratio": round(ratio, 4),
+                            "sibling_guards": sorted(sibling_guard_names)[:5],
+                        },
+                    ))
+                    emitted = True
+
+            if emitted:
+                continue
+
+            is_sensitive_path = bool(_SENSITIVE_ROUTE_PATH_RE.search(r.path))
+            is_sensitive_file = _is_sensitive_controller_filename(r.file)
+
+            # Level 2: Service/app-wide baseline fallback when controller has 0% guarded routes
+            controller_guarded_count = sum(
+                1 for s in by_file[r.file]
+                if _is_baseline_eligible(s) and _is_guarded_route(s)
+            )
+            svc = route_service.get(r.file, "root")
+            peer_service_routes = [
+                s for s in by_service[svc]
+                if s.file != r.file and _is_baseline_eligible(s)
+            ]
+            if controller_guarded_count == 0 and peer_service_routes:
+                guarded_service_routes: list[_surfaces.BackendRoute] = []
+                service_guard_names: set[str] = set()
+                for s in peer_service_routes:
+                    if _is_guarded_route(s):
+                        guarded_service_routes.append(s)
+                        service_guard_names.update(route_guards[(s.file, s.line, s.method, s.path)])
+                svc_ratio = len(guarded_service_routes) / len(peer_service_routes)
+                if len(guarded_service_routes) >= 3 and svc_ratio + 1e-9 >= 0.50:
+                    guard_preview = ", ".join(sorted(service_guard_names)[:3]) or "auth middleware"
+                    fp = make_fingerprint("SEC001", "security", r.file, f"{r.method} {r.path}", "missing-auth-guard")
+                    findings.append(QualityGateFinding(
+                        rule_id="SEC001",
+                        family="security",
+                        severity="error",
+                        file=r.file,
+                        line=max(1, r.line),
+                        end_line=max(1, r.line),
+                        symbol=f"{r.method} {r.path}",
+                        message=(
+                            f"Route '{r.method} {r.path}' in '{r.file}:{r.line}' is missing auth/guard "
+                            f"(0% guarded routes in file vs {int(round(svc_ratio * 100))}% service baseline "
+                            f"across {len(guarded_service_routes)}/{len(peer_service_routes)} routes in '{svc}')"
+                        ),
+                        hint=f"Add auth guard ({guard_preview}) to '{r.file}' or annotate public routes explicitly with @Public().",
+                        fingerprint=fp,
+                        metadata={
+                            "method": r.method,
+                            "path": r.path,
+                            "baseline_scope": "service",
+                            "service": svc,
+                            "controller_guard_ratio": 0.0,
+                            "service_guard_ratio": round(svc_ratio, 4),
+                            "service_guarded_routes": len(guarded_service_routes),
+                            "service_total_routes": len(peer_service_routes),
+                            "service_guards": sorted(service_guard_names)[:5],
+                            "sensitive_path": is_sensitive_path or is_sensitive_file,
+                        },
+                    ))
+                    emitted = True
+
+            if emitted:
+                continue
+
+            # Sensitive-path / privileged controller escalation (independent of sibling/service ratio)
+            if is_sensitive_path or is_sensitive_file:
+                reason_kind = "sensitive route path" if is_sensitive_path else "privileged controller filename"
+                fp = make_fingerprint("SEC001", "security", r.file, f"{r.method} {r.path}", "missing-auth-guard")
+                findings.append(QualityGateFinding(
+                    rule_id="SEC001",
+                    family="security",
+                    severity="error",
+                    file=r.file,
+                    line=max(1, r.line),
+                    end_line=max(1, r.line),
+                    symbol=f"{r.method} {r.path}",
+                    message=(
+                        f"Privileged route '{r.method} {r.path}' in '{r.file}:{r.line}' ({reason_kind}) "
+                        f"has zero auth, mTLS, or API-key guards"
+                    ),
+                    hint=(
+                        f"Protect '{r.method} {r.path}' with an auth/mTLS/API-key/internal guard "
+                        f"or annotate explicitly with @Public() if intentionally public."
+                    ),
+                    fingerprint=fp,
+                    metadata={
+                        "method": r.method,
+                        "path": r.path,
+                        "baseline_scope": "sensitive-path",
+                        "sensitive_path": is_sensitive_path,
+                        "sensitive_filename": is_sensitive_file,
+                    },
+                ))
+
+    # 7a-ii. SEC001 middleware exclusion check (NestJS MiddlewareConsumer.exclude, Express/Fastify exclusions)
+    mw_candidate_files = sorted(
+        f for f in (scoped_files if scoped_files is not None else known_files)
+        if not f.startswith("pkg:") and not _is_non_prod_file(f) and _file_ext(f) in _JS_EXTS
+    )
+    for mw_file in mw_candidate_files:
+        mw_text = _read_disk_text(abs_root, mw_file, text_cache)
+        if not mw_text:
+            continue
+        if not any(tok in mw_text for tok in (".exclude(", ".unless(", ".use(", ".addHook(")):
+            continue
+        exclusions = _extract_middleware_exclusions(mw_text)
+        if not exclusions:
+            continue
+        mw_lines = mw_text.splitlines()
+        mw_svc = resolve_sec_svc(mw_file)
+        added_lns_mw = set(diff_ctx.added_lines.get(mw_file, {}).keys()) if (
+            diff_ctx is not None and mw_file not in diff_ctx.added_files
+        ) else None
+        for ex_method, raw_ex_path, ex_line, mw_name in exclusions:
+            if added_lns_mw is not None:
+                if not any(abs(ex_line - ln) <= 2 for ln in added_lns_mw):
+                    continue
+            norm_ex_path = "/" + raw_ex_path.strip().lstrip("/")
+            if norm_ex_path == "/":
+                continue
+            if not _SENSITIVE_ROUTE_PATH_RE.search(norm_ex_path) and _PUBLIC_ROUTE_PATH_RE.search(norm_ex_path):
+                continue
+            if _is_public_route_tagged(mw_file, node_map):
+                continue
+            # Check inline `@Public` / `public-route` comment on exclude line or preceding line
+            ctx_comment = "\n".join(mw_lines[max(0, ex_line - 2):min(len(mw_lines), ex_line)])
+            if re.search(r"(?:@Public|public-route|public_route)", ctx_comment, re.IGNORECASE):
+                continue
+            # Check if matching routes in the same service (strict path + compatible HTTP method) are exempt
+            matching_routes = [
+                cr for cr in code_routes
+                if route_service.get(cr.file, resolve_sec_svc(cr.file)) == mw_svc
+                and _paths_match_for_middleware_exclude(norm_ex_path, cr.path)
+                and (ex_method == "ANY" or cr.method == "ANY" or cr.method == ex_method)
+            ]
+            matched_exempt = bool(matching_routes) and all(
+                (
+                    route_explicit_public.get((cr.file, cr.line, cr.method, cr.path), False)
+                    or router_wide_auth.get(cr.file, False)
+                    or bool(route_guards.get((cr.file, cr.line, cr.method, cr.path), ()))
+                    or _is_public_route_tagged(cr.file, node_map)
+                    or route_webhook_verified.get((cr.file, cr.line, cr.method, cr.path), False)
+                )
+                for cr in matching_routes
+            )
+            if matched_exempt:
+                continue
+            fp = make_fingerprint("SEC001", "security", mw_file, f"{ex_method} {norm_ex_path}", "middleware-exclude")
+            findings.append(QualityGateFinding(
+                rule_id="SEC001",
+                family="security",
+                severity="error",
+                file=mw_file,
+                line=max(1, ex_line),
+                end_line=max(1, ex_line),
+                symbol=f"{ex_method} {norm_ex_path}",
+                message=(
+                    f"Auth middleware '{mw_name}' excludes route '{ex_method} {norm_ex_path}' "
+                    f"in '{mw_file}:{ex_line}' without explicit @Public() or 'public-route' tag"
+                ),
+                hint=(
+                    f"Remove '{norm_ex_path}' from auth middleware exclusions, guard the target handler directly, "
+                    f"annotate it with @Public(), or tag the module with 'public-route' in .wingbox/config.yaml."
+                ),
+                fingerprint=fp,
+                metadata={
+                    "method": ex_method,
+                    "path": norm_ex_path,
+                    "middleware": mw_name,
+                    "baseline_scope": "middleware-exclude",
+                },
+            ))
 
     # 7b. SEC002: New transitive edge from auth/secret/PII module to unapproved external HTTP/logging sink
     all_known_prod = sorted(
@@ -3840,9 +4821,13 @@ _SURFACE_FRONTEND_EXTS: frozenset[str] = frozenset({
 _SURFACE_MAX_FILE_BYTES: int = 512 * 1024
 
 _BACKEND_ROUTE_NEEDLES: tuple[bytes, ...] = (
-    b"@Get(", b"@Post(", b"@Put(", b"@Patch(", b"@Delete(", b"@Controller",
+    b"@Get(", b"@Post(", b"@Put(", b"@Patch(", b"@Delete(", b"@All(", b"@Controller",
     b".get(", b".post(", b".put(", b".patch(", b".delete(", b".route(",
-    b"@app.", b"@router.", b"HandleFunc", b"export async function GET",
+    b".GET(", b".POST(", b".PUT(", b".PATCH(", b".DELETE(", b".Any(",
+    b".Get(", b".Post(", b".Put(", b".Patch(", b".Delete(", b".Handle(",
+    b"#[get(", b"#[post(", b"#[put(", b"#[patch(", b"#[delete(",
+    b"@app.", b"@router.", b"APIRouter", b"Blueprint", b"django.urls",
+    b"HandleFunc", b"export async function GET",
     b"export async function POST", b"export function GET", b"export function POST",
     b"axum::", b"actix_web", b"openapi", b"swagger",
 )
@@ -3970,6 +4955,7 @@ def _extract_scoped_or_needed_surfaces(
     *,
     include_surfaces: bool,
     strict: bool,
+    sec_svc_resolver: Optional[_surfaces.ServiceResolver] = None,
 ) -> tuple[Optional[_surfaces.SurfacesResult], Optional[_surfaces.SurfaceInventory]]:
     """Extract only the 3-surface slice needed by `checks_run` without slow full-repo `detect_plan()`.
 
@@ -4018,13 +5004,10 @@ def _extract_scoped_or_needed_surfaces(
         )
         return (empty_res if need_surf_family else None), empty_inv
 
-    # Fast pass 1: extract surfaces ONLY for scoped_list (and sibling route dirs for SEC001)
+    # Fast pass 1: extract surfaces ONLY for scoped_list first; sibling/service route files
+    # for SEC001 are pre-filtered and scanned ONLY when scoped files actually define routes
+    # or auth middleware exclusions.
     scan_set: set[str] = set(scoped_list)
-    if need_sec_routes:
-        scoped_dirs = {f.rpartition("/")[0] for f in changed_prod_files}
-        for kf in all_known_sorted:
-            if kf.rpartition("/")[0] in scoped_dirs and not _is_non_prod_file(kf):
-                scan_set.add(kf)
     scoped_inv, scoped_caps = _surfaces.extract_surfaces(
         sorted(scan_set), reader, service_for_file=svc_resolver
     )
@@ -4040,6 +5023,43 @@ def _extract_scoped_or_needed_surfaces(
     need_cross_frontend = (need_surf_family or need_cov_surfaces) and bool(scoped_backend)
     need_cross_data_query = (need_surf_family or need_cov_surfaces) and bool(scoped_schema_defs)
     need_cross_data_def = need_surf_family and bool(scoped_schema_queries)
+
+    # For SEC001 two-level service baseline and middleware exclusions, collect sibling
+    # route-defining files ONLY within the same service/app root(s) as touched routes/modules.
+    sec_extra_backend_files: list[str] = []
+    if need_sec_routes:
+        resolve_sec = sec_svc_resolver or svc_resolver
+        sec_target_services: set[str] = {
+            resolve_sec(r.file) for r in scoped_backend if r.framework != "openapi"
+        }
+        for pf in changed_prod_files:
+            if _file_ext(pf) in _JS_EXTS:
+                ptxt = _read_disk_text(abs_root, pf, text_cache)
+                if ptxt and (
+                    any(tok in ptxt for tok in (".exclude(", ".unless(", "MiddlewareConsumer"))
+                    or ((".use(" in ptxt or ".addHook(" in ptxt) and bool(_extract_middleware_exclusions(ptxt)))
+                ):
+                    sec_target_services.add(resolve_sec(pf))
+        if sec_target_services:
+            sec_service_cands = [
+                kf for kf in all_known_sorted
+                if kf not in scan_set
+                and not _is_non_prod_file(kf)
+                and resolve_sec(kf) in sec_target_services
+            ]
+            if sec_service_cands:
+                sec_extra_backend_files = _prefilter_surface_candidates(
+                    abs_root,
+                    sec_service_cands,
+                    set(),
+                    need_backend=True,
+                    need_frontend=False,
+                    need_data_def=False,
+                    need_data_query=False,
+                    route_tokens=frozenset(),
+                    table_tokens=frozenset(),
+                    caps_by_file=caps_by_file,
+                )
 
     if need_cross_backend or need_cross_frontend or need_cross_data_query or need_cross_data_def:
         # Collect concrete non-param path tokens & table stems from scoped surfaces to focus pre-filter
@@ -4063,7 +5083,7 @@ def _extract_scoped_or_needed_surfaces(
         filtered = _prefilter_surface_candidates(
             abs_root,
             sorted(cand_set),
-            scan_set,
+            scan_set | set(sec_extra_backend_files),
             need_backend=need_cross_backend,
             need_frontend=need_cross_frontend,
             need_data_def=need_cross_data_def,
@@ -4085,6 +5105,25 @@ def _extract_scoped_or_needed_surfaces(
             )
             return surf_res, full_inv
         return None, full_inv
+
+    if sec_extra_backend_files:
+        sec_inv, sec_caps = _surfaces.extract_surfaces(
+            sorted(scan_set | set(sec_extra_backend_files)),
+            reader,
+            service_for_file=svc_resolver,
+        )
+        if need_surf_family:
+            sf_findings = _surfaces.inspect_surfaces(
+                sec_inv, sec_caps, target_files=scoped_list,
+                layer_by_file=layer_by_file, capability_rules_by_part=cap_rules_by_part,
+            )
+            surf_res = _surfaces.SurfacesResult(
+                status="findings" if sf_findings else "clean", workspace_root=abs_root,
+                checked_files=tuple(scoped_list), inventory=sec_inv, findings=sf_findings,
+                elapsed_ms=0.0, exit_code=1 if (strict and sf_findings) else 0,
+            )
+            return surf_res, sec_inv
+        return None, sec_inv
 
     if need_surf_family:
         sf_findings = _surfaces.inspect_surfaces(
@@ -4166,6 +5205,33 @@ def _normalize_checks(checks: Optional[Sequence[str]]) -> tuple[tuple[str, ...],
     return ordered, ""
 
 
+def _normalize_fail_on(fail_on: Optional[str]) -> tuple[Optional[str], str]:
+    if fail_on is None or str(fail_on).strip() == "":
+        return None, ""
+    val = str(fail_on).strip().lower()
+    if val not in ("error", "warning"):
+        return None, f"invalid --fail-on value {fail_on!r} (expected: error, warning)"
+    return val, ""
+
+
+def _normalize_block_rules(block_rules: Optional[Sequence[str]]) -> tuple[frozenset[str], str]:
+    if block_rules is None:
+        return frozenset(), ""
+    raw_items: list[str] = []
+    for item in block_rules:
+        for part in str(item).split(","):
+            tok = part.strip().upper()
+            if tok:
+                raw_items.append(tok)
+    if not raw_items:
+        return frozenset(), "--block-rules must name at least one rule code"
+    unknown = [r for r in raw_items if r not in RULE_CATALOG]
+    if unknown:
+        valid = ", ".join(sorted(RULE_CATALOG.keys()))
+        return frozenset(), f"unknown block rule(s): {', '.join(unknown)} (valid: {valid})"
+    return frozenset(raw_items), ""
+
+
 def run_quality_gates(
     root: str,
     *,
@@ -4179,6 +5245,8 @@ def run_quality_gates(
     min_impact_coverage: Optional[float] = None,
     max_blast_radius: int = 20,
     strict: bool = False,
+    fail_on: Optional[str] = None,
+    block_rules: Optional[Sequence[str]] = None,
     no_refresh: bool = False,
     cwd: Optional[str] = None,
 ) -> QualityGateResult:
@@ -4194,6 +5262,12 @@ def run_quality_gates(
     checks_run, checks_err = _normalize_checks(checks)
     if checks_err:
         return _error_result(abs_root, diff_ref, (), 2, checks_err, t0)
+    norm_fail_on, fail_on_err = _normalize_fail_on(fail_on)
+    if fail_on_err:
+        return _error_result(abs_root, diff_ref, checks_run, 2, fail_on_err, t0)
+    norm_block_rules, block_rules_err = _normalize_block_rules(block_rules)
+    if block_rules_err:
+        return _error_result(abs_root, diff_ref, checks_run, 2, block_rules_err, t0)
     if depth < 0:
         return _error_result(abs_root, diff_ref, checks_run, 2, f"depth must be >= 0, got {depth}", t0)
     if min_diff_coverage is not None and not (0.0 <= min_diff_coverage <= 1.0):
@@ -4346,6 +5420,7 @@ def run_quality_gates(
     layer_by_file, cap_rules_by_part, svc_resolver = _fast_layer_context(
         abs_root, parsed_cfg_ok, node_map, graph, nid_to_file
     )
+    sec_svc_resolver = _make_security_service_resolver(abs_root, parsed_cfg_ok)
 
     # 9. Extract ONLY the 3-surface slice needed by `checks_run` (fast, zero full-repo detect_plan)
     surf_result, surf_inventory = _extract_scoped_or_needed_surfaces(
@@ -4361,6 +5436,7 @@ def run_quality_gates(
         text_cache,
         include_surfaces=include_surfaces,
         strict=strict,
+        sec_svc_resolver=sec_svc_resolver,
     )
 
     # 10. Execute each requested Quality Gate family
@@ -4433,6 +5509,7 @@ def run_quality_gates(
             abs_root, surf_inventory, diff_ctx, scoped_set, node_map,
             caps_by_file, external_pkgs_by_file, scanned_sinks, known_files,
             overlay_ctx, fwd_adj, rev_adj, text_cache, base_cache,
+            sec_svc_resolver=sec_svc_resolver,
         ))
 
     # 11. Deduplicate by fingerprint & sort deterministically
@@ -4466,14 +5543,36 @@ def run_quality_gates(
         threshold_breached = True
 
     has_errors = any(f.severity == "error" for f in sorted_findings)
-    if threshold_breached or has_errors or (strict and len(sorted_findings) > 0):
+    has_warnings_or_errors = any(f.severity in ("error", "warning") for f in sorted_findings)
+    has_blocked_rule = bool(norm_block_rules) and any(
+        f.rule_id.upper() in norm_block_rules and f.severity != "info"
+        for f in sorted_findings
+    )
+
+    enforce_policy = strict or (norm_fail_on is not None) or bool(norm_block_rules)
+    policy_failed = (
+        (enforce_policy and threshold_breached)
+        or (strict and len(sorted_findings) > 0)
+        or (norm_fail_on == "error" and has_errors)
+        or (norm_fail_on == "warning" and has_warnings_or_errors)
+        or has_blocked_rule
+    )
+
+    if norm_block_rules and not strict and norm_fail_on is None:
+        if policy_failed:
+            status = "fail"
+        elif sorted_findings:
+            status = "warn"
+        else:
+            status = "pass"
+    elif threshold_breached or has_errors or policy_failed:
         status = "fail"
     elif sorted_findings:
         status = "warn"
     else:
         status = "pass"
 
-    exit_code = 1 if (strict and (len(sorted_findings) > 0 or threshold_breached)) else 0
+    exit_code = 1 if policy_failed else 0
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     return QualityGateResult(

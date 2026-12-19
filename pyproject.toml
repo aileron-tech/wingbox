@@ -118,3 +118,9 @@ packages = ["src/wingbox"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/scripts", "/SKILL.md", "/references", "/README.md", "/LICENSE", "/CHANGELOG.md", "/pyproject.toml"]
+
+# Run tests safely with capped concurrency (nested `wingbox build` subprocesses spike load under `-n auto`):
+#   PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -n 4
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["benchmarks", "tests/e2e", ".venv", ".wingbox", "packages"]

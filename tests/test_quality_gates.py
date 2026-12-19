@@ -1225,5 +1225,712 @@ class QARound2RegressionTests(unittest.TestCase):
             self.assertNotIn("packages/app/CheckoutView.tsx", cov2_files)
 
 
+class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
+    """Tests for Wave-1 SEC001 two-level baseline, sensitive-path escalation, webhooks,
+    middleware exclusions, --fail-on / --block-rules, and COV001/TEST001 noise fixes."""
+
+    def test_sec001_two_level_service_baseline_catches_zero_guard_controller(self) -> None:
+        files = {
+            "services/iam-service/src/orders/orders.controller.ts": (
+                "import { Controller, Get, Post, Delete, UseGuards } from '@nestjs/common';\n"
+                "@Controller('orders')\n"
+                "@UseGuards(JwtAuthGuard)\n"
+                "export class OrdersController {\n"
+                "  @Get()\n"
+                "  list() { return []; }\n"
+                "  @Post()\n"
+                "  create() { return {}; }\n"
+                "  @Delete(':id')\n"
+                "  remove() { return {}; }\n"
+                "}\n"
+            ),
+            "services/iam-service/src/billing/billing.controller.ts": (
+                "import { Controller, Get, Post, UseGuards } from '@nestjs/common';\n"
+                "@Controller('billing')\n"
+                "export class BillingController {\n"
+                "  @Get('invoices')\n"
+                "  @UseGuards(JwtAuthGuard)\n"
+                "  list() { return []; }\n"
+                "  @Post('invoices')\n"
+                "  create() { return {}; }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            # Add a completely unguarded controller (0% guarded routes) in the same service (80% guarded peer baseline)
+            repo.write(
+                "services/iam-service/src/users/user-internal.controller.ts",
+                "import { Controller, Get, Post } from '@nestjs/common';\n"
+                "@Controller('users')\n"
+                "export class UserInternalController {\n"
+                "  @Get('by-email')\n"
+                "  findByEmail() { return null; }\n"
+                "  @Post('sync')\n"
+                "  syncUser() { return { ok: true }; }\n"
+                "}\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            sec1 = _findings_for(res, "SEC001")
+            by_sym = {(f.file, f.symbol): f for f in sec1}
+            self.assertIn(("services/iam-service/src/users/user-internal.controller.ts", "GET /users/by-email"), by_sym)
+            self.assertIn(("services/iam-service/src/users/user-internal.controller.ts", "POST /users/sync"), by_sym)
+            f0 = by_sym[("services/iam-service/src/users/user-internal.controller.ts", "GET /users/by-email")]
+            self.assertEqual("error", f0.severity)
+            self.assertEqual("service", f0.metadata.get("baseline_scope"))
+            self.assertIn("0% guarded routes in file vs 80% service baseline", f0.message)
+
+            # Non-sensitive controller name in the same guarded service must also fire under service baseline
+            repo.write(
+                "services/iam-service/src/reports/reports.controller.ts",
+                "import { Controller, Get } from '@nestjs/common';\n"
+                "@Controller('reports')\n"
+                "export class ReportsController {\n"
+                "  @Get('summary')\n"
+                "  summary() { return {}; }\n"
+                "}\n",
+            )
+            res2 = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            by_sym2 = {(f.file, f.symbol): f for f in _findings_for(res2, "SEC001")}
+            self.assertIn(("services/iam-service/src/reports/reports.controller.ts", "GET /reports/summary"), by_sym2)
+
+        # Tiny app (< 3 guarded routes in service) with non-sensitive controller must NOT false-positive
+        tiny_files = {
+            "src/orders/orders.controller.ts": (
+                "import { Controller, Get, UseGuards } from '@nestjs/common';\n"
+                "@Controller('orders')\n"
+                "@UseGuards(JwtAuthGuard)\n"
+                "export class OrdersController {\n"
+                "  @Get('a')\n"
+                "  a() { return []; }\n"
+                "  @Get('b')\n"
+                "  b() { return []; }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(tiny_files) as repo:
+            repo.write(
+                "src/catalog/catalog.controller.ts",
+                "import { Controller, Get } from '@nestjs/common';\n"
+                "@Controller('catalog')\n"
+                "export class CatalogController {\n"
+                "  @Get('items')\n"
+                "  items() { return []; }\n"
+                "}\n",
+            )
+            res_tiny = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            self.assertEqual([], _findings_for(res_tiny, "SEC001"))
+
+    def test_sec001_sensitive_path_and_filename_escalation_at_zero_baseline(self) -> None:
+        files = {
+            "src/public/catalog.ts": (
+                "import express from 'express';\n"
+                "const router = express.Router();\n"
+                "router.get('/api/catalog', (_req, res) => res.json([]));\n"
+                "export default router;\n"
+            ),
+            "go.mod": "module example.com/svc\n\ngo 1.22\n",
+            "internal/http/users.go": (
+                "package httpapi\n"
+                "import \"net/http\"\n"
+                "func Register(mux *http.ServeMux) {\n"
+                "  mux.HandleFunc(\"GET /api/catalog\", func(w http.ResponseWriter, r *http.Request) {})\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            repo.write(
+                "src/routes/admin-controller.ts",
+                "import express from 'express';\n"
+                "const router = express.Router();\n"
+                "router.get('/admin/users', (_req, res) => res.json([]));\n"
+                "router.post('/reports/export', (_req, res) => res.json({}));\n"
+                "export default router;\n",
+            )
+            repo.write(
+                "src/routes/ops.ts",
+                "import express from 'express';\n"
+                "const router = express.Router();\n"
+                "router.get('/internal/sync', (_req, res) => res.json({}));\n"
+                "router.get('/private/billing', (_req, res) => res.json({}));\n"
+                "router.get('/system/config', (_req, res) => res.json({}));\n"
+                "router.get('/debug/state', (_req, res) => res.json({}));\n"
+                "export default router;\n",
+            )
+            # Standard Go `internal/` dir with basename `users.go` and non-sensitive path must NOT false-positive
+            repo.write(
+                "internal/http/users.go",
+                "package httpapi\n"
+                "import \"net/http\"\n"
+                "func Register(mux *http.ServeMux) {\n"
+                "  mux.HandleFunc(\"GET /api/catalog\", func(w http.ResponseWriter, r *http.Request) {})\n"
+                "  mux.HandleFunc(\"GET /api/products\", func(w http.ResponseWriter, r *http.Request) {})\n"
+                "}\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            sec1 = _findings_for(res, "SEC001")
+            syms = {f.symbol for f in sec1}
+            self.assertEqual(
+                {
+                    "GET /admin/users",
+                    "POST /reports/export",
+                    "GET /internal/sync",
+                    "GET /private/billing",
+                    "GET /system/config",
+                    "GET /debug/state",
+                },
+                syms,
+            )
+            for f in sec1:
+                self.assertEqual("error", f.severity)
+                self.assertEqual("sensitive-path", f.metadata.get("baseline_scope"))
+
+    def test_sec001_exemptions_public_health_metrics_auth_and_internal_guards(self) -> None:
+        files = {
+            "src/orders/orders.controller.ts": (
+                "import { Controller, Get, Post, Delete, UseGuards } from '@nestjs/common';\n"
+                "@Controller('orders')\n"
+                "@UseGuards(JwtAuthGuard)\n"
+                "export class OrdersController {\n"
+                "  @Get()\n"
+                "  list() { return []; }\n"
+                "  @Post()\n"
+                "  create() { return {}; }\n"
+                "  @Delete(':id')\n"
+                "  remove() { return {}; }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            # Public / health / metrics / auth / jwks / openapi + guarded internal controller -> 0 SEC001
+            repo.write(
+                "src/public/public.controller.ts",
+                "import { Controller, Get, Post } from '@nestjs/common';\n"
+                "@Controller()\n"
+                "export class PublicController {\n"
+                "  @Public()\n"
+                "  @Get('internal/ping-custom')\n"
+                "  pingCustom() { return 'ok'; }\n"
+                "  @AllowAnonymous()\n"
+                "  @Get('catalog/featured')\n"
+                "  featured() { return []; }\n"
+                "  @Get('health')\n"
+                "  health() { return { ok: true }; }\n"
+                "  @Get('readiness')\n"
+                "  ready() { return { ok: true }; }\n"
+                "  @Get('liveness')\n"
+                "  live() { return { ok: true }; }\n"
+                "  @Get('metrics')\n"
+                "  metrics() { return ''; }\n"
+                "  @Post('auth/login')\n"
+                "  login() { return {}; }\n"
+                "  @Get('.well-known/jwks.json')\n"
+                "  jwks() { return {}; }\n"
+                "  @Get('openapi.json')\n"
+                "  openapi() { return {}; }\n"
+                "}\n",
+            )
+            repo.write(
+                "src/internal/user-internal.controller.ts",
+                "import { Controller, Get, Post, UseGuards } from '@nestjs/common';\n"
+                "@Controller('internal/users')\n"
+                "export class UserInternalController {\n"
+                "  @Get('by-id')\n"
+                "  @ApiOperation({ summary: 'Fetch internal user' })\n"
+                "  @UseGuards(InternalApiKeyGuard)\n"
+                "  getById() { return {}; }\n"
+                "  @Post('sync')\n"
+                "  @UseGuards(MtlsGuard)\n"
+                "  sync() { return {}; }\n"
+                "}\n",
+            )
+            repo.write(
+                "src/internal/fastapi_internal.py",
+                "from fastapi import APIRouter, Depends\n"
+                "router = APIRouter()\n"
+                "@router.get('/internal/items')\n"
+                "def get_items(key = Depends(verify_api_key)):\n"
+                "    return []\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            self.assertEqual([], _findings_for(res, "SEC001"))
+
+    def test_sec001_webhook_requires_hmac_verification_or_public(self) -> None:
+        files = {
+            "src/app.ts": (
+                "import express from 'express';\n"
+                "const router = express.Router();\n"
+                "router.get('/health', (_req, res) => res.json({ ok: true }));\n"
+                "export default router;\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            repo.write(
+                "src/webhooks.ts",
+                "import express from 'express';\n"
+                "import crypto from 'crypto';\n"
+                "const router = express.Router();\n"
+                "router.post('/webhooks/unverified', (req, res) => {\n"
+                "  res.json({ received: req.body });\n"
+                "});\n"
+                "router.post('/webhooks/stripe', (req, res) => {\n"
+                "  const event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.WEBHOOK_SECRET);\n"
+                "  res.json({ id: event.id });\n"
+                "});\n"
+                "router.post('/webhooks/github', (req, res) => {\n"
+                "  const digest = crypto.createHmac('sha256', secret).update(req.body).digest();\n"
+                "  if (!crypto.timingSafeEqual(digest, sig)) return res.status(401).end();\n"
+                "  res.json({ ok: true });\n"
+                "});\n"
+                "export default router;\n",
+            )
+            repo.write(
+                "src/public-webhook.controller.ts",
+                "import { Controller, Post } from '@nestjs/common';\n"
+                "@Controller('webhooks')\n"
+                "export class PublicWebhookController {\n"
+                "  @Public()\n"
+                "  @Post('ping')\n"
+                "  ping() { return { ok: true }; }\n"
+                "}\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            sec1 = _findings_for(res, "SEC001")
+            self.assertEqual(["POST /webhooks/unverified"], [f.symbol for f in sec1])
+            self.assertEqual("error", sec1[0].severity)
+            self.assertEqual("webhook-unverified", sec1[0].metadata.get("baseline_scope"))
+
+    def test_sec001_middleware_consumer_exclude_and_express_unless(self) -> None:
+        config_yaml = """\
+version: 2
+arch:
+  default_policy: open
+  modules:
+    - id: public_mod
+      root: src/public-tagged
+      tags: [public-route]
+  ratchet:
+    mode: "off"
+"""
+        files = {
+            ".wingbox/config.yaml": config_yaml,
+            "src/public-tagged/status.controller.ts": (
+                "import { Controller, Get } from '@nestjs/common';\n"
+                "@Controller('partner')\n"
+                "export class PartnerController {\n"
+                "  @Get('feed')\n"
+                "  feed() { return []; }\n"
+                "}\n"
+            ),
+            "src/public-anno/anno.controller.ts": (
+                "import { Controller, Get } from '@nestjs/common';\n"
+                "@Controller('annotated')\n"
+                "export class AnnoController {\n"
+                "  @Public()\n"
+                "  @Get('open')\n"
+                "  open() { return []; }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            repo.write(
+                "src/app.module.ts",
+                "export class AppModule {\n"
+                "  configure(consumer: MiddlewareConsumer) {\n"
+                "    consumer\n"
+                "      .apply(JwtAuthMiddleware)\n"
+                "      .exclude(\n"
+                "        { path: 'health', method: RequestMethod.GET },\n"
+                "        { path: 'auth/login', method: RequestMethod.POST },\n"
+                "        { path: 'partner/feed', method: RequestMethod.GET },\n"
+                "        { path: 'annotated/open', method: RequestMethod.GET },\n"
+                "        { path: 'internal/users', method: RequestMethod.ALL },\n"
+                "        'billing/export',\n"
+                "      )\n"
+                "      .forRoutes('*');\n"
+                "    consumer.apply(LoggerMiddleware).exclude('anything/here').forRoutes('*');\n"
+                "  }\n"
+                "}\n",
+            )
+            repo.write(
+                "src/express-mw.ts",
+                "import express from 'express';\n"
+                "const app = express();\n"
+                "app.use(jwtAuthMiddleware.unless({ path: ['/api/health', '/api/internal/dump'] }));\n"
+                "export default app;\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            sec1 = _findings_for(res, "SEC001")
+            syms = {f.symbol for f in sec1}
+            self.assertEqual(
+                {
+                    "ANY /internal/users",
+                    "ANY /billing/export",
+                    "ANY /api/internal/dump",
+                },
+                syms,
+            )
+            for f in sec1:
+                self.assertEqual("error", f.severity)
+                self.assertEqual("middleware-exclude", f.metadata.get("baseline_scope"))
+
+    def test_fail_on_and_block_rules_exit_codes(self) -> None:
+        # 1. Warning-only repo (COV001)
+        warn_files = {
+            "src/calc.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
+        }
+        with _GateRepo(warn_files) as repo:
+            repo.write(
+                "src/calc.py",
+                "def add(a: int, b: int) -> int:\n    return a + b\n\n"
+                "def mul(a: int, b: int) -> int:\n    return a * b\n",
+            )
+            res_default = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["coverage"])
+            self.assertEqual(0, res_default.exit_code)
+            self.assertTrue(_findings_for(res_default, "COV001"))
+
+            res_err_only = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["coverage"], fail_on="error"
+            )
+            self.assertEqual(0, res_err_only.exit_code)
+            self.assertEqual("warn", res_err_only.status)
+
+            res_warn = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["coverage"], fail_on="warning"
+            )
+            self.assertEqual(1, res_warn.exit_code)
+            self.assertEqual("fail", res_warn.status)
+
+            res_strict = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["coverage"], strict=True
+            )
+            self.assertEqual(1, res_strict.exit_code)
+
+            res_block_other = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["coverage"], block_rules=["SEC001", "TEST001"]
+            )
+            self.assertEqual(0, res_block_other.exit_code)
+
+            res_block_cov = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["coverage"], block_rules=["COV001"]
+            )
+            self.assertEqual(1, res_block_cov.exit_code)
+
+            # Invalid fail_on / block_rules -> exit 2
+            res_bad_fo = quality_gates.run_quality_gates(str(repo.root), fail_on="critical")
+            self.assertEqual(2, res_bad_fo.exit_code)
+            res_bad_br = quality_gates.run_quality_gates(str(repo.root), block_rules=["NOPE999"])
+            self.assertEqual(2, res_bad_br.exit_code)
+
+        # 2. Error finding repo (SEC001)
+        err_files = {
+            "src/public.ts": (
+                "import express from 'express';\n"
+                "const router = express.Router();\n"
+                "router.get('/health', (_req, res) => res.json({ ok: true }));\n"
+                "export default router;\n"
+            ),
+        }
+        with _GateRepo(err_files) as repo:
+            repo.write(
+                "src/admin.ts",
+                "import express from 'express';\n"
+                "const router = express.Router();\n"
+                "router.get('/admin/users', (_req, res) => res.json([]));\n"
+                "export default router;\n",
+            )
+            res_fo_err = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["security"], fail_on="error"
+            )
+            self.assertEqual(1, res_fo_err.exit_code)
+            self.assertEqual("fail", res_fo_err.status)
+
+            res_br_hit = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["security"], block_rules=["SEC001", "SEC002"]
+            )
+            self.assertEqual(1, res_br_hit.exit_code)
+
+            res_br_miss = quality_gates.run_quality_gates(
+                str(repo.root), diff_ref="HEAD", checks=["security"], block_rules=["TEST001"]
+            )
+            self.assertEqual(0, res_br_miss.exit_code)
+
+    def test_cov001_skips_pure_reexports_and_credits_private_methods(self) -> None:
+        files = {
+            "src/users/dto.ts": "export class UserDto { id = ''; }\n",
+            "src/users/types.ts": "export interface UserProps { id: string; }\n",
+            "src/users/reexports.ts": "export { UserDto } from './dto';\n",
+            "src/users/user.service.ts": (
+                "export class UserService {\n"
+                "  public getUser(id: string): string {\n"
+                "    return this.formatUser(id);\n"
+                "  }\n"
+                "  private formatUser(\n"
+                "    id: string,\n"
+                "  ): string {\n"
+                "    return id.trim();\n"
+                "  }\n"
+                "}\n"
+            ),
+            "tests/user.service.spec.ts": (
+                "import { UserService } from '../src/users/user.service';\n"
+                "test('getUser', () => { expect(new UserService().getUser(' a ')).toBe('a'); });\n"
+            ),
+            "src/py_service.py": (
+                "class OrderService:\n"
+                "    def create(self, total: int) -> int:\n"
+                "        return self._normalize(total)\n"
+                "    def _normalize(self, total: int) -> int:\n"
+                "        return max(0, total)\n"
+            ),
+            "tests/test_py_service.py": (
+                "from src.py_service import OrderService\n"
+                "def test_create():\n"
+                "    assert OrderService().create(5) == 5\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            # 1. Pure re-exports in non-barrel file (`export { ... } from ...`, `export type { ... }`)
+            repo.write(
+                "src/users/reexports.ts",
+                "import { UserDto } from './dto';\n"
+                "export { UserDto };\n"
+                "export { UserDto as PublicUserDto } from './dto';\n"
+                "export type { UserProps } from './types';\n",
+            )
+            # 2. Edit ONLY multi-line TS private method and Python `_normalize` in classes with covered public methods
+            repo.write(
+                "src/users/user.service.ts",
+                "export class UserService {\n"
+                "  public getUser(id: string): string {\n"
+                "    return this.formatUser(id);\n"
+                "  }\n"
+                "  private formatUser(\n"
+                "    id: string,\n"
+                "  ): string {\n"
+                "    return id.trim().toLowerCase();\n"
+                "  }\n"
+                "}\n",
+            )
+            repo.write(
+                "src/py_service.py",
+                "class OrderService:\n"
+                "    def create(self, total: int) -> int:\n"
+                "        return self._normalize(total)\n"
+                "    def _normalize(self, total: int) -> int:\n"
+                "        return max(1, total)\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["coverage"])
+            self.assertEqual([], _findings_for(res, "COV001"))
+
+    def test_test001_downgrades_replaced_tests_to_info(self) -> None:
+        files = {
+            "src/math.py": "def calc(x: int) -> int:\n    return x + 1\n",
+            "tests/test_math.py": (
+                "from src.math import calc\n"
+                "def test_old_one():\n    assert calc(1) == 2\n"
+                "def test_old_two():\n    assert calc(2) == 3\n"
+            ),
+            "src/legacy.py": "def old_fn() -> int:\n    return 1\n",
+            "tests/test_legacy.py": (
+                "from src.legacy import old_fn\n"
+                "def test_legacy_fn():\n    assert old_fn() == 1\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            # Replace 2 old tests with 2 new tests in edited test file -> info (test-replaced)
+            repo.write(
+                "tests/test_math.py",
+                "from src.math import calc\n"
+                "def test_new_one():\n    assert calc(1) == 2\n"
+                "def test_new_two():\n    assert calc(2) == 3\n"
+                "def test_new_three():\n    assert calc(3) == 4\n",
+            )
+            # Delete legacy.py + test_legacy.py and add modern.py + test_modern.py with >= tests -> info (test-replaced)
+            os.remove(repo.root / "src/legacy.py")
+            os.remove(repo.root / "tests/test_legacy.py")
+            repo.write("src/modern.py", "def new_fn() -> int:\n    return 2\n")
+            repo.write(
+                "tests/test_modern.py",
+                "from src.modern import new_fn\n"
+                "def test_modern_fn():\n    assert new_fn() == 2\n",
+            )
+            res = quality_gates.run_quality_gates(
+                str(repo.root),
+                diff_ref="HEAD",
+                checks=["test-integrity"],
+                block_rules=["TEST001"],
+            )
+            t1 = _findings_for(res, "TEST001")
+            self.assertTrue(t1)
+            self.assertTrue(all(f.severity == "info" for f in t1), t1)
+            self.assertTrue(all(f.metadata.get("kind") == "test-replaced" for f in t1), t1)
+            # Downgraded `info` TEST001 must NOT block `--block-rules TEST001` or `--fail-on error`!
+            self.assertEqual(0, res.exit_code)
+
+    def test_qa155_chained_exclude_strict_match_and_inline_hook_peer_scan(self) -> None:
+        """QA #155 Bugs #1, #2, #3:
+        - Chained NestJS `.exclude(...).exclude(...)` captures every chained exclusion.
+        - Guarded `GET /users` must NOT exempt `.exclude({ path: 'internal/users', method: RequestMethod.ALL })`.
+        - `@Public() GET /items` must NOT exempt `.exclude({ path: 'items', method: RequestMethod.DELETE })`.
+        - Inline `.use(...)` auth bypass scans peer controllers so `@Public() GET /annotated/open` is exempted."""
+        files = {
+            "src/users.controller.ts": (
+                "import { Controller, Get, UseGuards } from '@nestjs/common';\n"
+                "@Controller('users')\n"
+                "@UseGuards(JwtAuthGuard)\n"
+                "export class UsersController {\n"
+                "  @Get()\n"
+                "  list() { return []; }\n"
+                "}\n"
+            ),
+            "src/items.controller.ts": (
+                "import { Controller, Get, Delete } from '@nestjs/common';\n"
+                "@Controller('items')\n"
+                "export class ItemsController {\n"
+                "  @Public()\n"
+                "  @Get()\n"
+                "  list() { return []; }\n"
+                "  @Delete()\n"
+                "  remove() { return {}; }\n"
+                "}\n"
+            ),
+            "src/anno.controller.ts": (
+                "import { Controller, Get } from '@nestjs/common';\n"
+                "@Controller('annotated')\n"
+                "export class AnnoController {\n"
+                "  @Public()\n"
+                "  @Get('open')\n"
+                "  open() { return []; }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            repo.write(
+                "src/app.module.ts",
+                "export class AppModule {\n"
+                "  configure(consumer: MiddlewareConsumer) {\n"
+                "    consumer\n"
+                "      .apply(AuthMiddleware)\n"
+                "      .exclude('/maintenance/*any')\n"
+                "      .exclude('/channel-hooks/*any')\n"
+                "      .exclude('/internal/*any')\n"
+                "      .exclude({ path: 'internal/users', method: RequestMethod.ALL })\n"
+                "      .exclude({ path: 'items', method: RequestMethod.DELETE })\n"
+                "      .forRoutes('*any');\n"
+                "  }\n"
+                "}\n",
+            )
+            repo.write(
+                "src/inline-auth.ts",
+                "import express from 'express';\n"
+                "const app = express();\n"
+                "app.use((req, res, next) => {\n"
+                "  if (req.path === '/annotated/open') return next();\n"
+                "  return verifyJwt(req, res, next);\n"
+                "});\n"
+                "export default app;\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            sec1 = _findings_for(res, "SEC001")
+            syms = {f.symbol for f in sec1}
+            self.assertIn("ANY /maintenance/*any", syms)
+            self.assertIn("ANY /channel-hooks/*any", syms)
+            self.assertIn("ANY /internal/*any", syms)
+            self.assertIn("ANY /internal/users", syms)
+            self.assertIn("DELETE /items", syms)
+            self.assertNotIn("ANY /annotated/open", syms)
+
+    def test_qa155_sensitive_oauth_auth_and_swagger_doc_only_not_exempted(self) -> None:
+        """QA #155 Bugs #4 & #5:
+        - `/internal/oauth2/token-hook`, `/internal/auth/rotate-keys`, `/admin/auth/impersonate`, and `/auth/me` fire SEC001.
+        - `@ApiBearerAuth()` / `@ApiSecurity()` / `@ApiBasicAuth()` without `@UseGuards` still fire SEC001.
+        - String literals & handler method names (`POST /internal/authorize` + `@ApiOperation('Authorize ...')` + `async authorize()`)
+          must NOT falsely self-authorize."""
+        files = {
+            "src/orders.controller.ts": (
+                "import { Controller, Get, Post, Delete, UseGuards } from '@nestjs/common';\n"
+                "@Controller('orders')\n"
+                "@UseGuards(JwtAuthGuard)\n"
+                "export class OrdersController {\n"
+                "  @Get()\n"
+                "  list() { return []; }\n"
+                "  @Post()\n"
+                "  create() { return {}; }\n"
+                "  @Delete(':id')\n"
+                "  remove() { return {}; }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            repo.write(
+                "src/oauth2/token-hook.controller.ts",
+                "import { Controller, Post } from '@nestjs/common';\n"
+                "@Controller('internal/oauth2')\n"
+                "export class TokenHookController {\n"
+                "  @Post('token-hook')\n"
+                "  handleHook() { return {}; }\n"
+                "}\n",
+            )
+            repo.write(
+                "src/auth/auth.controller.ts",
+                "import { Controller, Get, Post } from '@nestjs/common';\n"
+                "@Controller()\n"
+                "export class AuthController {\n"
+                "  @Post('internal/authorize')\n"
+                "  @ApiOperation({ summary: 'Authorize a Kratos session' })\n"
+                "  async authorize() { return {}; }\n"
+                "  @Post('internal/auth/rotate-keys')\n"
+                "  rotateKeys() { return {}; }\n"
+                "  @Post('admin/auth/impersonate')\n"
+                "  @ApiBearerAuth()\n"
+                "  impersonate() { return {}; }\n"
+                "  @Get('auth/me')\n"
+                "  @ApiSecurity('jwt')\n"
+                "  me() { return {}; }\n"
+                "  @Post('auth/login')\n"
+                "  login() { return {}; }\n"
+                "  @Post('auth/refresh')\n"
+                "  refresh() { return {}; }\n"
+                "}\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
+            sec1 = _findings_for(res, "SEC001")
+            syms = {f.symbol for f in sec1}
+            self.assertEqual(
+                {
+                    "POST /internal/oauth2/token-hook",
+                    "POST /internal/authorize",
+                    "POST /internal/auth/rotate-keys",
+                    "POST /admin/auth/impersonate",
+                    "GET /auth/me",
+                },
+                syms,
+            )
+
+    def test_qa155_cov001_reexport_alias_does_not_hide_untested_class_method(self) -> None:
+        """QA #155 Bug #6: `export { run as legacyRun } from './legacy'` must NOT skip untested `Runner.run`."""
+        files = {
+            "src/legacy.ts": "export function run(): number { return 1; }\n",
+            "src/runner.ts": (
+                "export { run as legacyRun } from './legacy';\n"
+                "export class Runner {\n"
+                "  public run(): number { return 1; }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            repo.write(
+                "src/runner.ts",
+                "export { run as legacyRun } from './legacy';\n"
+                "export class Runner {\n"
+                "  public run(): number { return 2; }\n"
+                "}\n",
+            )
+            res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["coverage"])
+            cov1_syms = {f.symbol for f in _findings_for(res, "COV001")}
+            self.assertIn("Runner.run", cov1_syms)
+            self.assertNotIn("legacyRun", cov1_syms)
+
+
 if __name__ == "__main__":
     unittest.main()

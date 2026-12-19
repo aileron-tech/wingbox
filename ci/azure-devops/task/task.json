@@ -100,6 +100,22 @@
       "helpMarkDown": "Fail the task when findings or coverage threshold breaches are reported."
     },
     {
+      "name": "failOn",
+      "type": "string",
+      "label": "Fail On Severity",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Optional severity level that fails the task: error or warning."
+    },
+    {
+      "name": "blockRules",
+      "type": "string",
+      "label": "Blocking Rule Codes",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Optional comma-separated rule codes that fail the task (for example SEC001,SEC002,TEST001)."
+    },
+    {
       "name": "format",
       "type": "pickList",
       "label": "Primary Output Format",

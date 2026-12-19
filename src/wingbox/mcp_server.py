@@ -585,6 +585,33 @@ def _run_quality_gate(server: Server, arguments: dict[str, Any]) -> ToolAnswer:
     formats = cli.load_script("quality_gate_formats")
 
     strict = bool(arguments.get("strict", False))
+    raw_fail_on = arguments.get("fail_on")
+    fail_on: Optional[str] = None
+    if raw_fail_on is not None and str(raw_fail_on).strip():
+        cand_fail_on = str(raw_fail_on).strip().lower()
+        if cand_fail_on != "none":
+            if cand_fail_on not in cli._GATE_ALLOWED_FAIL_ON:
+                return ToolAnswer(
+                    (f'(error invalid-argument "invalid fail_on: {raw_fail_on}")',),
+                    is_error=True,
+                )
+            fail_on = cand_fail_on
+    raw_block_rules = arguments.get("block_rules")
+    block_rules: Optional[list[str]] = None
+    if raw_block_rules is not None:
+        block_rules = []
+        for item in raw_block_rules:
+            for part in str(item).split(","):
+                code = part.strip().upper()
+                if not code:
+                    continue
+                if code not in cli._GATE_ALLOWED_RULES:
+                    return ToolAnswer(
+                        (f'(error invalid-argument "unknown block rule: {part.strip()}")',),
+                        is_error=True,
+                    )
+                if code not in block_rules:
+                    block_rules.append(code)
     fmt = str(arguments.get("format", "sexp"))
     depth = int(arguments.get("depth", 2))
     files = list(arguments["files"]) if "files" in arguments else None
@@ -597,6 +624,8 @@ def _run_quality_gate(server: Server, arguments: dict[str, Any]) -> ToolAnswer:
         from_reports=from_reports,
         depth=depth,
         strict=strict,
+        fail_on=fail_on,
+        block_rules=block_rules or None,
         no_refresh=True,
         cwd=server.root,
     )
@@ -604,6 +633,8 @@ def _run_quality_gate(server: Server, arguments: dict[str, Any]) -> ToolAnswer:
         result,
         fmt,
         strict=strict,
+        fail_on=fail_on,
+        block_rules=block_rules or None,
         tool_version=cli._version(),
         rule_catalog=getattr(gates, "RULE_CATALOG", None),
     )
@@ -890,8 +921,9 @@ TOOLS: tuple[Tool, ...] = (
         "or opening a pull request to verify changed code offline. For architecture rules alone use "
         "`check_boundaries`; for a file's dependents use `analyze_impact`. Pass `diff_ref` to inspect a git "
         "diff or `files` for explicit paths, `checks` to select rule families, `from_reports` to include "
-        "dynamic coverage files, `depth` for blast-radius hops, `strict` to mark findings as failures, and "
-        "`format` to choose the report format. Read-only: it never executes project code or modifies files.",
+        "dynamic coverage files, `depth` for blast-radius hops, `strict` to fail on any finding, `fail_on` "
+        "to fail by severity, `block_rules` to fail on specific rule codes, and `format` for the report format. "
+        "Read-only: it never executes project code or modifies files.",
         {
             "diff_ref": _string("Git ref to diff against (for example HEAD or origin/main)."),
             "files": {
@@ -914,6 +946,17 @@ TOOLS: tuple[Tool, ...] = (
                 "type": "boolean",
                 "default": False,
                 "description": "Treat warnings and coverage threshold breaches as failures.",
+            },
+            "fail_on": {
+                "type": "string",
+                "enum": ["none", "error", "warning"],
+                "default": "none",
+                "description": "Fail when findings reach or exceed this severity (none, error, or warning).",
+            },
+            "block_rules": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "description": "Specific rule codes that block the gate (for example SEC001, SEC002, TEST001).",
             },
             "format": {
                 "type": "string",

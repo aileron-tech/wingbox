@@ -71,7 +71,7 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "TEST001": ("Deleted or skipped test on impact surface", "test-integrity", "error"),
     "TEST002": ("Quality gate or strictness config tampering", "test-integrity", "error"),
     "TEST003": ("New test covers zero changed production files", "test-integrity", "warning"),
-    "SEC001": ("New backend route missing sibling auth guard", "security", "warning"),
+    "SEC001": ("Route missing auth guard", "security", "error"),
     "SEC002": ("Transitive flow from sensitive module to external sink", "security", "error"),
 }
 
@@ -722,8 +722,75 @@ def format_gate_sarif(
     return json.dumps(document, indent=2, ensure_ascii=True)
 
 
-def format_gate_markdown(result: Any) -> str:
-    """Concise PR/MR summary table with clickable file:line findings."""
+def _is_blocking_finding(
+    finding: _NormFinding,
+    *,
+    strict: bool = False,
+    fail_on: Optional[str] = None,
+    block_rules: frozenset[str] = frozenset(),
+) -> bool:
+    """Classify a finding as Must Fix (Blocking) vs Hardening Hints (Advisory)."""
+    norm_fail_on = fail_on.strip().lower() if isinstance(fail_on, str) and fail_on.strip() else None
+    if strict or norm_fail_on is not None or block_rules:
+        if strict:
+            return True
+        if norm_fail_on == "warning" and finding.severity in ("error", "warning"):
+            return True
+        if norm_fail_on == "error" and finding.severity == "error":
+            return True
+        if block_rules and finding.rule_id.upper() in block_rules and finding.severity != "info":
+            return True
+        return False
+    return finding.severity == "error"
+
+
+def _render_markdown_rule_groups(
+    findings: Sequence[_NormFinding],
+    catalog: Mapping[str, Any],
+) -> list[str]:
+    """Render findings grouped by rule ID into compact Markdown tables."""
+    grouped: dict[str, list[_NormFinding]] = {}
+    for f in findings:
+        grouped.setdefault(f.rule_id, []).append(f)
+
+    out: list[str] = []
+    for rule_id, items in grouped.items():
+        title = _rule_title(rule_id, catalog)
+        family = items[0].family if items else ""
+        fam_suffix = f" [{family}]" if family else ""
+        out.append(f"**`{rule_id}` - {_md_cell(title)}{fam_suffix} ({len(items)})**")
+        out.append("")
+        out.extend(
+            [
+                "| Severity | Location | Symbol | Message | Hint |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for f in items:
+            if f.file:
+                span_label = f"{f.file}:{f.line}-{f.end_line}" if f.end_line > f.line else f"{f.file}:{f.line}"
+                anchor = f"#L{f.line}-L{f.end_line}" if f.end_line > f.line else f"#L{f.line}"
+                loc_md = f"[`{span_label}`]({f.file}{anchor})"
+            else:
+                loc_md = "`<repository>`"
+            sym_md = f"`{_md_cell(f.symbol)}`" if f.symbol else "-"
+            hint_md = _md_cell(f.hint) if f.hint else "-"
+            out.append(
+                f"| `{f.severity}` | {loc_md} | {sym_md} | {_md_cell(f.message)} | {hint_md} |"
+            )
+        out.append("")
+    return out
+
+
+def format_gate_markdown(
+    result: Any,
+    *,
+    strict: bool = False,
+    fail_on: Optional[str] = None,
+    block_rules: Optional[Sequence[str]] = None,
+    rule_catalog: Optional[Mapping[str, Any]] = None,
+) -> str:
+    """Concise PR/MR summary table with Blocking vs Advisory findings grouped by rule."""
     norm = _normalize_result(result)
     lines: list[str] = [
         "<!-- wingbox-quality-gate -->",
@@ -733,6 +800,20 @@ def format_gate_markdown(result: Any) -> str:
     if norm.error:
         lines.append(f"**Error:** {_md_cell(norm.error)}")
         return "\n".join(lines)
+
+    blocked_set = frozenset(
+        part.strip().upper()
+        for item in (block_rules or ())
+        for part in str(item).split(",")
+        if part.strip()
+    )
+    blocking: list[_NormFinding] = []
+    advisory: list[_NormFinding] = []
+    for f in norm.findings:
+        if _is_blocking_finding(f, strict=strict, fail_on=fail_on, block_rules=blocked_set):
+            blocking.append(f)
+        else:
+            advisory.append(f)
 
     diff_label = f"`{norm.diff_ref}`" if norm.diff_ref else "`working-tree`"
     checks_label = ", ".join(f"`{c}`" for c in norm.checks_run) if norm.checks_run else "none"
@@ -747,7 +828,7 @@ def format_gate_markdown(result: Any) -> str:
             f"| Blast Radius | {norm.metrics.blast_radius_direct} direct, {norm.metrics.blast_radius_transitive} transitive |",
             f"| Diff Symbol Coverage | {_pct(norm.metrics.diff_symbol_coverage)} |",
             f"| Impact Surface Coverage | {_pct(norm.metrics.impact_surface_coverage)} |",
-            f"| Findings | {len(norm.findings)} |",
+            f"| Findings | {len(norm.findings)} ({len(blocking)} blocking, {len(advisory)} advisory) |",
             "",
         ]
     )
@@ -755,26 +836,19 @@ def format_gate_markdown(result: Any) -> str:
         lines.append("No quality gate findings.")
         return "\n".join(lines)
 
-    lines.extend(
-        [
-            "### Findings",
-            "",
-            "| Rule | Family | Severity | Location | Symbol | Message | Hint |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
-        ]
-    )
-    for f in norm.findings:
-        if f.file:
-            span_label = f"{f.file}:{f.line}-{f.end_line}" if f.end_line > f.line else f"{f.file}:{f.line}"
-            anchor = f"#L{f.line}-L{f.end_line}" if f.end_line > f.line else f"#L{f.line}"
-            loc_md = f"[`{span_label}`]({f.file}{anchor})"
-        else:
-            loc_md = "`<repository>`"
-        sym_md = f"`{_md_cell(f.symbol)}`" if f.symbol else "-"
-        hint_md = _md_cell(f.hint) if f.hint else "-"
-        lines.append(
-            f"| `{f.rule_id}` | `{f.family}` | `{f.severity}` | {loc_md} | {sym_md} | {_md_cell(f.message)} | {hint_md} |"
-        )
+    catalog = rule_catalog if rule_catalog is not None else _load_rule_catalog()
+    lines.extend(["### Findings", ""])
+
+    if blocking:
+        lines.extend([f"#### Must Fix (Blocking) ({len(blocking)})", ""])
+        lines.extend(_render_markdown_rule_groups(blocking, catalog))
+
+    if advisory:
+        lines.extend([f"#### Security & Architecture Hardening Hints (Advisory) ({len(advisory)})", ""])
+        lines.extend(_render_markdown_rule_groups(advisory, catalog))
+
+    while lines and lines[-1] == "":
+        lines.pop()
     return "\n".join(lines)
 
 
@@ -783,6 +857,8 @@ def format_gate_result(
     fmt: str = "sexp",
     *,
     strict: bool = False,
+    fail_on: Optional[str] = None,
+    block_rules: Optional[Sequence[str]] = None,
     tool_version: str = "0.23.0",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
@@ -803,7 +879,13 @@ def format_gate_result(
     if normalized_fmt == "sarif":
         return format_gate_sarif(result, tool_version=tool_version, rule_catalog=rule_catalog)
     if normalized_fmt == "markdown":
-        return format_gate_markdown(result)
+        return format_gate_markdown(
+            result,
+            strict=strict,
+            fail_on=fail_on,
+            block_rules=block_rules,
+            rule_catalog=rule_catalog,
+        )
     raise ValueError(
         f"unknown quality gate format {fmt!r} (expected one of: {', '.join(GATE_FORMATS)})"
     )

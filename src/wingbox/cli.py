@@ -55,7 +55,7 @@
                                             Return direct and transitive test files affected by edited source files
     wingbox coverage for|of|gaps|gate [...] [--from REPORT] [--diff [REF]] [--root DIR] [--format ...] [--no-refresh]
                                             Bidirectional static + dynamic test coverage: source->tests, test->sources, gaps, and CI coverage gate
-    wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--strict] [--format FMT] [--out PATH] [--root DIR]
+    wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--format FMT] [--out PATH] [--root DIR]
                                             Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security)
     wingbox hook pre-search                 The Claude Code PreToolUse hook (reads the hook input on stdin)
     wingbox hook dirty                      The Claude Code PostToolUse hook on Edit and Write: marks the
@@ -2192,8 +2192,8 @@ Subcommands:
   gaps [<file | file::symbol | symbol>] [--diff [REF]]
                                        Coverage gaps by repo, git diff, file (per-symbol spans), or single symbol
   gate [FILE ...] [--diff [REF]] [--from REPORT ...] [--depth N] [--include-surfaces|--no-surfaces]
-       [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--strict]
-       [--format json|sexp|human|github|gitlab|azure|sarif|markdown] [--out PATH]
+       [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--strict] [--fail-on error|warning]
+       [--block-rules LIST] [--format json|sexp|human|github|gitlab|azure|sarif|markdown] [--out PATH]
                                        Impact-surface coverage CI gate (COV001..COV003)
 
 Options:
@@ -2206,7 +2206,8 @@ Options:
 GATE_USAGE = """usage: wingbox gate [FILE ...] [--files FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...]
                     [--depth N] [--include-surfaces | --no-surfaces]
                     [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--max-blast-radius N]
-                    [--strict] [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
+                    [--strict] [--fail-on error|warning] [--block-rules LIST]
+                    [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
 
 Run deterministic graph-native quality gates across 7 rule families (100% read-only, offline).
 
@@ -2223,6 +2224,8 @@ Options:
   --min-impact-coverage FLOAT    Minimum impact-surface coverage ratio in [0.0, 1.0]
   --max-blast-radius N           Transitive dependent threshold for RISK001 hub escalation (default 20)
   --strict                       Exit 1 when any finding or coverage threshold violation is reported
+  --fail-on LEVEL                Exit 1 on findings at or above LEVEL: error or warning
+  --block-rules LIST             Comma-separated rule codes to fail on (repeatable, e.g. SEC001,SEC002,TEST001)
   --format FMT                   Output format: sexp (default), json, human, github, gitlab, azure, sarif, markdown
                                  (or --json / --sexp / --human)
   --out PATH                     Write formatted report to PATH instead of stdout
@@ -2230,8 +2233,8 @@ Options:
   --no-refresh                   Skip automatic graph refresh before running gates
 
 Exit codes:
-  0  Clean, or warning-only mode (without --strict)
-  1  --strict enabled and findings or coverage thresholds failed
+  0  Clean, or advisory-only findings below the configured fail policy
+  1  Fail policy triggered (--strict, --fail-on, --block-rules, or coverage thresholds)
   2  Invalid CLI arguments
   3  Missing code graph or unreadable coverage artifact"""
 
@@ -2244,6 +2247,16 @@ _GATE_ALLOWED_CHECKS = (
     "risk",
     "test-integrity",
     "security",
+)
+_GATE_ALLOWED_FAIL_ON = ("error", "warning")
+_GATE_ALLOWED_RULES = (
+    "ARCH001", "ARCH002", "ARCH003", "ARCH004", "ARCH005", "ARCH006", "ARCH007",
+    "SURF001", "SURF002", "SURF003", "SURF004",
+    "COV001", "COV002", "COV003",
+    "INSP001", "INSP002", "INSP004",
+    "RISK001", "RISK002", "RISK003",
+    "TEST001", "TEST002", "TEST003",
+    "SEC001", "SEC002",
 )
 _GATE_ALLOWED_FORMATS = (
     "json",
@@ -2284,6 +2297,8 @@ def _run_gate_cli(
     min_impact_coverage: Optional[float] = None
     max_blast_radius = 20
     strict = False
+    fail_on: Optional[str] = None
+    block_rules: list[str] = []
     no_refresh = False
     out_path: Optional[str] = None
 
@@ -2444,6 +2459,64 @@ def _run_gate_cli(
             strict = True
             idx += 1
             continue
+        if tok == "--fail-on" or tok.startswith("--fail-on="):
+            if tok == "--fail-on":
+                if idx + 1 >= len(rest):
+                    print(
+                        f"[{prefix}] ERROR: --fail-on requires a level ({', '.join(_GATE_ALLOWED_FAIL_ON)})",
+                        file=sys.stderr,
+                    )
+                    return 2
+                raw_level = rest[idx + 1]
+                idx += 2
+            else:
+                raw_level = tok.split("=", 1)[1]
+                idx += 1
+            level_val = raw_level.strip().lower()
+            if level_val not in _GATE_ALLOWED_FAIL_ON:
+                print(
+                    f"[{prefix}] ERROR: invalid --fail-on {raw_level!r} "
+                    f"(expected one of: {', '.join(_GATE_ALLOWED_FAIL_ON)})",
+                    file=sys.stderr,
+                )
+                return 2
+            fail_on = level_val
+            continue
+        if tok == "--block-rules" or tok.startswith("--block-rules="):
+            if tok == "--block-rules":
+                if idx + 1 >= len(rest):
+                    print(
+                        f"[{prefix}] ERROR: --block-rules requires a comma-separated list of rule codes",
+                        file=sys.stderr,
+                    )
+                    return 2
+                raw_rules = rest[idx + 1]
+                idx += 2
+            else:
+                raw_rules = tok.split("=", 1)[1]
+                idx += 1
+            parsed_any = False
+            for raw_item in raw_rules.split(","):
+                code = raw_item.strip().upper()
+                if not code:
+                    continue
+                if code not in _GATE_ALLOWED_RULES:
+                    print(
+                        f"[{prefix}] ERROR: unknown block rule {raw_item.strip()!r} "
+                        f"(expected one of: {', '.join(_GATE_ALLOWED_RULES)})",
+                        file=sys.stderr,
+                    )
+                    return 2
+                parsed_any = True
+                if code not in block_rules:
+                    block_rules.append(code)
+            if not parsed_any:
+                print(
+                    f"[{prefix}] ERROR: --block-rules must name at least one rule code",
+                    file=sys.stderr,
+                )
+                return 2
+            continue
         if tok == "--no-refresh":
             no_refresh = True
             idx += 1
@@ -2504,6 +2577,8 @@ def _run_gate_cli(
         min_impact_coverage=min_impact_coverage,
         max_blast_radius=max_blast_radius,
         strict=strict,
+        fail_on=fail_on,
+        block_rules=block_rules or None,
         no_refresh=no_refresh,
         cwd=cwd,
     )
@@ -2513,6 +2588,8 @@ def _run_gate_cli(
         result,
         out_fmt,
         strict=strict,
+        fail_on=fail_on,
+        block_rules=block_rules or None,
         tool_version=_version(),
         rule_catalog=getattr(gates, "RULE_CATALOG", None),
     )

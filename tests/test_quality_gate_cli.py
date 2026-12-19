@@ -375,8 +375,25 @@ class QualityGateFormattersTest(unittest.TestCase):
         self.assertIn("| Diff Symbol Coverage | 50.0% |", md)
         self.assertIn("| Impact Surface Coverage | 75.0% |", md)
         self.assertIn("### Findings", md)
+        self.assertIn("#### Must Fix (Blocking)", md)
+        self.assertIn("#### Security & Architecture Hardening Hints (Advisory)", md)
         self.assertIn("[`src/billing/tax.ts:42-58`](src/billing/tax.ts#L42-L58)", md)
         self.assertIn("[`src/domain/order.ts:5`](src/domain/order.ts#L5)", md)
+
+        # Verify `--block-rules` reclassifies Blocking vs Advisory cleanly
+        md_block = qgf.format_gate_markdown(_sample_result(), block_rules=["COV001"])
+        blocking_part, advisory_part = md_block.split("#### Security & Architecture Hardening Hints (Advisory)", 1)
+        self.assertIn("COV001", blocking_part)
+        self.assertNotIn("ARCH001", blocking_part)
+        self.assertIn("ARCH001", advisory_part)
+
+        # Verify `--fail-on error` puts only error findings in Must Fix (Blocking)
+        md_err = qgf.format_gate_markdown(_sample_result(), fail_on="error")
+        blocking_err, advisory_err = md_err.split("#### Security & Architecture Hardening Hints (Advisory)", 1)
+        self.assertIn("ARCH001", blocking_err)
+        self.assertIn("TEST002", blocking_err)
+        self.assertNotIn("COV001", blocking_err)
+        self.assertIn("COV001", advisory_err)
 
         clean_md = qgf.format_gate_markdown(_clean_result())
         self.assertIn("No quality gate findings.", clean_md)
@@ -457,6 +474,11 @@ class QualityGateCliTest(unittest.TestCase):
             ["gate", "--from"],
             ["gate", "--root"],
             ["gate", "--diff", "-R"],
+            ["gate", "--fail-on"],
+            ["gate", "--fail-on", "critical"],
+            ["gate", "--block-rules"],
+            ["gate", "--block-rules", "BOGUS999"],
+            ["gate", "--block-rules", ",,"],
             ["coverage", "gate", "--format", "yaml"],
         ]
         for argv in bad_cases:
@@ -534,6 +556,28 @@ class QualityGateCliTest(unittest.TestCase):
         self.assertEqual(calls_cov[0]["checks"], ["coverage"])
         self.assertTrue(calls_cov[0]["include_surfaces"])
 
+        # `--fail-on` and repeatable `--block-rules` forward cleanly to run_quality_gates and markdown formatter
+        code_fo, out_fo, err_fo, calls_fo = self._run_with_mock_engine(
+            [
+                "gate",
+                "--diff",
+                "--fail-on",
+                "error",
+                "--block-rules",
+                "SEC001,SEC002",
+                "--block-rules=TEST001",
+                "--format",
+                "markdown",
+                "--no-refresh",
+            ],
+            _sample_result(strict=False),
+        )
+        self.assertEqual(code_fo, 0, err_fo)
+        self.assertEqual(calls_fo[0]["fail_on"], "error")
+        self.assertEqual(calls_fo[0]["block_rules"], ["SEC001", "SEC002", "TEST001"])
+        self.assertIn("#### Must Fix (Blocking)", out_fo)
+        self.assertIn("#### Security & Architecture Hardening Hints (Advisory)", out_fo)
+
     def test_out_flag_writes_file_and_keeps_stdout_clean(self) -> None:
         """/* REQ-GATE-CLI-013: `--out PATH` creates parent directories, writes the formatted report (SARIF / GitLab / JSON / Markdown) to disk, and leaves stdout empty. */"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -589,6 +633,8 @@ class QualityGateMcpAndCiTemplatesTest(unittest.TestCase):
             "coverage-report",
             "depth",
             "strict",
+            "fail-on",
+            "block-rules",
             "format",
             "comment",
             "sarif-file",
@@ -602,6 +648,8 @@ class QualityGateMcpAndCiTemplatesTest(unittest.TestCase):
         self.assertIn(".wingbox-service-quality-gate", gl_tpl)
         base = gl_tpl[".wingbox-quality-gate-base"]
         self.assertIn("codequality", base["artifacts"]["reports"])
+        self.assertIn("WINGBOX_FAIL_ON", base["variables"])
+        self.assertIn("WINGBOX_BLOCK_RULES", base["variables"])
 
         vss = json.loads((ROOT / "ci" / "azure-devops" / "vss-extension.json").read_text(encoding="utf-8"))
         target_ids = {t["id"] for t in vss["targets"]}
@@ -610,7 +658,9 @@ class QualityGateMcpAndCiTemplatesTest(unittest.TestCase):
 
         task = json.loads((ROOT / "ci" / "azure-devops" / "task" / "task.json").read_text(encoding="utf-8"))
         input_names = {i["name"] for i in task["inputs"]}
-        self.assertTrue({"checks", "diffRef", "coverageReports", "strict", "offlineMode", "sarifFile"}.issubset(input_names))
+        self.assertTrue(
+            {"checks", "diffRef", "coverageReports", "strict", "failOn", "blockRules", "offlineMode", "sarifFile"}.issubset(input_names)
+        )
 
         run_sh = ROOT / "ci" / "azure-devops" / "task" / "run.sh"
         self.assertTrue(run_sh.is_file())

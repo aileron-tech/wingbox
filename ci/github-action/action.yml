@@ -26,6 +26,14 @@ inputs:
     description: "Fail the workflow step when findings or coverage threshold breaches are reported."
     required: false
     default: "false"
+  fail-on:
+    description: "Optional severity level that fails the workflow step (error or warning)."
+    required: false
+    default: ""
+  block-rules:
+    description: "Optional comma-separated rule codes that fail the workflow step (e.g. SEC001,SEC002,TEST001)."
+    required: false
+    default: ""
   format:
     description: "Primary stdout format (github, json, sexp, human, gitlab, azure, sarif, markdown)."
     required: false
@@ -118,6 +126,8 @@ runs:
         INPUT_COVERAGE_REPORT: ${{ inputs.coverage-report }}
         INPUT_DEPTH: ${{ inputs.depth }}
         INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_BLOCK_RULES: ${{ inputs.block-rules }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_INCLUDE_SURFACES: ${{ inputs.include-surfaces }}
@@ -171,6 +181,12 @@ runs:
         fi
         if [ "$INPUT_STRICT" = "true" ]; then
           COMMON_ARGS+=(--strict)
+        fi
+        if [ -n "$INPUT_FAIL_ON" ]; then
+          COMMON_ARGS+=(--fail-on "$INPUT_FAIL_ON")
+        fi
+        if [ -n "$INPUT_BLOCK_RULES" ]; then
+          COMMON_ARGS+=(--block-rules "$INPUT_BLOCK_RULES")
         fi
 
         JSON_OUT="${RUNNER_TEMP:-/tmp}/wingbox-gate.json"

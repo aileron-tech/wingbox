@@ -34,6 +34,8 @@
     WINGBOX_MIN_IMPACT_COVERAGE: ""
     WINGBOX_MAX_BLAST_RADIUS: "20"
     WINGBOX_STRICT: "false"
+    WINGBOX_FAIL_ON: ""
+    WINGBOX_BLOCK_RULES: ""
     WINGBOX_OFFLINE: "0"
     WINGBOX_VERSION: ""
     WINGBOX_CODEQUALITY_REPORT: "gl-code-quality-report.json"
@@ -104,6 +106,12 @@
       fi
       if [ "${WINGBOX_STRICT}" = "true" ]; then
         ARGS+=(--strict)
+      fi
+      if [ -n "${WINGBOX_FAIL_ON}" ]; then
+        ARGS+=(--fail-on "${WINGBOX_FAIL_ON}")
+      fi
+      if [ -n "${WINGBOX_BLOCK_RULES}" ]; then
+        ARGS+=(--block-rules "${WINGBOX_BLOCK_RULES}")
       fi
 
       # Scope to changed files under WINGBOX_SERVICE_DIR when running per-service

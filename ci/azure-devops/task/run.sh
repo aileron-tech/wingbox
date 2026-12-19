@@ -14,6 +14,8 @@ MIN_DIFF_COV="${INPUT_MINDIFFCOVERAGE:-}"
 MIN_IMPACT_COV="${INPUT_MINIMPACTCOVERAGE:-}"
 MAX_BLAST_RADIUS="${INPUT_MAXBLASTRADIUS:-20}"
 STRICT="${INPUT_STRICT:-false}"
+FAIL_ON="${INPUT_FAILON:-}"
+BLOCK_RULES="${INPUT_BLOCKRULES:-}"
 FORMAT="${INPUT_FORMAT:-azure}"
 SARIF_FILE="${INPUT_SARIFFILE:-}"
 WINGBOX_BIN="${INPUT_WINGBOXEXECUTABLE:-wingbox}"
@@ -83,6 +85,14 @@ fi
 
 if [ "${STRICT}" = "true" ]; then
   ARGS+=(--strict)
+fi
+
+if [ -n "${FAIL_ON}" ]; then
+  ARGS+=(--fail-on "${FAIL_ON}")
+fi
+
+if [ -n "${BLOCK_RULES}" ]; then
+  ARGS+=(--block-rules "${BLOCK_RULES}")
 fi
 
 ARTIFACT_DIR="${BUILD_ARTIFACTSTAGINGDIRECTORY:-${ROOT}/.wingbox}"
