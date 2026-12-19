@@ -1270,8 +1270,8 @@ class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
                 "}\n",
             )
             res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
-            sec1 = _findings_for(res, "SEC001")
-            by_sym = {(f.file, f.symbol): f for f in sec1}
+            sec3 = _findings_for(res, "SEC003")
+            by_sym = {(f.file, f.symbol): f for f in sec3}
             self.assertIn(("services/iam-service/src/users/user-internal.controller.ts", "GET /users/by-email"), by_sym)
             self.assertIn(("services/iam-service/src/users/user-internal.controller.ts", "POST /users/sync"), by_sym)
             f0 = by_sym[("services/iam-service/src/users/user-internal.controller.ts", "GET /users/by-email")]
@@ -1290,7 +1290,7 @@ class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
                 "}\n",
             )
             res2 = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
-            by_sym2 = {(f.file, f.symbol): f for f in _findings_for(res2, "SEC001")}
+            by_sym2 = {(f.file, f.symbol): f for f in _findings_for(res2, "SEC003")}
             self.assertIn(("services/iam-service/src/reports/reports.controller.ts", "GET /reports/summary"), by_sym2)
 
         # Tiny app (< 3 guarded routes in service) with non-sensitive controller must NOT false-positive
@@ -1319,6 +1319,7 @@ class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
             )
             res_tiny = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
             self.assertEqual([], _findings_for(res_tiny, "SEC001"))
+            self.assertEqual([], _findings_for(res_tiny, "SEC003"))
 
     def test_sec001_sensitive_path_and_filename_escalation_at_zero_baseline(self) -> None:
         files = {
@@ -1367,8 +1368,8 @@ class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
                 "}\n",
             )
             res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
-            sec1 = _findings_for(res, "SEC001")
-            syms = {f.symbol for f in sec1}
+            sec3 = _findings_for(res, "SEC003")
+            syms = {f.symbol for f in sec3}
             self.assertEqual(
                 {
                     "GET /admin/users",
@@ -1380,7 +1381,7 @@ class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
                 },
                 syms,
             )
-            for f in sec1:
+            for f in sec3:
                 self.assertEqual("error", f.severity)
                 self.assertEqual("sensitive-path", f.metadata.get("baseline_scope"))
 
@@ -1453,6 +1454,7 @@ class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
             )
             res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
             self.assertEqual([], _findings_for(res, "SEC001"))
+            self.assertEqual([], _findings_for(res, "SEC003"))
 
     def test_sec001_webhook_requires_hmac_verification_or_public(self) -> None:
         files = {
@@ -1494,10 +1496,10 @@ class Wave1SecurityAndCliUpgradeTests(unittest.TestCase):
                 "}\n",
             )
             res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
-            sec1 = _findings_for(res, "SEC001")
-            self.assertEqual(["POST /webhooks/unverified"], [f.symbol for f in sec1])
-            self.assertEqual("error", sec1[0].severity)
-            self.assertEqual("webhook-unverified", sec1[0].metadata.get("baseline_scope"))
+            sec3 = _findings_for(res, "SEC003")
+            self.assertEqual(["POST /webhooks/unverified"], [f.symbol for f in sec3])
+            self.assertEqual("error", sec3[0].severity)
+            self.assertEqual("webhook-unverified", sec3[0].metadata.get("baseline_scope"))
 
     def test_sec001_middleware_consumer_exclude_and_express_unless(self) -> None:
         config_yaml = """\
@@ -1559,8 +1561,8 @@ arch:
                 "export default app;\n",
             )
             res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
-            sec1 = _findings_for(res, "SEC001")
-            syms = {f.symbol for f in sec1}
+            sec3 = _findings_for(res, "SEC003")
+            syms = {f.symbol for f in sec3}
             self.assertEqual(
                 {
                     "ANY /internal/users",
@@ -1569,7 +1571,7 @@ arch:
                 },
                 syms,
             )
-            for f in sec1:
+            for f in sec3:
                 self.assertEqual("error", f.severity)
                 self.assertEqual("middleware-exclude", f.metadata.get("baseline_scope"))
 
@@ -1645,7 +1647,7 @@ arch:
             self.assertEqual("fail", res_fo_err.status)
 
             res_br_hit = quality_gates.run_quality_gates(
-                str(repo.root), diff_ref="HEAD", checks=["security"], block_rules=["SEC001", "SEC002"]
+                str(repo.root), diff_ref="HEAD", checks=["security"], block_rules=["SEC001", "SEC002", "SEC003"]
             )
             self.assertEqual(1, res_br_hit.exit_code)
 
@@ -1831,8 +1833,8 @@ arch:
                 "export default app;\n",
             )
             res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
-            sec1 = _findings_for(res, "SEC001")
-            syms = {f.symbol for f in sec1}
+            sec3 = _findings_for(res, "SEC003")
+            syms = {f.symbol for f in sec3}
             self.assertIn("ANY /maintenance/*any", syms)
             self.assertIn("ANY /channel-hooks/*any", syms)
             self.assertIn("ANY /internal/*any", syms)
@@ -1894,8 +1896,8 @@ arch:
                 "}\n",
             )
             res = quality_gates.run_quality_gates(str(repo.root), diff_ref="HEAD", checks=["security"])
-            sec1 = _findings_for(res, "SEC001")
-            syms = {f.symbol for f in sec1}
+            sec3 = _findings_for(res, "SEC003")
+            syms = {f.symbol for f in sec3}
             self.assertEqual(
                 {
                     "POST /internal/oauth2/token-hook",
@@ -1930,6 +1932,116 @@ arch:
             cov1_syms = {f.symbol for f in _findings_for(res, "COV001")}
             self.assertIn("Runner.run", cov1_syms)
             self.assertNotIn("legacyRun", cov1_syms)
+
+
+class Wave2SecurityAndInfraWiringTests(unittest.TestCase):
+    """End-to-end tests wiring SEC003-SEC007, SURF005, and INFRA001-INFRA004 into `run_quality_gates`."""
+
+    def test_wave2_sec004_sec005_sec006_surf005_end_to_end(self) -> None:
+        files = {
+            "services/producer/src/events.ts": (
+                "export interface InvoiceEvent {\n"
+                "  invoiceId: string;\n"
+                "  amount: number;\n"
+                "}\n"
+            ),
+            "services/consumer/src/listener.ts": (
+                "import { z } from 'zod';\n"
+                "export const InvoiceEventSchema = z.object({\n"
+                "  invoiceId: z.string(),\n"
+                "  amount: z.number(),\n"
+                "}).strict();\n"
+            ),
+            "src/doc.repo.ts": (
+                "export class DocRepo {\n"
+                "  findUnique(id: string) {\n"
+                "    return prisma.document.findUnique({ where: { id } });\n"
+                "  }\n"
+                "}\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            repo.write(
+                "services/producer/src/events.ts",
+                "export interface InvoiceEvent {\n"
+                "  invoiceId: string;\n"
+                "  amount: number;\n"
+                "  currency: string;\n"
+                "}\n",
+            )
+            repo.write(
+                "src/doc.controller.ts",
+                "import { Controller, Get, UseGuards } from '@nestjs/common';\n"
+                "import { DocRepo } from './doc.repo';\n"
+                "@Controller('documents')\n"
+                "@UseGuards(JwtAuthGuard)\n"
+                "export class DocController {\n"
+                "  constructor(private readonly docRepo: DocRepo) {}\n"
+                "  @Get(':id')\n"
+                "  async getOne(id: string, apiKey: string, res: any) {\n"
+                "    logger.info('debug key', apiKey);\n"
+                "    try {\n"
+                "      return await this.docRepo.findUnique(id);\n"
+                "    } catch (e) {\n"
+                "      return res.status(500).json({ error: e.message });\n"
+                "    }\n"
+                "  }\n"
+                "}\n",
+            )
+            res = quality_gates.run_quality_gates(
+                str(repo.root),
+                diff_ref="HEAD",
+                checks=["surfaces", "security"],
+                block_rules=["SEC006"],
+            )
+            self.assertEqual(1, res.exit_code)
+            self.assertTrue(_findings_for(res, "SEC006"))
+            self.assertTrue(_findings_for(res, "SEC005"))
+            self.assertTrue(_findings_for(res, "SEC004"))
+            surf5 = _findings_for(res, "SURF005")
+            self.assertEqual(1, len(surf5))
+            self.assertIn("deploy consumer before producer", surf5[0].hint)
+
+    def test_wave2_infra_family_wired_in_checks_infra_and_all(self) -> None:
+        files = {
+            "src/app.py": "def ok() -> bool:\n    return True\n",
+            "k8s/overlays/dev/kustomization.yaml": (
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "resources:\n"
+                "  - browserless-network-policy.yaml\n"
+            ),
+            "k8s/overlays/dev/browserless-network-policy.yaml": (
+                "apiVersion: networking.k8s.io/v1\n"
+                "kind: NetworkPolicy\n"
+                "metadata:\n"
+                "  name: browserless-network-policy\n"
+                "spec:\n"
+                "  podSelector:\n"
+                "    matchLabels:\n"
+                "      app: browserless\n"
+            ),
+            "k8s/overlays/prod-fr/kustomization.yaml": (
+                "apiVersion: kustomize.config.k8s.io/v1beta1\n"
+                "kind: Kustomization\n"
+                "resources: []\n"
+            ),
+        }
+        with _GateRepo(files) as repo:
+            res_infra = quality_gates.run_quality_gates(
+                str(repo.root),
+                checks=["infra"],
+                block_rules=["INFRA001"],
+            )
+            self.assertEqual(("infra",), res_infra.checks_run)
+            self.assertEqual(1, res_infra.exit_code)
+            inf1 = _findings_for(res_infra, "INFRA001")
+            self.assertEqual(1, len(inf1))
+            self.assertIn("browserless-network-policy", inf1[0].message)
+
+            res_all = quality_gates.run_quality_gates(str(repo.root), checks=["all"])
+            self.assertIn("infra", res_all.checks_run)
+            self.assertTrue(_findings_for(res_all, "INFRA001"))
 
 
 if __name__ == "__main__":

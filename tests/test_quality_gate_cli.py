@@ -1,6 +1,7 @@
 """Tests for Wingbox Quality Gate CLI wiring, CI output formatters, MCP tool, and CI templates."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import redirect_stderr
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -132,7 +134,7 @@ def _sample_result(*, strict: bool = False) -> _StubResult:
         root="/repo",
         diff_ref="origin/main",
         checked_files=("src/billing/tax.ts", "src/domain/order.ts", ".wingbox/config.yaml", "src/core/types.ts"),
-        checks_run=("arch", "surfaces", "coverage", "wiring", "risk", "test-integrity", "security"),
+        checks_run=("arch", "surfaces", "coverage", "wiring", "risk", "test-integrity", "security", "infra"),
         metrics=_StubMetrics(
             diff_symbol_coverage=0.5,
             impact_surface_coverage=0.75,
@@ -592,6 +594,77 @@ class QualityGateCliTest(unittest.TestCase):
             doc = json.loads(sarif_path.read_text(encoding="utf-8"))
             self.assertEqual(doc["version"], "2.1.0")
             self.assertEqual(len(doc["runs"][0]["results"]), 4)
+
+    def test_gate_cli_accepts_infra_check_and_wave2_block_rules(self) -> None:
+        code, _out, err, calls = self._run_with_mock_engine(
+            [
+                "gate",
+                "--checks",
+                "infra,security",
+                "--block-rules",
+                "SEC003,SEC006,SEC007,INFRA001,INFRA003",
+                "--no-refresh",
+            ],
+            _sample_result(),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls[0]["checks"], ["infra", "security"])
+        self.assertEqual(
+            calls[0]["block_rules"],
+            ["SEC003", "SEC006", "SEC007", "INFRA001", "INFRA003"],
+        )
+
+    def test_biome_ignore_hint_is_emitted_once_and_skipped_when_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wb = root / ".wingbox"
+            wb.mkdir()
+            (root / "biome.json").write_text('{"files": {"ignore": ["dist"]}}\n', encoding="utf-8")
+
+            err1 = io.StringIO()
+            with redirect_stderr(err1):
+                cli._ensure_wingbox_linter_hygiene(str(root), allow_write=True)
+            self.assertIn("biome.json does not ignore '.wingbox/'", err1.getvalue())
+            self.assertTrue((wb / ".gitignore").is_file())
+
+            # Second invocation is silent (1-time sentinel)
+            err2 = io.StringIO()
+            with redirect_stderr(err2):
+                cli._ensure_wingbox_linter_hygiene(str(root), allow_write=True)
+            self.assertEqual("", err2.getvalue())
+
+            # When biome.json already ignores .wingbox -> None
+            (root / "biome.json").write_text('{"files": {"ignore": [".wingbox", "dist"]}}\n', encoding="utf-8")
+            self.assertIsNone(cli._check_biome_wingbox_ignore_hint(str(root)))
+
+    def test_formatters_preserve_leading_dot_directory_paths(self) -> None:
+        dot_finding = _StubFinding(
+            rule_id="INFRA001",
+            family="infra",
+            severity="error",
+            file=".k8s/overlays/prod-ru/kustomization.yaml",
+            line=1,
+            end_line=1,
+            symbol="browserless-network-policy",
+            message="NetworkPolicy missing in prod-ru",
+            hint="Add browserless-network-policy to prod-ru",
+            fingerprint="f" * 32,
+        )
+        base = _sample_result()
+        res = _StubResult(
+            status="fail",
+            root=base.root,
+            diff_ref=base.diff_ref,
+            checked_files=(".k8s/overlays/prod-ru/kustomization.yaml",),
+            checks_run=("infra",),
+            metrics=base.metrics,
+            findings=(dot_finding,),
+            error=None,
+            exit_code=1,
+        )
+        for fmt in qgf.GATE_FORMATS:
+            rendered = qgf.format_gate_result(res, fmt)
+            self.assertIn(".k8s/overlays/prod-ru/kustomization.yaml", rendered, f"dot-dir corrupted in {fmt}")
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.24.0 - 2026-12-19
+
+### Features
+
+- **8th Quality Gate Family: Pre-Deploy Infrastructure Gates (`--checks infra`, `INFRA001`--`INFRA004`, `scripts/infra_gates.py`).**
+  - `INFRA001`: Kustomize/Kubernetes `NetworkPolicy` parity across environment overlays (`dev` vs `stage`/`prod*`), catching policies that exist only in non-prod overlays.
+  - `INFRA002`: Pod/container `securityContext` hardening (`runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `automountServiceAccountToken: false`), patch-aware on Kustomize strategic-merge overlays.
+  - `INFRA003`: Kubernetes RBAC `ClusterRole`/`Role` checks flagging `secrets` CRUD and `pods/exec`/`pods/attach` grants.
+  - `INFRA004`: Caddyfile security headers (`Strict-Transport-Security`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`) and `http://` wildcard CORS combined with `Access-Control-Allow-Credentials: true`.
+- **Graph-Native Security Gates (`SEC003`--`SEC007`) & Cross-Service Wire Drift (`SURF005`, `scripts/security_graph_gates.py`).**
+  - `SEC003`: Default-deny auth surface audit for newly added/changed routes (including completely unguarded controllers where 0% of sibling routes carry guards, sensitive/internal paths, unverified `/webhook*` handlers missing HMAC signature verification, and chained NestJS `MiddlewareConsumer.exclude(...)`).
+  - `SEC004`: Tenant-scope graph check tracing non-public API routes to data-access sinks without `workspaceId`/`userId` or configured `tenant-scope` helpers.
+  - `SEC005`: Unsanitized error/internal-host disclosure from `catch`/HTTP errors into HTTP responses or `processing_error` without configured `sanitizer`.
+  - `SEC006`: AST-level secret/PII sink audit checking `logger.*`, `console.*`, and `Sentry.capture*` arguments for unredacted sensitive identifiers (`botToken`, `apiKey`, `authorization`, `cookie`, `password`, `editToken`, `x-run-capability`).
+  - `SEC007`: AI agent tool boundary guard verifying registered tools wrap chroot/isolation guards and appear in `BUILT_IN_TOOL_EFFECTS` (supports object literals, `new Map([...])`, and spread helper declarations).
+  - `SURF005`: Cross-service `.strict()` Zod schema wire-drift warning when producer DTO/NATS payload additions risk breaking strict consumers.
+- **Tiered CI Enforcement & Ready-to-Post Markdown Reports.**
+  - Added `--block-rules <CODE1,CODE2,...>` and `--fail-on error|warning` to `wingbox gate` (and `wingbox mcp` `quality_gate` tool) so CI pipelines can block strictly on tier-1 rules while reporting remaining findings as advisory without external JSON post-processing.
+  - Upgraded `--format markdown` to group findings natively into `#### Must Fix (Blocking)` and `#### Security & Architecture Hardening Hints (Advisory)` by rule code.
+- **CI Signal-to-Noise & Hygiene Improvements.**
+  - `COV001`: Credits transitive coverage of `private` class methods via covered `public` callers in the same class and ignores pure `export { X }` re-exports.
+  - `TEST001`: Downgrades deleted tests to `info` (`test-replaced`) when a module is replaced in the same diff and net test count increases in the same test file.
+  - Preserved leading dot-directory paths (`.k8s/`, `.github/`, `.wingbox/`) across all 8 gate output formats.
+  - Auto-writes `.wingbox/.gitignore` and detects linter ignore gaps (such as `biome.json`) so untracked `.wingbox/*.json` files do not fail project lint checks.
+  - Added safe `pyproject.toml` pytest defaults (`norecursedirs`) and capped concurrency guidance (`-n 4`) to prevent nested subprocess CPU spikes on macOS.
+  - Enabled self-dogfooding `Wingbox Quality Gate` GitHub Actions workflow on push and pull request.
+
 ## 0.23.0 - 2026-12-18
 
 ### Features

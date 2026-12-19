@@ -42,6 +42,8 @@ if _SCRIPTS_DIR not in sys.path:
 if __package__:
     from . import code_graph_search as _cgs
     from . import coverage as _coverage
+    from . import infra_gates as _infra_gates
+    from . import security_graph_gates as _security_graph_gates
     from .architecture import arch_engine as _arch_engine
     from .architecture import capabilities as _capabilities
     from .architecture import config as _arch_config
@@ -52,6 +54,8 @@ if __package__:
 else:
     import code_graph_search as _cgs  # type: ignore[no-redef]
     import coverage as _coverage  # type: ignore[no-redef]
+    import infra_gates as _infra_gates  # type: ignore[no-redef]
+    import security_graph_gates as _security_graph_gates  # type: ignore[no-redef]
     from architecture import arch_engine as _arch_engine  # type: ignore[no-redef]
     from architecture import capabilities as _capabilities  # type: ignore[no-redef]
     from architecture import config as _arch_config  # type: ignore[no-redef]
@@ -73,6 +77,7 @@ ALL_GATE_FAMILIES: tuple[str, ...] = (
     "risk",
     "test-integrity",
     "security",
+    "infra",
 )
 
 _FAMILY_SET: frozenset[str] = frozenset(ALL_GATE_FAMILIES)
@@ -143,6 +148,12 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "severity": "error",
         "title": "Breaking public API removal",
         "description": "Removed or renamed exported symbol still has active cross-file callers.",
+    },
+    "SURF005": {
+        "family": "surfaces",
+        "severity": "warning",
+        "title": "Cross-service .strict() Zod wire drift",
+        "description": "Producer adds a field to a DTO or event payload parsed by a consumer with a .strict() Zod schema.",
     },
     "COV001": {
         "family": "coverage",
@@ -219,11 +230,8 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
     "SEC001": {
         "family": "security",
         "severity": "error",
-        "title": "Route missing auth guard",
-        "description": (
-            "New or modified backend route lacks auth/guard middleware present on sibling or service routes, "
-            "exposes a privileged/sensitive path or unverified webhook without guards, or excludes a route from auth middleware."
-        ),
+        "title": "Route missing sibling auth guard",
+        "description": "New or modified backend route lacks auth/guard middleware present on sibling routes in the same controller or directory.",
     },
     "SEC002": {
         "family": "security",
@@ -231,6 +239,40 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "title": "Sensitive module reaches unapproved external sink",
         "description": "New transitive dependency path connects an auth/secret/PII module to an unapproved HTTP or logging sink.",
     },
+    "SEC003": {
+        "family": "security",
+        "severity": "error",
+        "title": "Default-deny auth surface gap",
+        "description": (
+            "Unguarded controller violates service auth baseline (0% guarded), exposes a privileged/sensitive "
+            "path or unverified webhook without HMAC verification, or excludes a route from auth middleware."
+        ),
+    },
+    "SEC004": {
+        "family": "security",
+        "severity": "warning",
+        "title": "Missing tenant scope on backend-to-data path",
+        "description": "Non-public backend route reaches a data-access DB/Drive sink within 3 hops without passing or enforcing tenant scope.",
+    },
+    "SEC005": {
+        "family": "security",
+        "severity": "warning",
+        "title": "Unsanitized error or upstream payload disclosure",
+        "description": "Catch/except or upstream HTTP handler returns raw error message, stack, or response body in an HTTP response DTO.",
+    },
+    "SEC006": {
+        "family": "security",
+        "severity": "error",
+        "title": "Secret or PII logged to unredacted sink",
+        "description": "Logging or telemetry sink directly references secret or PII expressions without a redactor helper.",
+    },
+    "SEC007": {
+        "family": "security",
+        "severity": "error",
+        "title": "Agent tool missing boundary guard or effects entry",
+        "description": "Registered agent tool omits a required sandbox/boundary wrapper or lacks an entry in the effects table.",
+    },
+    **_infra_gates.INFRA_RULE_CATALOG,
 }
 
 
@@ -1678,6 +1720,43 @@ def _active_callers_of_symbol(
     return active
 
 
+def _coerce_finding(item: Any) -> QualityGateFinding:
+    """Convert any compatible finding object (e.g. GateFinding / SecurityGraphFinding) to QualityGateFinding."""
+    if isinstance(item, QualityGateFinding):
+        return item
+    if isinstance(item, Mapping):
+        data = item
+    elif hasattr(item, "to_dict"):
+        data = item.to_dict()
+    else:
+        data = {
+            "rule_id": getattr(item, "rule_id", ""),
+            "family": getattr(item, "family", ""),
+            "severity": getattr(item, "severity", "warning"),
+            "file": getattr(item, "file", ""),
+            "line": getattr(item, "line", 1),
+            "end_line": getattr(item, "end_line", 1),
+            "symbol": getattr(item, "symbol", ""),
+            "message": getattr(item, "message", ""),
+            "hint": getattr(item, "hint", ""),
+            "fingerprint": getattr(item, "fingerprint", ""),
+            "metadata": getattr(item, "metadata", {}),
+        }
+    return QualityGateFinding(
+        rule_id=str(data.get("rule_id", "")),
+        family=str(data.get("family", "")),
+        severity=str(data.get("severity", "warning")),
+        file=str(data.get("file", "")),
+        line=max(1, int(data.get("line", 1) or 1)),
+        end_line=max(1, int(data.get("end_line", data.get("line", 1)) or 1)),
+        symbol=str(data.get("symbol", "")),
+        message=str(data.get("message", "")),
+        hint=str(data.get("hint", "")),
+        fingerprint=str(data.get("fingerprint", "")),
+        metadata=dict(data.get("metadata") or {}),
+    )
+
+
 def _evaluate_surfaces_family(
     abs_root: str,
     surf_result: Optional[_surfaces.SurfacesResult],
@@ -1689,6 +1768,8 @@ def _evaluate_surfaces_family(
     test_files: frozenset[str],
     text_cache: dict[str, Optional[str]],
     base_cache: dict[str, Optional[str]],
+    all_known_files: Sequence[str] = (),
+    sec_svc_resolver: Optional[_surfaces.ServiceResolver] = None,
 ) -> list[QualityGateFinding]:
     findings: list[QualityGateFinding] = []
 
@@ -1784,6 +1865,20 @@ def _evaluate_surfaces_family(
                     "file_deleted": fpath in diff_ctx.deleted_files,
                 },
             ))
+
+    # 2c. SURF005: Cross-service .strict() Zod wire drift on producer field additions
+    if all_known_files:
+        surf5_raw = _security_graph_gates.evaluate_surf005(
+            abs_root,
+            diff_ctx,
+            all_known_files,
+            rev_adj,
+            get_before_text=lambda rel: _git_show_file(abs_root, diff_ctx.diff_ref, rel, base_cache),
+            read_file=lambda rel: _read_disk_text(abs_root, rel, text_cache),
+            service_resolver=sec_svc_resolver,
+        )
+        for sf5 in surf5_raw:
+            findings.append(_coerce_finding(sf5))
 
     return findings
 
@@ -4277,6 +4372,7 @@ def _evaluate_security_family(
     text_cache: dict[str, Optional[str]],
     base_cache: dict[str, Optional[str]],
     sec_svc_resolver: Optional[_surfaces.ServiceResolver] = None,
+    raw_config: Optional[Mapping[str, Any]] = None,
 ) -> list[QualityGateFinding]:
     findings: list[QualityGateFinding] = []
     resolve_sec_svc = sec_svc_resolver or (lambda rel: _surfaces.default_service_for_file(rel))
@@ -4353,9 +4449,9 @@ def _evaluate_security_family(
             if _WEBHOOK_ROUTE_PATH_RE.search(r.path):
                 if route_webhook_verified.get(rkey, False):
                     continue
-                fp = make_fingerprint("SEC001", "security", r.file, f"{r.method} {r.path}", "missing-auth-guard")
+                fp = make_fingerprint("SEC003", "security", r.file, f"{r.method} {r.path}", "webhook-unverified")
                 findings.append(QualityGateFinding(
-                    rule_id="SEC001",
+                    rule_id="SEC003",
                     family="security",
                     severity="error",
                     file=r.file,
@@ -4458,9 +4554,9 @@ def _evaluate_security_family(
                 svc_ratio = len(guarded_service_routes) / len(peer_service_routes)
                 if len(guarded_service_routes) >= 3 and svc_ratio + 1e-9 >= 0.50:
                     guard_preview = ", ".join(sorted(service_guard_names)[:3]) or "auth middleware"
-                    fp = make_fingerprint("SEC001", "security", r.file, f"{r.method} {r.path}", "missing-auth-guard")
+                    fp = make_fingerprint("SEC003", "security", r.file, f"{r.method} {r.path}", "service-baseline")
                     findings.append(QualityGateFinding(
-                        rule_id="SEC001",
+                        rule_id="SEC003",
                         family="security",
                         severity="error",
                         file=r.file,
@@ -4495,9 +4591,9 @@ def _evaluate_security_family(
             # Sensitive-path / privileged controller escalation (independent of sibling/service ratio)
             if is_sensitive_path or is_sensitive_file:
                 reason_kind = "sensitive route path" if is_sensitive_path else "privileged controller filename"
-                fp = make_fingerprint("SEC001", "security", r.file, f"{r.method} {r.path}", "missing-auth-guard")
+                fp = make_fingerprint("SEC003", "security", r.file, f"{r.method} {r.path}", "sensitive-path")
                 findings.append(QualityGateFinding(
-                    rule_id="SEC001",
+                    rule_id="SEC003",
                     family="security",
                     severity="error",
                     file=r.file,
@@ -4575,9 +4671,9 @@ def _evaluate_security_family(
             )
             if matched_exempt:
                 continue
-            fp = make_fingerprint("SEC001", "security", mw_file, f"{ex_method} {norm_ex_path}", "middleware-exclude")
+            fp = make_fingerprint("SEC003", "security", mw_file, f"{ex_method} {norm_ex_path}", "middleware-exclude")
             findings.append(QualityGateFinding(
-                rule_id="SEC001",
+                rule_id="SEC003",
                 family="security",
                 severity="error",
                 file=mw_file,
@@ -4600,6 +4696,24 @@ def _evaluate_security_family(
                     "baseline_scope": "middleware-exclude",
                 },
             ))
+
+    # 7a-iii. Wave-2 graph/AST security rules: SEC004, SEC005, SEC006, SEC007
+    sec_cfg = _security_graph_gates.load_security_config(raw_config=raw_config, root=abs_root)
+    sec_scoped = sorted(scoped_files) if scoped_files is not None else sorted(known_files)
+    sec_graph_findings = _security_graph_gates.evaluate_security_graph_gates(
+        abs_root,
+        scoped_files=sec_scoped,
+        all_files=sorted(known_files),
+        surf_inventory=surf_inventory,
+        fwd_adj=fwd_adj,
+        node_map=node_map,
+        caps_by_file=caps_by_file,
+        diff_ctx=diff_ctx,
+        config=sec_cfg,
+        read_file=lambda rel: _read_disk_text(abs_root, rel, text_cache),
+    )
+    for sgf in sec_graph_findings:
+        findings.append(_coerce_finding(sgf))
 
     # 7b. SEC002: New transitive edge from auth/secret/PII module to unapproved external HTTP/logging sink
     all_known_prod = sorted(
@@ -5139,15 +5253,43 @@ def _extract_scoped_or_needed_surfaces(
     return None, scoped_inv
 
 
-def _parse_raw_isolated_modules(cfg_text: str) -> set[str]:
-    """Extract module IDs that declare `safety_isolated: true` directly in raw YAML (if any)."""
+def _parse_raw_config_dict(cfg_text: str) -> dict[str, Any]:
+    """Parse raw YAML config into a dict without failing on Wave-2 sections (`security`, `infra`)."""
     try:
         import yaml
         data = yaml.safe_load(cfg_text)
     except Exception:
-        return set()
-    if not isinstance(data, dict):
-        return set()
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _strip_non_arch_yaml_sections(cfg_text: str) -> str:
+    """Remove top-level `security:` / `infra:` blocks so `arch_config.parse_config` can validate `parts`/`arch`."""
+    out_lines: list[str] = []
+    skipping = False
+    for line in cfg_text.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if stripped and not stripped.startswith("#") and line[0] not in (" ", "\t"):
+            key = stripped.split(":", 1)[0].strip()
+            skipping = key in ("security", "infra")
+        if not skipping:
+            out_lines.append(line)
+    return "".join(out_lines)
+
+
+def _is_infra_candidate_path(rel_path: str) -> bool:
+    low = rel_path.replace("\\", "/").lower()
+    base = low.rsplit("/", 1)[-1]
+    if base.endswith((".yaml", ".yml", ".caddy")):
+        return True
+    if "caddyfile" in base:
+        return True
+    return False
+
+
+def _parse_raw_isolated_modules(cfg_text: str) -> set[str]:
+    """Extract module IDs that declare `safety_isolated: true` directly in raw YAML (if any)."""
+    data = _parse_raw_config_dict(cfg_text)
     arch = data.get("arch")
     if not isinstance(arch, dict):
         return set()
@@ -5391,14 +5533,20 @@ def run_quality_gates(
     # 8. Load optional `.wingbox/config.yaml` and O(V) layer/node context (NO slow full-repo detect_plan!)
     arch_cfg: Optional[_arch_config.ArchConfig] = None
     parsed_cfg_ok: Optional[_arch_config.ConfigOk] = None
+    raw_cfg_dict: dict[str, Any] = {}
     extra_isolated_mods: set[str] = set()
     cfg_path = os.path.join(abs_root, _arch_config.CONFIG_FILE)
     has_config = os.path.isfile(cfg_path)
     if has_config:
         cfg_raw = Path(cfg_path).read_text(encoding="utf-8", errors="replace")
+        raw_cfg_dict = _parse_raw_config_dict(cfg_raw)
         extra_isolated_mods = _parse_raw_isolated_modules(cfg_raw)
         library = _arch_library.load_library()
         parsed_cfg = _arch_config.parse_config(cfg_raw, library)
+        if not isinstance(parsed_cfg, _arch_config.ConfigOk) and any(k in raw_cfg_dict for k in ("security", "infra")):
+            cleaned_cfg_raw = _strip_non_arch_yaml_sections(cfg_raw)
+            if cleaned_cfg_raw.strip():
+                parsed_cfg = _arch_config.parse_config(cleaned_cfg_raw, library)
         if isinstance(parsed_cfg, _arch_config.ConfigOk):
             parsed_cfg_ok = parsed_cfg
             arch_cfg = parsed_cfg.arch
@@ -5462,6 +5610,8 @@ def run_quality_gates(
         all_findings.extend(_evaluate_surfaces_family(
             abs_root, surf_result, diff_ctx, graph, file_to_nid, nid_to_file,
             rev_adj, test_files_frozen, text_cache, base_cache,
+            all_known_files=all_known_sorted,
+            sec_svc_resolver=sec_svc_resolver,
         ))
 
     if "coverage" in checks_run:
@@ -5510,7 +5660,26 @@ def run_quality_gates(
             caps_by_file, external_pkgs_by_file, scanned_sinks, known_files,
             overlay_ctx, fwd_adj, rev_adj, text_cache, base_cache,
             sec_svc_resolver=sec_svc_resolver,
+            raw_config=raw_cfg_dict,
         ))
+
+    if "infra" in checks_run:
+        infra_scoped: Optional[list[str]] = None
+        should_run_infra = True
+        if scoped_list is not None:
+            combined_infra = set(scoped_list)
+            if diff_ctx is not None:
+                combined_infra.update(diff_ctx.deleted_files)
+            infra_scoped = sorted(combined_infra)
+            should_run_infra = any(_is_infra_candidate_path(p) for p in infra_scoped)
+        if should_run_infra:
+            infra_raw = _infra_gates.evaluate_infra_gates(
+                Path(abs_root),
+                scoped_files=infra_scoped,
+                config=raw_cfg_dict if raw_cfg_dict else None,
+            )
+            for inf in infra_raw:
+                all_findings.append(_coerce_finding(inf))
 
     # 11. Deduplicate by fingerprint & sort deterministically
     deduped_map: dict[str, QualityGateFinding] = {}

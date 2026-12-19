@@ -40,6 +40,7 @@ CANONICAL_FAMILIES: tuple[str, ...] = (
     "risk",
     "test-integrity",
     "security",
+    "infra",
 )
 
 SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -59,6 +60,7 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "SURF002": ("Breaking backend API or schema edit", "surfaces", "warning"),
     "SURF003": ("Cross-service data-access leak", "surfaces", "error"),
     "SURF004": ("Removed or renamed exported symbol with active callers", "surfaces", "error"),
+    "SURF005": ("Cross-service .strict() Zod wire drift", "surfaces", "warning"),
     "COV001": ("Uncovered changed public symbol", "coverage", "warning"),
     "COV002": ("Uncovered impact-surface caller or consumer", "coverage", "warning"),
     "COV003": ("Affected test not executed in dynamic coverage report", "coverage", "warning"),
@@ -71,8 +73,17 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "TEST001": ("Deleted or skipped test on impact surface", "test-integrity", "error"),
     "TEST002": ("Quality gate or strictness config tampering", "test-integrity", "error"),
     "TEST003": ("New test covers zero changed production files", "test-integrity", "warning"),
-    "SEC001": ("Route missing auth guard", "security", "error"),
+    "SEC001": ("Route missing sibling auth guard", "security", "error"),
     "SEC002": ("Transitive flow from sensitive module to external sink", "security", "error"),
+    "SEC003": ("Default-deny auth surface gap", "security", "error"),
+    "SEC004": ("Missing tenant scope on backend-to-data path", "security", "warning"),
+    "SEC005": ("Unsanitized error or upstream payload disclosure", "security", "warning"),
+    "SEC006": ("Secret or PII logged to unredacted sink", "security", "error"),
+    "SEC007": ("Agent tool missing boundary guard or effects entry", "security", "error"),
+    "INFRA001": ("NetworkPolicy overlay parity drift", "infra", "error"),
+    "INFRA002": ("Insecure or missing Kubernetes securityContext", "infra", "warning"),
+    "INFRA003": ("Overly permissive Kubernetes RBAC role", "infra", "error"),
+    "INFRA004": ("Caddyfile security header or CORS misconfiguration", "infra", "warning"),
 }
 
 _HEX_RE = re.compile(r"^[0-9a-f]{8,}$")
@@ -150,7 +161,10 @@ def _normalize_finding(item: Any) -> _NormFinding:
     rule_id = str(_get(item, "rule_id", "") or "GATE000").strip()
     family = str(_get(item, "family", "") or "wiring").strip()
     severity = _normalize_severity(_get(item, "severity", "warning"))
-    file_path = str(_get(item, "file", "") or "").replace("\\", "/").lstrip("./")
+    raw_file = str(_get(item, "file", "") or "").replace("\\", "/")
+    while raw_file.startswith("./"):
+        raw_file = raw_file[2:]
+    file_path = raw_file.lstrip("/")
     raw_line = _get(item, "line", 1)
     try:
         line = max(1, int(raw_line)) if raw_line is not None else 1

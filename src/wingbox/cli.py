@@ -1770,6 +1770,50 @@ def _build(arguments: list[str]) -> int:
     return _build_outputs(builder, status, options.value)
 
 
+def _check_biome_wingbox_ignore_hint(root: str) -> Optional[str]:
+    """Return a non-blocking hint if biome.json/biome.jsonc exists without ignoring `.wingbox`."""
+    for name in ("biome.json", "biome.jsonc"):
+        cfg_path = os.path.join(root, name)
+        if not os.path.isfile(cfg_path):
+            continue
+        try:
+            text = open(cfg_path, "r", encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        if ".wingbox" in text:
+            return None
+        return (
+            f"[wingbox] hint: {name} does not ignore '.wingbox/'; add '!.wingbox' "
+            f"(or '.wingbox' under files.ignore) so biome/lint skips Wingbox cache files."
+        )
+    return None
+
+
+def _ensure_wingbox_linter_hygiene(root: str, *, allow_write: bool) -> None:
+    """Ensure `.wingbox/.gitignore` exists and emit a 1-time non-blocking Biome hint on stderr."""
+    wb_dir = os.path.join(root, ".wingbox")
+    if allow_write and os.path.isdir(wb_dir) and not os.path.islink(wb_dir):
+        gitignore_path = os.path.join(wb_dir, ".gitignore")
+        if not os.path.isfile(gitignore_path):
+            try:
+                _prepare_wingbox(root)
+            except OSError:
+                pass
+    hint = _check_biome_wingbox_ignore_hint(root)
+    if not hint:
+        return
+    sentinel = os.path.join(wb_dir, "refresh.biome-hint.tmp")
+    if os.path.isfile(sentinel):
+        return
+    print(hint, file=sys.stderr)
+    if allow_write and os.path.isdir(wb_dir) and not os.path.islink(wb_dir):
+        try:
+            with open(sentinel, "w", encoding="utf-8") as handle:
+                handle.write("shown\n")
+        except OSError:
+            pass
+
+
 def _build_outputs(builder: ModuleType, status: int, options) -> int:
     if status != 0:
         return status
@@ -1783,6 +1827,7 @@ def _build_outputs(builder: ModuleType, status: int, options) -> int:
     for display, name, files in _skipped_languages(builder, options.root):
         print(f"[wingbox] Skipped {files} {display} file{'' if files == 1 else 's'}: the {display} parser is not "
               f"installed. Run {builder.install_command(name)}, then wingbox build")
+    _ensure_wingbox_linter_hygiene(options.root, allow_write=True)
     return 0
 
 
@@ -2209,13 +2254,13 @@ GATE_USAGE = """usage: wingbox gate [FILE ...] [--files FILE ...] [--diff [REF]]
                     [--strict] [--fail-on error|warning] [--block-rules LIST]
                     [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
 
-Run deterministic graph-native quality gates across 7 rule families (100% read-only, offline).
+Run deterministic graph-native quality gates across 8 rule families (100% read-only, offline).
 
 Options:
   FILE / --files FILE ...        Scope checks to specific file paths
   --diff [REF]                   Evaluate files changed against git REF (default HEAD)
   --checks LIST                  Comma-separated check families (repeatable):
-                                 arch, surfaces, coverage, wiring, risk, test-integrity, security, all
+                                 arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, all
   --from REPORT                  Dynamic coverage report (repeatable: LCOV, Cobertura, Go cover.out, Jest JSON, coverage.py JSON)
   --depth N                      Blast-radius hop depth for impact coverage (default 2)
   --include-surfaces             Include 3-surface API/frontend/DB consumers in impact coverage (default)
@@ -2225,7 +2270,7 @@ Options:
   --max-blast-radius N           Transitive dependent threshold for RISK001 hub escalation (default 20)
   --strict                       Exit 1 when any finding or coverage threshold violation is reported
   --fail-on LEVEL                Exit 1 on findings at or above LEVEL: error or warning
-  --block-rules LIST             Comma-separated rule codes to fail on (repeatable, e.g. SEC001,SEC002,TEST001)
+  --block-rules LIST             Comma-separated rule codes to fail on (repeatable, e.g. SEC001,SEC003,INFRA001,TEST001)
   --format FMT                   Output format: sexp (default), json, human, github, gitlab, azure, sarif, markdown
                                  (or --json / --sexp / --human)
   --out PATH                     Write formatted report to PATH instead of stdout
@@ -2247,16 +2292,18 @@ _GATE_ALLOWED_CHECKS = (
     "risk",
     "test-integrity",
     "security",
+    "infra",
 )
 _GATE_ALLOWED_FAIL_ON = ("error", "warning")
 _GATE_ALLOWED_RULES = (
     "ARCH001", "ARCH002", "ARCH003", "ARCH004", "ARCH005", "ARCH006", "ARCH007",
-    "SURF001", "SURF002", "SURF003", "SURF004",
+    "SURF001", "SURF002", "SURF003", "SURF004", "SURF005",
     "COV001", "COV002", "COV003",
     "INSP001", "INSP002", "INSP004",
     "RISK001", "RISK002", "RISK003",
     "TEST001", "TEST002", "TEST003",
-    "SEC001", "SEC002",
+    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", "SEC007",
+    "INFRA001", "INFRA002", "INFRA003", "INFRA004",
 )
 _GATE_ALLOWED_FORMATS = (
     "json",
@@ -2561,6 +2608,7 @@ def _run_gate_cli(
     root = root_arg or _find_root(cwd) or cwd
     if not no_refresh:
         _refresh_before_query(["gate", "--root", root], cwd)
+        _ensure_wingbox_linter_hygiene(root, allow_write=True)
 
     gates = load_script("quality_gates")
     formats = load_script("quality_gate_formats")

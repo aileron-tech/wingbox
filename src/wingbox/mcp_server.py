@@ -917,7 +917,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "quality_gate",
         "Evaluates deterministic code-graph quality gates across architecture, 3-surface contracts, "
-        "impact-surface coverage, wiring, change risk, test integrity, and security. Use it before committing "
+        "impact-surface coverage, wiring, change risk, test integrity, security, and infrastructure. Use it before committing "
         "or opening a pull request to verify changed code offline. For architecture rules alone use "
         "`check_boundaries`; for a file's dependents use `analyze_impact`. Pass `diff_ref` to inspect a git "
         "diff or `files` for explicit paths, `checks` to select rule families, `from_reports` to include "
@@ -934,7 +934,7 @@ TOOLS: tuple[Tool, ...] = (
             "checks": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
-                "description": "Gate families to run: arch, surfaces, coverage, wiring, risk, test-integrity, security.",
+                "description": "Gate families to run: arch, surfaces, coverage, wiring, risk, test-integrity, security, infra.",
             },
             "from_reports": {
                 "type": "array",
@@ -956,7 +956,7 @@ TOOLS: tuple[Tool, ...] = (
             "block_rules": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
-                "description": "Specific rule codes that block the gate (for example SEC001, SEC002, TEST001).",
+                "description": "Specific rule codes that block the gate (for example SEC001, SEC003, INFRA001, TEST001).",
             },
             "format": {
                 "type": "string",
