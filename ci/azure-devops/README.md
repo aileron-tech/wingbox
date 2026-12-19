@@ -4,7 +4,7 @@ Official Azure Pipelines extension for **Visual Studio Marketplace** and **air-g
 
 ## Capabilities
 
-- 100% offline, deterministic code-graph evaluation across 7 rule families and 25 rules (`ARCH001`–`ARCH006` + `ARCH007`, `SURF001`–`SURF004`, `COV001`–`COV003`, `INSP001`/`INSP002`/`INSP004`, `RISK001`–`RISK003`, `TEST001`–`TEST003`, `SEC001`–`SEC002`): never executes project code and makes zero outbound network calls (`offlineMode: true` by default).
+- 100% offline, deterministic code-graph evaluation across 8 rule families and 35 rules (`ARCH001`--`ARCH007`, `SURF001`--`SURF005`, `COV001`--`COV003`, `INSP001`/`INSP002`/`INSP004`, `RISK001`--`RISK003`, `TEST001`--`TEST003`, `SEC001`--`SEC007`, `INFRA001`--`INFRA004`): never executes project code and makes zero outbound network calls (`offlineMode: true` by default).
 - Emits native Azure Pipelines logging commands (`##vso[task.logissue type=warning|error;sourcepath=...;linenumber=...;code=...]`) so findings appear directly in build summaries and PR checks.
 - Uploads a structured Markdown quality gate summary (`##vso[task.uploadsummary]`) and optional SARIF 2.1.0 report (`sarifFile`).
 - Consumes standard Azure Pipelines coverage artifacts via `coverageReports`: Cobertura XML (`coverage.xml`), LCOV (`gcov`/`lcov`), Go `cover.out`, Jest/Vitest JSON, and Python `coverage.py` JSON.
@@ -57,7 +57,7 @@ chmod +x task/run.sh
 tfx extension create --manifest-globs vss-extension.json
 ```
 
-Install the generated `aileron-tech.wingbox-quality-gate-0.23.0.vsix` into your on-premises Azure DevOps Server via **Organization Settings -> Extensions -> Browse local extensions -> Upload extension**.
+Install the generated `aileron-tech.wingbox-quality-gate-0.24.2.vsix` into your on-premises Azure DevOps Server via **Organization Settings -> Extensions -> Browse local extensions -> Upload extension**.
 
 ## Self-Hosted Air-Gapped Agent Preparation
 
@@ -65,11 +65,11 @@ Pre-install Wingbox into an isolated virtualenv on the build agent using an offl
 
 ```bash
 # On a connected staging machine:
-pip download --dest wheelhouse wingbox==0.23.0
+pip download --dest wheelhouse wingbox==0.24.2
 
 # On the air-gapped build agent:
 python3.11 -m venv /opt/wingbox
-/opt/wingbox/bin/pip install --no-index --find-links wheelhouse wingbox==0.23.0
+/opt/wingbox/bin/pip install --no-index --find-links wheelhouse wingbox==0.24.2
 /opt/wingbox/bin/wingbox --version
 ```
 

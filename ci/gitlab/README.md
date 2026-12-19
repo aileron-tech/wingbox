@@ -1,6 +1,6 @@
 # Wingbox Quality Gate for GitLab CI
 
-Deterministic, offline code-graph quality gates for GitLab merge requests and branch pipelines (Wingbox `v0.23.0+`). Evaluates all 7 rule families and 25 rules (`arch`: `ARCH001`–`ARCH006` + `ARCH007`; `surfaces`: `SURF001`–`SURF004`; `coverage`: `COV001`–`COV003`; `wiring`: `INSP001`/`INSP002`/`INSP004`; `risk`: `RISK001`–`RISK003`; `test-integrity`: `TEST001`–`TEST003`; `security`: `SEC001`–`SEC002`) and emits native GitLab Code Quality reports (`gl-code-quality-report.json`) alongside JSON and Markdown summaries.
+Deterministic, offline code-graph quality gates for GitLab merge requests and branch pipelines (Wingbox `v0.24.2+`). Evaluates all 8 rule families and 35 rules (`arch`: `ARCH001`--`ARCH007`; `surfaces`: `SURF001`--`SURF005`; `coverage`: `COV001`--`COV003`; `wiring`: `INSP001`/`INSP002`/`INSP004`; `risk`: `RISK001`--`RISK003`; `test-integrity`: `TEST001`--`TEST003`; `security`: `SEC001`--`SEC007`; `infra`: `INFRA001`--`INFRA004`) with tiered `--block-rules`/`--fail-on` enforcement and emits native GitLab Code Quality reports (`gl-code-quality-report.json`) alongside JSON and Markdown MR summaries with collapsible code-fix examples.
 
 ## Usage: Monorepo Root
 
@@ -45,7 +45,7 @@ billing-service:quality-gate:
 | `WINGBOX_MAX_BLAST_RADIUS` | `20` | Transitive dependent threshold for `RISK001`. |
 | `WINGBOX_STRICT` | `false` | Exit `1` when findings or coverage threshold breaches occur. |
 | `WINGBOX_OFFLINE` | `0` | Set to `"1"` on air-gapped runners with pre-installed `wingbox` to disallow `pip install`. |
-| `WINGBOX_VERSION` | `""` | Optional pinned Wingbox version (for example `0.23.0`). |
+| `WINGBOX_VERSION` | `""` | Optional pinned Wingbox version (for example `0.24.2`). |
 | `WINGBOX_CODEQUALITY_REPORT` | `gl-code-quality-report.json` | Output path for the GitLab Code Quality report artifact. |
 
 ## Outputs & Exit Codes
