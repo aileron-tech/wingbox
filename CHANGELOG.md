@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.0 - 2026-12-20
+
+### Changes
+
+- **`wingbox audit [PATH] --out DIR`, the air-gapped read-only evaluation kit (`src/wingbox/audit.py`, `audit_collect.py`, `audit_report.py`):** copies the sources of PATH (tracked and untracked files that Git does not ignore, with a Git directory that borrows the objects of the original) into a work folder inside DIR, builds the code graph and the caches there, and writes `index.html` (a self-contained Executive Audit Report: `wingbox gate` summary by family including `types` and the PERF rules, top 10 blast radius, hot spots of the recent `git log` with static coverage gaps, estimated CI saving from `affected-tests`, and the map in a frame as `map.html?theme=auto&embed=1`), `map.html`, `gate.json` and `audit-summary.json`. PATH is never written, so it can be mounted read-only; an `--out` inside PATH is refused (exit 2).
+- **Docker image:** runs as the unprivileged user `wingbox` (uid 10001), keeps `ENTRYPOINT ["wingbox"]` and `CMD ["build", "."]`, and supports `docker run --rm --network none -v "$PWD":/repo:ro -v "$PWD/audit":/out ghcr.io/aileron-tech/wingbox audit /repo --out /out`. `.github/workflows/docker-ghcr.yml` publishes the image for `linux/amd64` and `linux/arm64` to GHCR on `v*` tags and on `workflow_dispatch`.
+
 ## 0.28.0 - 2026-12-20
 
 ### Features
