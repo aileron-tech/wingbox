@@ -57,6 +57,8 @@
                                             Bidirectional static + dynamic test coverage: source->tests, test->sources, gaps, and CI coverage gate
     wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--format FMT] [--out PATH] [--root DIR]
                                             Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality)
+    wingbox watch [DIR] [--checks LIST] [--interval MS] [--format ndjson|json|human|sexp] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--jobs N] [--once] [--no-refresh]
+                                            Merkle-backed realtime watcher for IDEs (streams `ready`/`update` events on file edits with 1-hop incremental re-evaluation)
     wingbox callers <TARGET> [--depth N] [--root DIR] [--format sexp|json|human] [--no-refresh]
                                             Zero-LSP static function-to-function callers with exact file:line:col sites
     wingbox slice <TARGET> [--depth N] [--no-source] [--root DIR] [--format sexp|json|human] [--no-refresh]
@@ -1797,15 +1799,16 @@ def _check_biome_wingbox_ignore_hint(root: str) -> Optional[str]:
     return None
 
 
-def _ensure_wingbox_linter_hygiene(root: str, *, allow_write: bool) -> None:
+def _ensure_wingbox_linter_hygiene(root: str, *, allow_write: bool = True) -> None:
     """Ensure `.wingbox/.gitignore` exists and emit a 1-time non-blocking Biome hint on stderr."""
     wb_dir = os.path.join(root, ".wingbox")
+    portable = _platform()
     if allow_write and os.path.isdir(wb_dir) and not os.path.islink(wb_dir):
         gitignore_path = os.path.join(wb_dir, ".gitignore")
         if not os.path.isfile(gitignore_path):
             try:
                 _prepare_wingbox(root)
-            except OSError:
+            except (portable.LinkRefused, OSError):
                 pass
     hint = _check_biome_wingbox_ignore_hint(root)
     if not hint:
@@ -1816,9 +1819,9 @@ def _ensure_wingbox_linter_hygiene(root: str, *, allow_write: bool) -> None:
     print(hint, file=sys.stderr)
     if allow_write and os.path.isdir(wb_dir) and not os.path.islink(wb_dir):
         try:
-            with open(sentinel, "w", encoding="utf-8") as handle:
+            with portable.open_unlinked(sentinel, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write("shown\n")
-        except OSError:
+        except (portable.LinkRefused, OSError):
             pass
 
 
@@ -2246,7 +2249,7 @@ Subcommands:
                                        Coverage gaps by repo, git diff, file (per-symbol spans), or single symbol
   gate [FILE ...] [--diff [REF]] [--from REPORT ...] [--depth N] [--include-surfaces|--no-surfaces]
        [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--strict] [--fail-on error|warning]
-       [--block-rules LIST] [--format json|sexp|human|github|gitlab|azure|sarif|markdown] [--out PATH]
+       [--block-rules LIST] [--jobs N] [--no-cache] [--format json|sexp|human|github|gitlab|azure|sarif|markdown] [--out PATH]
                                        Impact-surface coverage CI gate (COV001..COV003)
 
 Options:
@@ -2260,9 +2263,9 @@ GATE_USAGE = """usage: wingbox gate [FILE ...] [--files FILE ...] [--diff [REF]]
                     [--depth N] [--include-surfaces | --no-surfaces]
                     [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--max-blast-radius N]
                     [--strict] [--fail-on error|warning] [--block-rules LIST]
-                    [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
+                    [--jobs N] [--no-cache] [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
 
-Run deterministic graph-native quality gates across 8 rule families (100% read-only, offline).
+Run deterministic graph-native quality gates across 9 rule families (100% read-only, offline).
 
 Options:
   FILE / --files FILE ...        Scope checks to specific file paths
@@ -2279,6 +2282,8 @@ Options:
   --strict                       Exit 1 when any finding or coverage threshold violation is reported
   --fail-on LEVEL                Exit 1 on findings at or above LEVEL: error or warning
   --block-rules LIST             Comma-separated rule codes to fail on (repeatable, e.g. SEC001,SEC003,INFRA001,TEST001)
+  --jobs N, -j N                 Parallel worker count for per-file checks (default: auto min(cpu, 8); 1 for sequential)
+  --no-cache                     Bypass and do not write the per-file SHA-256 gate cache (.wingbox/cache.gate.json)
   --format FMT                   Output format: sexp (default), json, human, github, gitlab, azure, sarif, markdown
                                  (or --json / --sexp / --human)
   --out PATH                     Write formatted report to PATH instead of stdout
@@ -2358,6 +2363,8 @@ def _run_gate_cli(
     block_rules: list[str] = []
     no_refresh = False
     out_path: Optional[str] = None
+    jobs: Optional[int] = None
+    use_cache = True
 
     idx = 0
     while idx < len(rest):
@@ -2578,6 +2585,29 @@ def _run_gate_cli(
             no_refresh = True
             idx += 1
             continue
+        if tok == "--no-cache":
+            use_cache = False
+            idx += 1
+            continue
+        if tok in ("--jobs", "-j") or tok.startswith("--jobs="):
+            if tok in ("--jobs", "-j"):
+                if idx + 1 >= len(rest):
+                    print(f"[{prefix}] ERROR: {tok} requires an integer >= 1", file=sys.stderr)
+                    return 2
+                raw_jobs = rest[idx + 1]
+                idx += 2
+            else:
+                raw_jobs = tok.split("=", 1)[1]
+                idx += 1
+            try:
+                jobs = int(raw_jobs)
+            except ValueError:
+                print(f"[{prefix}] ERROR: invalid --jobs {raw_jobs!r}", file=sys.stderr)
+                return 2
+            if jobs < 1:
+                print(f"[{prefix}] ERROR: --jobs must be >= 1 (got {jobs})", file=sys.stderr)
+                return 2
+            continue
         if tok == "--files":
             if files is None:
                 files = []
@@ -2618,7 +2648,7 @@ def _run_gate_cli(
     root = root_arg or _find_root(cwd) or cwd
     if not no_refresh:
         _refresh_before_query(["gate", "--root", root], cwd)
-        _ensure_wingbox_linter_hygiene(root, allow_write=True)
+        _ensure_wingbox_linter_hygiene(root, allow_write=use_cache)
 
     gates = load_script("quality_gates")
     formats = load_script("quality_gate_formats")
@@ -2639,6 +2669,8 @@ def _run_gate_cli(
         block_rules=block_rules or None,
         no_refresh=no_refresh,
         cwd=cwd,
+        jobs=jobs,
+        use_cache=use_cache,
     )
 
     out_fmt = fmt or "sexp"
@@ -3144,9 +3176,268 @@ DEAD_USAGE = """usage: wingbox dead [PATH ...] [--kind fn|cls|typ|ifc|enm] [--in
 
 List exported/public symbols with zero external usages across the code graph (respecting entrypoints, tests, and dispatch_roots)."""
 
-QUALITY_USAGE = """usage: wingbox quality [PATH ...] [--max-complexity N] [--max-nesting N] [--min-dup-lines N] [--min-dup-tokens N] [--no-dead] [--strict] [--root DIR] [--format sexp|json|human] [--json|--human|--sexp] [--no-refresh]
+QUALITY_USAGE = """usage: wingbox quality [PATH ...] [--max-complexity N] [--max-nesting N] [--min-dup-lines N] [--min-dup-tokens N] [--no-dead] [--strict] [--jobs N] [--no-cache] [--root DIR] [--format sexp|json|human] [--json|--human|--sexp] [--no-refresh]
 
 Run offline polyglot complexity (COMP001/COMP002), token-normalized duplicate detection (DUP001), and dead-export analysis (DEAD001)."""
+
+WATCH_USAGE = """usage: wingbox watch [DIR] [--root DIR] [--checks LIST] [--depth N] [--interval MS]
+                     [--format ndjson|json|human|sexp] [--ndjson|--json|--human|--sexp]
+                     [--strict] [--fail-on error|warning] [--block-rules LIST]
+                     [--jobs N] [--no-cache] [--no-refresh] [--once] [--max-events N]
+
+Watch the workspace Merkle tree and stream realtime Quality Gate updates (`ready`, `update`).
+Small edits re-evaluate only changed files and their 1-hop reverse-import dependents in memory;
+`--format ndjson` emits one JSON object per line for IDE integrations such as Aileron IDE."""
+
+
+def _watch_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox watch`."""
+    if any(a in ("-h", "--help", "help") for a in rest):
+        print(WATCH_USAGE)
+        return 0
+
+    root_arg: Optional[str] = None
+    checks: Optional[list[str]] = None
+    depth = 2
+    interval_ms = 500
+    fmt = "human"
+    asked_forms: list[str] = []
+    strict = False
+    fail_on: Optional[str] = None
+    block_rules: Optional[list[str]] = None
+    jobs: Optional[int] = None
+    use_cache = True
+    no_refresh = False
+    once = False
+    max_events: Optional[int] = None
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--checks":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --checks requires a comma-separated list", file=sys.stderr)
+                return 2
+            raw_list = [p.strip().lower() for p in rest[idx + 1].split(",") if p.strip()]
+            if not raw_list:
+                print("[wingbox watch] ERROR: --checks requires at least one family", file=sys.stderr)
+                return 2
+            if checks is None:
+                checks = []
+            for item in raw_list:
+                if item == "all":
+                    for fam in _GATE_ALLOWED_CHECKS:
+                        if fam not in checks:
+                            checks.append(fam)
+                elif item in _GATE_ALLOWED_CHECKS:
+                    if item not in checks:
+                        checks.append(item)
+                else:
+                    print(f"[wingbox watch] ERROR: unknown check family {item!r}", file=sys.stderr)
+                    return 2
+            idx += 2
+            continue
+        if tok == "--depth":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --depth requires an integer >= 0", file=sys.stderr)
+                return 2
+            try:
+                depth = int(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox watch] ERROR: invalid --depth {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if depth < 0:
+                print("[wingbox watch] ERROR: --depth must be >= 0", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok == "--interval":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --interval requires milliseconds >= 50", file=sys.stderr)
+                return 2
+            try:
+                interval_ms = int(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox watch] ERROR: invalid --interval {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if interval_ms < 50:
+                print("[wingbox watch] ERROR: --interval must be >= 50 ms", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok == "--format":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --format requires ndjson|json|human|sexp", file=sys.stderr)
+                return 2
+            cand_fmt = rest[idx + 1].strip().lower()
+            if cand_fmt not in ("ndjson", "json", "human", "sexp"):
+                print(f"[wingbox watch] ERROR: invalid --format {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            fmt = cand_fmt
+            asked_forms.append(cand_fmt)
+            idx += 2
+            continue
+        if tok in ("--ndjson", "--json", "--human", "--sexp"):
+            fmt = tok[2:]
+            asked_forms.append(fmt)
+            idx += 1
+            continue
+        if tok == "--strict":
+            strict = True
+            idx += 1
+            continue
+        if tok == "--fail-on":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --fail-on requires error|warning", file=sys.stderr)
+                return 2
+            cand = rest[idx + 1].strip().lower()
+            if cand not in _GATE_ALLOWED_FAIL_ON:
+                print(f"[wingbox watch] ERROR: invalid --fail-on {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            fail_on = cand
+            idx += 2
+            continue
+        if tok == "--block-rules":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --block-rules requires a comma-separated list", file=sys.stderr)
+                return 2
+            raw_rules = [part.strip().upper() for part in rest[idx + 1].split(",") if part.strip()]
+            if not raw_rules:
+                print("[wingbox watch] ERROR: --block-rules requires at least one rule code", file=sys.stderr)
+                return 2
+            if block_rules is None:
+                block_rules = []
+            for code in raw_rules:
+                if code not in _GATE_ALLOWED_RULES:
+                    print(f"[wingbox watch] ERROR: unknown block rule {code!r}", file=sys.stderr)
+                    return 2
+                if code not in block_rules:
+                    block_rules.append(code)
+            idx += 2
+            continue
+        if tok in ("--jobs", "-j") or tok.startswith("--jobs="):
+            if tok in ("--jobs", "-j"):
+                if idx + 1 >= len(rest):
+                    print(f"[wingbox watch] ERROR: {tok} requires an integer >= 1", file=sys.stderr)
+                    return 2
+                raw_jobs = rest[idx + 1]
+                idx += 2
+            else:
+                raw_jobs = tok.split("=", 1)[1]
+                idx += 1
+            try:
+                jobs = int(raw_jobs)
+            except ValueError:
+                print(f"[wingbox watch] ERROR: invalid --jobs {raw_jobs!r}", file=sys.stderr)
+                return 2
+            if jobs < 1:
+                print(f"[wingbox watch] ERROR: --jobs must be >= 1 (got {jobs})", file=sys.stderr)
+                return 2
+            continue
+        if tok == "--no-cache":
+            use_cache = False
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--once":
+            once = True
+            idx += 1
+            continue
+        if tok == "--max-events":
+            if idx + 1 >= len(rest):
+                print("[wingbox watch] ERROR: --max-events requires an integer >= 1", file=sys.stderr)
+                return 2
+            try:
+                max_events = int(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox watch] ERROR: invalid --max-events {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if max_events < 1:
+                print("[wingbox watch] ERROR: --max-events must be >= 1", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox watch] ERROR: unknown option {tok!r}\n{WATCH_USAGE}", file=sys.stderr)
+            return 2
+        if root_arg is None:
+            root_arg = os.path.normpath(os.path.join(cwd, tok))
+            idx += 1
+            continue
+        print(f"[wingbox watch] ERROR: unexpected argument {tok!r}\n{WATCH_USAGE}", file=sys.stderr)
+        return 2
+
+    if len(set(asked_forms)) > 1:
+        print(
+            f"[wingbox watch] ERROR: conflicting output formats: {' '.join(asked_forms)}",
+            file=sys.stderr,
+        )
+        return 2
+
+    if root_arg is not None:
+        if not os.path.isdir(root_arg):
+            print(f"[wingbox watch] ERROR: directory does not exist: {root_arg}", file=sys.stderr)
+            return 2
+        root = _find_root(root_arg) or root_arg
+    else:
+        root = _find_root(cwd) or cwd
+        if not os.path.isdir(root):
+            print(f"[wingbox watch] ERROR: directory does not exist: {root}", file=sys.stderr)
+            return 2
+
+    if not no_refresh:
+        _refresh_before_query(["watch", "--root", root], cwd)
+
+    search = load_script("code_graph_search")
+    gate_watch = load_script("gate_watch")
+    graph_cache: dict[str, Any] = {"key": None, "graph": None}
+
+    def _load_graph() -> Any:
+        map_path = os.path.join(root, ".wingbox", "index.sexp")
+        try:
+            st = os.stat(map_path)
+        except OSError:
+            return None
+        key = (map_path, st.st_mtime_ns, st.st_size)
+        if key != graph_cache["key"]:
+            g = search.CodeGraph()
+            loaded = g.load(map_path, root)
+            if isinstance(loaded, search.MapLoadErr):
+                return None
+            graph_cache["key"] = key
+            graph_cache["graph"] = g
+        return graph_cache["graph"]
+
+    def _refresh() -> None:
+        _refresh_before_query(["watch", "--root", root], cwd)
+
+    return gate_watch.run_watch_loop(
+        root,
+        checks=checks,
+        depth=depth,
+        strict=strict,
+        fail_on=fail_on,
+        block_rules=block_rules,
+        fmt=fmt,
+        interval_ms=interval_ms,
+        jobs=jobs,
+        use_cache=use_cache,
+        once=once,
+        max_events=max_events,
+        tool_version=_version(),
+        graph_loader=_load_graph,
+        on_change_refresh=None if no_refresh else _refresh,
+    )
 
 
 def _load_graph_or_error(root: str, cmd_name: str):
@@ -3414,6 +3705,8 @@ def _quality_command(rest: list[str], cwd: str) -> int:
     include_dead = True
     strict = False
     no_refresh = False
+    jobs: Optional[int] = None
+    use_cache = True
     paths: list[str] = []
 
     idx = 0
@@ -3435,6 +3728,29 @@ def _quality_command(rest: list[str], cwd: str) -> int:
         if tok == "--no-refresh":
             no_refresh = True
             idx += 1
+            continue
+        if tok == "--no-cache":
+            use_cache = False
+            idx += 1
+            continue
+        if tok in ("--jobs", "-j") or tok.startswith("--jobs="):
+            if tok in ("--jobs", "-j"):
+                if idx + 1 >= len(rest):
+                    print(f"[wingbox quality] ERROR: {tok} requires an integer >= 1", file=sys.stderr)
+                    return 2
+                raw_jobs = rest[idx + 1]
+                idx += 2
+            else:
+                raw_jobs = tok.split("=", 1)[1]
+                idx += 1
+            try:
+                jobs = int(raw_jobs)
+            except ValueError:
+                print(f"[wingbox quality] ERROR: invalid --jobs {raw_jobs!r}", file=sys.stderr)
+                return 2
+            if jobs < 1:
+                print(f"[wingbox quality] ERROR: --jobs must be >= 1 (got {jobs})", file=sys.stderr)
+                return 2
             continue
         if tok == "--no-dead":
             include_dead = False
@@ -3478,16 +3794,24 @@ def _quality_command(rest: list[str], cwd: str) -> int:
         return 3
 
     qm = load_script("quality_metrics")
-    rep = qm.analyze_quality(
-        graph,
-        root,
-        files=paths or None,
-        max_complexity=max_complexity,
-        max_nesting=max_nesting,
-        min_dup_lines=min_dup_lines,
-        min_dup_tokens=min_dup_tokens,
-        include_dead=include_dead,
-    )
+    gc_mod = load_script("gate_cache")
+    gcache = gc_mod.GateCache.load(root, enabled=use_cache)
+    try:
+        rep = qm.analyze_quality(
+            graph,
+            root,
+            files=paths or None,
+            max_complexity=max_complexity,
+            max_nesting=max_nesting,
+            min_dup_lines=min_dup_lines,
+            min_dup_tokens=min_dup_tokens,
+            include_dead=include_dead,
+            jobs=gc_mod.resolve_jobs(jobs),
+            gate_cache=gcache,
+        )
+    finally:
+        gcache.close()
+        gcache.save()
     print(qm.format_quality(rep, fmt=fmt or "sexp"))
     has_issues = bool(rep.boolean_hazards or rep.complexity_hotspots or rep.duplicate_blocks or rep.dead_symbols)
     return 1 if (strict and has_issues) else 0
@@ -3539,6 +3863,8 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _coverage_command(rest, cwd)
     if command == "gate":
         return _gate_command(rest, cwd)
+    if command == "watch":
+        return _watch_command(rest, cwd)
     if command == "callers":
         return _callers_command(rest, cwd)
     if command == "slice":

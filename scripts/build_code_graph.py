@@ -5017,7 +5017,13 @@ def _run_build(options: BuilderOptions) -> int:
     if configured_dispatch_roots:
         dr_path_to_id = assign_node_ids([r.path for r in all_results], root)
         nodes, edges, dispatch_added = dispatch_roots.enrich_with_dispatch_roots(
-            root, all_results, nodes, edges, configured_dispatch_roots, path_to_id=dr_path_to_id
+            root,
+            all_results,
+            nodes,
+            edges,
+            configured_dispatch_roots,
+            path_to_id=dr_path_to_id,
+            jobs=portable.worker_count(),
         )
         if dispatch_added:
             print(

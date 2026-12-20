@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.26.3 - 2026-12-20
+
+### Features
+
+- **Merkle-Tree Full-Repo Snapshot & Diff (`scripts/gate_cache.py`, `scripts/quality_gates.py`):** computes a deterministic Merkle tree over all source files, graph metadata, and gate config so unchanged warm `wingbox gate` runs resolve in <1s (`~20x--90x` speedup on medium-to-large repos) with exact JSON and SARIF parity.
+- **SHA-256 Per-File Gate Cache (`scripts/gate_cache.py`):** caches per-file static findings across quality, security, surfaces, dead-code, manifest-deps, and dispatch-roots analyzers keyed by file SHA-256 and rule-config digest, with atomic persistence under `.wingbox/cache.gate.json` and `.wingbox/cache.gate-snapshot.json`.
+- **Parallel Worker Pool (`--jobs N`, `--no-cache`):** added multi-process file analysis for cold runs alongside `--jobs N` (worker count override) and `--no-cache` (bypass cache read/write) in `wingbox gate` and `scripts/quality_gates.py`.
+- **Realtime Watch Mode (`wingbox watch`, `scripts/gate_watch.py`):** polls file mtimes/hashes and emits incremental NDJSON gate reports on edits with zero external dependencies.
+- **Warm Incremental MCP Gate Session (`wingbox mcp --watch`, `src/wingbox/mcp_server.py`):** maintains an in-memory incremental gate session across MCP `check_gate` calls for low-latency agent feedback loops.
+
+### Fixes
+
+- **Python Triple-Quoted Docstring Stripping in Quality Metrics (`scripts/quality_metrics.py`):** strip `"""..."""` and `'''...'''` literals before `COMP001`/`COMP002`/`DUP001` analysis so prose keywords (`if`, `for`, `and`, `or`) inside Python docstrings no longer produce false-positive complexity findings.
+- **Symlink & NTFS Junction Hardening (`scripts/gate_cache.py`, `scripts/code_graph_search.py`, `tests/test_write_zones.py`):** refuse symbolic links and directory junctions when writing gate caches under `.wingbox/` and enforce workspace boundary containment.
+- **macOS CI `pipx` Upgrade Verification (`tools/check_update.py`):** select a `pipx`-trusted managed Python interpreter when the host framework path has group-writable ancestors on macOS runners.
+
 ## 0.26.2 - 2026-12-20
 
 ### Features

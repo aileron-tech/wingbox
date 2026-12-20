@@ -55,7 +55,7 @@ class WriteZonesTest(unittest.TestCase):
 
     def run_command(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-m", "wingbox.cli", *args], cwd=self.project, env=self.environment,
-                              input=stdin, capture_output=True, text=True, timeout=600)
+                              input=stdin, capture_output=True, text=True, encoding="utf-8", timeout=600)
 
     def wait_for_background_refresh(self) -> None:
         """A hook may start a refresh that goes on after it returns: its writes count for that step."""
@@ -74,7 +74,7 @@ class WriteZonesTest(unittest.TestCase):
         )
 
     def test_every_command_writes_only_into_wingbox_and_the_home_folder(self) -> None:
-        """/* REQ-ZONE-001: build, init, learn, align (and --learn), place, advice, compare, boundaries, impact, usages, plain install, update --check, uninstall, the MCP server with --build-missing and every hook (with its background refresh) write only below <project>/.wingbox/ and the user's home folder. Only init also updates the project's .gitignore. */"""
+        """/* REQ-ZONE-001: build, init, learn, align (and --learn), place, advice, compare, boundaries, impact, usages, gate, quality, watch --once, plain install, update --check, uninstall, the MCP server with --build-missing and quality_gate, and every hook (with its background refresh) write only below <project>/.wingbox/ and the user's home folder. Only init also updates the project's .gitignore. */"""
         def read(path: str) -> dict:
             return {"session_id": "s", "cwd": str(self.project), "tool_name": "Read", "tool_input": {"file_path": path}}
 
@@ -82,6 +82,11 @@ class WriteZonesTest(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 1, "method": "initialize",
              "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "analyze_impact", "arguments": {"target": "shop/pricing.py"}}},
+        ))
+        mcp_gate_lines = "".join(json.dumps(line) + "\n" for line in (
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "quality_gate", "arguments": {"format": "json"}}},
         ))
         steps = [
             ("mcp --build-missing", ["mcp", "--root", str(self.project), "--build-missing"], mcp_lines),
@@ -97,6 +102,10 @@ class WriteZonesTest(unittest.TestCase):
             ("boundaries", ["boundaries"], ""),
             ("impact", ["impact", "shop/pricing.py"], ""),
             ("usages", ["usages", "Pricer"], ""),
+            ("gate", ["gate", "--root", str(self.project), "--json"], ""),
+            ("quality", ["quality", "--root", str(self.project), "--json"], ""),
+            ("watch --once", ["watch", str(self.project), "--format", "ndjson", "--once"], ""),
+            ("mcp quality_gate", ["mcp", "--root", str(self.project)], mcp_gate_lines),
             ("hook pre-search", ["hook", "pre-search"], json.dumps(read(str(self.project / "shop/cart.py")))),
             ("hook dirty", ["hook", "dirty"], json.dumps({
                 "cwd": str(self.project), "tool_name": "Edit", "tool_input": {"file_path": str(self.project / "shop/cart.py")},

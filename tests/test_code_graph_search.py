@@ -557,6 +557,105 @@ class CodeGraphImpactTest(unittest.TestCase):
         self.assertEqual(1, status)
         self.assertIn("(error no-match many", output.getvalue())
 
+    def test_use_modules_by_target_reads_uses_without_position_fill(self) -> None:
+        """/* REQ-CS-241: use_modules_by_target reads module-level uses even when :positions no without triggering write_use_positions. */"""
+        import hashlib
+
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        wb_dir = Path(tmpdir.name) / ".wingbox"
+        wb_dir.mkdir(exist_ok=True)
+        sexp_path = wb_dir / "index.sexp"
+        sexp_content = textwrap.dedent(
+            """
+            (code-graph :schema 1 :files 2 :nodes 2 :edges 0 :violations 0)
+            (paths
+              (src
+                (m0 a)
+                (m1 b)
+              )
+            )
+            (node m0 ts module)
+            (node m1 ts module)
+            """
+        ).strip() + "\n"
+        sexp_path.write_text(sexp_content, encoding="utf-8")
+        digest = hashlib.sha256(sexp_content.encode("utf-8")).hexdigest()[:16]
+        uses_path = wb_dir / "index.uses.sexp"
+        uses_path.write_text(
+            f"(code-graph-uses :schema 1 :key k1 :positions no :graph {digest})\n"
+            "(use m1 m0::greet)\n",
+            encoding="utf-8",
+        )
+
+        graph = code_graph_search.CodeGraph()
+        self.assertIsInstance(graph.load(str(sexp_path)), code_graph_search.MapLoadOk)
+
+        # Ensure _positions() (which triggers write_use_positions) is never called!
+        orig_positions = graph._positions
+
+        def _forbid_positions() -> list[str]:
+            raise AssertionError("use_modules_by_target must not trigger _positions() / write_use_positions")
+
+        graph._positions = _forbid_positions  # type: ignore[method-assign]
+        try:
+            by_target = graph.use_modules_by_target
+        finally:
+            graph._positions = orig_positions  # type: ignore[method-assign]
+
+        self.assertEqual({"src/a::greet": {"src/b"}}, by_target)
+
+    def test_use_modules_by_target_is_recomputed_after_loading_another_graph(self) -> None:
+        """/* REQ-CS-240: use_modules_by_target must not leak a cached result into a CodeGraph instance
+        that is reused for a second `load()` of a different graph (one CodeGraph per MCP/CLI session,
+        as in wingbox.mcp_server.Server.graph). */"""
+        import hashlib
+
+        def _write_graph(tmp_root: Path, src_module: str, used_module: str, used_name: str) -> Path:
+            wb_dir = tmp_root / ".wingbox"
+            wb_dir.mkdir(parents=True, exist_ok=True)
+            sexp_path = wb_dir / "index.sexp"
+            sexp_content = textwrap.dedent(
+                f"""
+                (code-graph :schema 1 :files 2 :nodes 2 :edges 0 :violations 0)
+                (paths
+                  (src
+                    (m0 {used_module})
+                    (m1 {src_module})
+                  )
+                )
+                (node m0 ts module)
+                (node m1 ts module)
+                """
+            ).strip() + "\n"
+            sexp_path.write_text(sexp_content, encoding="utf-8")
+            digest = hashlib.sha256(sexp_content.encode("utf-8")).hexdigest()[:16]
+            uses_path = wb_dir / "index.uses.sexp"
+            uses_path.write_text(
+                f"(code-graph-uses :schema 1 :key k1 :positions no :graph {digest})\n"
+                f"(use m1 m0::{used_name})\n",
+                encoding="utf-8",
+            )
+            return sexp_path
+
+        tmpdir1 = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir1.cleanup)
+        tmpdir2 = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir2.cleanup)
+
+        sexp_path1 = _write_graph(Path(tmpdir1.name), "b", "a", "greet")
+        sexp_path2 = _write_graph(Path(tmpdir2.name), "y", "x", "other")
+
+        graph = code_graph_search.CodeGraph()
+        self.assertIsInstance(graph.load(str(sexp_path1)), code_graph_search.MapLoadOk)
+        first = graph.use_modules_by_target
+        self.assertEqual({"src/a::greet": {"src/b"}}, first)
+
+        self.assertIsInstance(graph.load(str(sexp_path2)), code_graph_search.MapLoadOk)
+        second = graph.use_modules_by_target
+        self.assertEqual({"src/x::other": {"src/y"}}, second)
+        self.assertNotIn("src/a::greet", second)
+
 
 if __name__ == "__main__":
     unittest.main()

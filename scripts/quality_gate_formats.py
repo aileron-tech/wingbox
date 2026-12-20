@@ -642,7 +642,7 @@ def _sarif_level(severity: str) -> str:
 def format_gate_sarif(
     result: Any,
     *,
-    tool_version: str = "0.26.2",
+    tool_version: str = "0.26.3",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Valid SARIF 2.1.0 JSON report."""
@@ -1255,7 +1255,7 @@ def format_gate_result(
     strict: bool = False,
     fail_on: Optional[str] = None,
     block_rules: Optional[Sequence[str]] = None,
-    tool_version: str = "0.26.2",
+    tool_version: str = "0.26.3",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Dispatch to the requested Quality Gate output formatter."""

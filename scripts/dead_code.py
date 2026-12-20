@@ -14,6 +14,7 @@ repositories stay low-noise by default.
 """
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import json
 import os
 import re
@@ -23,9 +24,11 @@ from typing import Any, Optional, Sequence
 if __package__:
     from . import code_graph_search as _cgs
     from . import dispatch_roots as _dispatch_roots
+    from . import gate_cache as _gate_cache
 else:
     import code_graph_search as _cgs  # type: ignore[no-redef]
     import dispatch_roots as _dispatch_roots  # type: ignore[no-redef]
+    import gate_cache as _gate_cache  # type: ignore[no-redef]
 
 
 _TEST_DIR_SEGMENTS = frozenset({"test", "tests", "__tests__", "spec", "specs", "__mocks__", "fixtures"})
@@ -306,10 +309,31 @@ _AMBIENT_TYPE_REF_RE = re.compile(
 )
 
 
+def _ambient_refs_for_batch(
+    batch: list[tuple[str, str, str]],  # (mod_id, abs_path, lang)
+) -> list[tuple[str, list[str]]]:
+    """Top-level worker for parallel ambient PascalCase type ref scanning."""
+    out: list[tuple[str, list[str]]] = []
+    for mod_id, abs_path, lang in batch:
+        try:
+            with open(abs_path, "r", encoding="utf-8", errors="replace") as handle:
+                content = handle.read()
+        except OSError:
+            continue
+        stripped = _dispatch_roots._strip_comments_and_strings(content, language=lang)
+        names = sorted({match.group(1) for match in _AMBIENT_TYPE_REF_RE.finditer(stripped)})
+        out.append((mod_id, names))
+    return out
+
+
 def _collect_ambient_type_refs(
     g: _cgs.CodeGraph,
     root: str,
     candidate_types: set[str],
+    *,
+    gate_cache: Optional[Any] = None,
+    jobs: int = 1,
+    text_cache: Optional[dict[str, Optional[str]]] = None,
 ) -> dict[str, set[str]]:
     """Map PascalCase type name -> set of modules referencing it in a type/namespace position.
 
@@ -319,18 +343,76 @@ def _collect_ambient_type_refs(
     if not candidate_types:
         return {}
     refs: dict[str, set[str]] = {}
-    for mod_id in g.nodes:
+    uncached: list[tuple[str, str, str, str, Optional[str]]] = []  # (mod_id, abs_path, rel_path, lang, sha)
+
+    for mod_id in sorted(g.nodes):
         abs_path = _abs_file(g, root, mod_id)
-        if not abs_path or not os.path.isfile(abs_path):
+        if not abs_path:
             continue
+        rel_path = _rel_file(abs_path, root)
+        lang = g.module_lang(mod_id)
+        sha: Optional[str] = None
+        if gate_cache is not None and gate_cache.enabled and rel_path:
+            sha = gate_cache.file_sha256(rel_path)
+            if sha is None:
+                continue
+            cached = gate_cache.get_section(rel_path, sha, "dead_ambient")
+            if isinstance(cached, list):
+                for name in cached:
+                    if name in candidate_types:
+                        refs.setdefault(name, set()).add(mod_id)
+                continue
+        elif not os.path.isfile(abs_path):
+            continue
+        uncached.append((mod_id, abs_path, rel_path, lang, sha))
+
+    if not uncached:
+        return refs
+
+    mod_meta = {m: (rel, sha) for m, _a, rel, _l, sha in uncached}
+    if jobs > 1 and len(uncached) >= 64:
+        worker_items = [(m, a, l) for m, a, _r, l, _s in uncached]
+        chunk_count = min(len(worker_items), jobs * 2)
+        chunk_size = max(1, (len(worker_items) + chunk_count - 1) // chunk_count)
+        batches = [worker_items[i : i + chunk_size] for i in range(0, len(worker_items), chunk_size)]
         try:
-            with open(abs_path, "r", encoding="utf-8", errors="replace") as handle:
-                content = handle.read()
-        except OSError:
-            continue
-        stripped = _dispatch_roots._strip_comments_and_strings(content, language=g.module_lang(mod_id))
-        for match in _AMBIENT_TYPE_REF_RE.finditer(stripped):
-            name = match.group(1)
+            mapped_a = (
+                gate_cache.map_batches(_ambient_refs_for_batch, batches, jobs)
+                if gate_cache is not None and hasattr(gate_cache, "map_batches")
+                else None
+            )
+            if mapped_a is None:
+                with _gate_cache.make_process_pool(jobs) as pool:
+                    mapped_a = list(pool.map(_ambient_refs_for_batch, batches))
+            for batch_res in mapped_a:
+                for mod_id, names in batch_res:
+                    rel_path, sha = mod_meta[mod_id]
+                    if gate_cache is not None and sha:
+                        gate_cache.put_section(rel_path, sha, "dead_ambient", names)
+                    for name in names:
+                        if name in candidate_types:
+                            refs.setdefault(name, set()).add(mod_id)
+            return refs
+        except (OSError, RuntimeError, PermissionError):
+            pass
+
+    for mod_id, abs_path, rel_path, lang, sha in uncached:
+        content: Optional[str] = None
+        if text_cache is not None and rel_path in text_cache:
+            content = text_cache[rel_path]
+        if content is None:
+            try:
+                with open(abs_path, "r", encoding="utf-8", errors="replace") as handle:
+                    content = handle.read()
+            except OSError:
+                continue
+            if text_cache is not None and rel_path:
+                text_cache[rel_path] = content
+        stripped = _dispatch_roots._strip_comments_and_strings(content, language=lang)
+        names = sorted({match.group(1) for match in _AMBIENT_TYPE_REF_RE.finditer(stripped)})
+        if gate_cache is not None and sha:
+            gate_cache.put_section(rel_path, sha, "dead_ambient", names)
+        for name in names:
             if name in candidate_types:
                 refs.setdefault(name, set()).add(mod_id)
     return refs
@@ -340,10 +422,33 @@ def _file_ident_counts(
     abs_path: str,
     lang: str,
     counts_cache: dict[str, Optional[dict[str, int]]],
+    *,
+    rel_path: str = "",
+    gate_cache: Optional[Any] = None,
+    needed_symbols: Optional[Sequence[str]] = None,
 ) -> Optional[dict[str, int]]:
     """Return `{identifier: total_occurrences}` in comment/string-stripped source (cached O(1) lookup)."""
+    use_gc = gate_cache is not None and gate_cache.enabled and bool(rel_path) and needed_symbols is not None
     if abs_path in counts_cache:
-        return counts_cache[abs_path]
+        cached_counts = counts_cache[abs_path]
+        if cached_counts is not None and use_gc:
+            assert gate_cache is not None and needed_symbols is not None
+            sha_hit = gate_cache.file_sha256(rel_path)
+            if sha_hit:
+                existing = gate_cache.get_section(rel_path, sha_hit, "dead_sym_counts")
+                if not isinstance(existing, dict) or any(s not in existing for s in needed_symbols):
+                    merged = dict(existing) if isinstance(existing, dict) else {}
+                    for s in needed_symbols:
+                        merged[s] = cached_counts.get(s, 0)
+                    gate_cache.put_section(rel_path, sha_hit, "dead_sym_counts", merged)
+        return cached_counts
+    sha: Optional[str] = None
+    if use_gc:
+        assert gate_cache is not None and needed_symbols is not None
+        sha = gate_cache.file_sha256(rel_path)
+        cached_map = gate_cache.get_section(rel_path, sha, "dead_sym_counts")
+        if isinstance(cached_map, dict) and all(s in cached_map for s in needed_symbols):
+            return cached_map
     if not abs_path or not os.path.isfile(abs_path):
         counts_cache[abs_path] = None
         return None
@@ -358,6 +463,16 @@ def _file_ident_counts(
     for tok in _IDENT_TOKEN_RE.findall(stripped):
         counts[tok] = counts.get(tok, 0) + 1
     counts_cache[abs_path] = counts
+    if use_gc:
+        assert gate_cache is not None and needed_symbols is not None
+        if sha is None:
+            sha = gate_cache.file_sha256(rel_path)
+        if sha:
+            existing = gate_cache.get_section(rel_path, sha, "dead_sym_counts")
+            merged = dict(existing) if isinstance(existing, dict) else {}
+            for s in needed_symbols:
+                merged[s] = counts.get(s, 0)
+            gate_cache.put_section(rel_path, sha, "dead_sym_counts", merged)
     return counts
 
 
@@ -367,9 +482,16 @@ def _count_internal_references(
     _def_line: int,
     lang: str,
     counts_cache: dict[str, Optional[dict[str, int]]],
+    *,
+    rel_path: str = "",
+    gate_cache: Optional[Any] = None,
+    all_file_candidates: Optional[Sequence[str]] = None,
 ) -> int:
     """Count occurrences of `symbol` inside its own file beyond its single declaration token."""
-    counts = _file_ident_counts(abs_path, lang, counts_cache)
+    needed = all_file_candidates if all_file_candidates is not None else (symbol,)
+    counts = _file_ident_counts(
+        abs_path, lang, counts_cache, rel_path=rel_path, gate_cache=gate_cache, needed_symbols=needed
+    )
     if not counts:
         return 0
     return max(0, counts.get(symbol, 0) - 1)
@@ -381,11 +503,17 @@ def _importer_mentions_symbol(
     importer_mod: str,
     symbol: str,
     counts_cache: dict[str, Optional[dict[str, int]]],
+    *,
+    gate_cache: Optional[Any] = None,
 ) -> bool:
     """Fallback O(1) check when an importer uses wildcard/namespace import without named list."""
     abs_path = _abs_file(g, root, importer_mod)
-    counts = _file_ident_counts(abs_path, g.module_lang(importer_mod), counts_cache)
-    return bool(counts and symbol in counts)
+    rel_path = _rel_file(abs_path, root)
+    counts = _file_ident_counts(
+        abs_path, g.module_lang(importer_mod), counts_cache,
+        rel_path=rel_path, gate_cache=gate_cache, needed_symbols=(symbol,),
+    )
+    return bool(counts and counts.get(symbol, 0) > 0)
 
 
 def find_dead_code(
@@ -395,21 +523,34 @@ def find_dead_code(
     kinds: Optional[Sequence[str]] = None,
     include_barrels: bool = False,
     include_internal_only: bool = True,
+    *,
+    gate_cache: Optional[Any] = None,
+    jobs: int = 1,
+    text_cache: Optional[dict[str, Optional[str]]] = None,
 ) -> DeadCodeResult:
     """Find exported/public symbols with zero external callers/usages across the code graph."""
     norm_paths: tuple[str, ...] = tuple(
         p.replace("\\", "/").lstrip("./").rstrip("/") for p in (paths or ()) if p.strip()
     )
+    norm_exact_set: frozenset[str] = frozenset(norm_paths)
     kind_filter: Optional[set[str]] = {k.strip().lower() for k in kinds if k.strip()} if kinds else None
     pkg_entrypoints = _load_package_entrypoints(root)
 
     # Pre-index incoming references by qualified `module::symbol` and by target module.
+    # Uses `g.use_modules_by_target` so `:positions no` graphs never trigger a full repo re-parse!
     external_uses_by_q: dict[str, int] = {}
-    for target_q, sites in g.uses_by_target.items():
-        tgt_mod = target_q.split("::")[0]
-        ext = sum(1 for (src_mod, _line, _col, _kind) in sites if src_mod != tgt_mod)
-        if ext > 0:
-            external_uses_by_q[target_q] = external_uses_by_q.get(target_q, 0) + ext
+    if hasattr(g, "use_modules_by_target"):
+        for target_q, src_mods in g.use_modules_by_target.items():
+            tgt_mod = target_q.split("::")[0]
+            ext = sum(1 for src_mod in src_mods if src_mod != tgt_mod)
+            if ext > 0:
+                external_uses_by_q[target_q] = external_uses_by_q.get(target_q, 0) + ext
+    else:
+        for target_q, sites in g.uses_by_target.items():
+            tgt_mod = target_q.split("::")[0]
+            ext = sum(1 for (src_mod, _line, _col, _kind) in sites if src_mod != tgt_mod)
+            if ext > 0:
+                external_uses_by_q[target_q] = external_uses_by_q.get(target_q, 0) + ext
 
     named_imports_by_target: dict[str, set[str]] = {}
     wildcard_importers_by_target: dict[str, set[str]] = {}
@@ -454,8 +595,16 @@ def find_dead_code(
         abs_path = _abs_file(g, root, mod_id)
         rel_path = _rel_file(abs_path, root)
         if norm_paths:
-            if not any(rel_path == p or rel_path.startswith(p + "/") for p in norm_paths):
-                continue
+            if rel_path not in norm_exact_set:
+                matched_dir = False
+                slash_idx = rel_path.find("/")
+                while slash_idx != -1:
+                    if rel_path[:slash_idx] in norm_exact_set:
+                        matched_dir = True
+                        break
+                    slash_idx = rel_path.find("/", slash_idx + 1)
+                if not matched_dir:
+                    continue
 
         skip, is_ep = _is_entrypoint_or_excluded_file(rel_path, include_barrels, pkg_entrypoints)
         if skip:
@@ -506,12 +655,15 @@ def find_dead_code(
                 continue
             # 3. Namespace / wildcard / inheritance importer that mentions the symbol in code
             if wild_importers and any(
-                _importer_mentions_symbol(g, root, imp_mod, sym, stripped_cache)
+                _importer_mentions_symbol(g, root, imp_mod, sym, stripped_cache, gate_cache=gate_cache)
                 for imp_mod in wild_importers
             ):
                 continue
 
-            internal_hits = _count_internal_references(abs_path, sym, line, lang, stripped_cache)
+            internal_hits = _count_internal_references(
+                abs_path, sym, line, lang, stripped_cache,
+                rel_path=rel_path, gate_cache=gate_cache, all_file_candidates=candidate_names,
+            )
             reason = "export-only-internal" if internal_hits > 0 else "unreferenced"
             if reason == "export-only-internal" and not include_internal_only:
                 continue
@@ -536,7 +688,9 @@ def find_dead_code(
         if d.kind.lower() in _AMBIENT_TYPE_KINDS and d.symbol and d.symbol[0].isupper()
     }
     if ambient_candidates:
-        ambient_refs = _collect_ambient_type_refs(g, root, ambient_candidates)
+        ambient_refs = _collect_ambient_type_refs(
+            g, root, ambient_candidates, gate_cache=gate_cache, jobs=jobs, text_cache=text_cache
+        )
         if ambient_refs:
             dead = [
                 d

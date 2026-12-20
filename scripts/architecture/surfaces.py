@@ -32,7 +32,9 @@ Deterministic cross-surface inspections:
 """
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -1737,11 +1739,94 @@ def _extract_data_access(
 # Pure inventory extraction over an in-memory or disk file set
 # ---------------------------------------------------------------------------
 
+def _extract_surfaces_single_file(
+    rel: str,
+    content: str,
+    prefix: str,
+    openapi_servers: Sequence[str],
+    js_cleaned: Optional[str] = None,
+) -> tuple[
+    list[list[Any]],  # backend routes (without service)
+    list[list[Any]],  # frontend calls (without service)
+    list[list[Any]],  # data entries (without service)
+    list[list[Any]],  # cap findings
+]:
+    """Pure single-file Pass-3 surface extraction returning JSON-serializable lists."""
+    low = rel.lower()
+    cap_findings: tuple[CapabilityFinding, ...] = ()
+    if capability_supported(rel):
+        cap_findings = scan_capabilities(rel, content)
+
+    if low.endswith(_JS_EXTS) and js_cleaned is None:
+        js_cleaned = strip_c_comments_preserve_lines(content)
+
+    file_backend_routes: list[BackendRoute] = []
+    if low.endswith(_JS_EXTS):
+        file_backend_routes = _extract_js_backend_routes(rel, content, mount_prefix=prefix, cleaned=js_cleaned)
+    elif low.endswith(".py"):
+        file_backend_routes = _extract_py_backend_routes(rel, content, mount_prefix=prefix)
+    elif low.endswith(".go"):
+        file_backend_routes = _extract_go_backend_routes(rel, content)
+    elif low.endswith(".rs"):
+        file_backend_routes = _extract_rust_backend_routes(rel, content)
+
+    be_raw = [
+        [r.method, r.path, r.raw_path, r.file, r.line, r.framework]
+        for r in file_backend_routes
+    ]
+
+    fe_raw: list[list[Any]] = []
+    if low.endswith(_FRONTEND_EXTS):
+        route_lines = {(r.file, r.line) for r in file_backend_routes}
+        raw_calls = _extract_frontend_calls(rel, content, openapi_servers, route_lines, cleaned=js_cleaned)
+        fe_raw = [
+            [c.method, c.path, c.raw_path, c.file, c.line, c.client]
+            for c in raw_calls
+        ]
+
+    raw_data = _extract_data_access(rel, content, cap_findings, cleaned=js_cleaned)
+    da_raw = [
+        [d.kind, d.target, d.raw_target, d.file, d.line, d.role, d.source]
+        for d in raw_data
+    ]
+
+    cap_raw = [
+        [c.capability, c.line, c.evidence, c.suspect]
+        for c in cap_findings
+    ]
+    return be_raw, fe_raw, da_raw, cap_raw
+
+
+def _extract_surfaces_batch_worker(
+    args: tuple[str, list[tuple[str, str]], list[str]],
+) -> list[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]], list[list[Any]]]]:
+    """Top-level picklable worker for parallel Pass-3 surface extraction."""
+    abs_root, items, openapi_servers = args
+    results: list[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]], list[list[Any]]]] = []
+    for rel, prefix in items:
+        full = os.path.join(abs_root, rel)
+        try:
+            if os.path.getsize(full) > 2 * 1024 * 1024:
+                continue
+            with open(full, "r", encoding="utf-8", errors="replace") as handle:
+                content = handle.read()
+        except OSError:
+            continue
+        be_raw, fe_raw, da_raw, cap_raw = _extract_surfaces_single_file(
+            rel, content, prefix, openapi_servers
+        )
+        results.append((rel, be_raw, fe_raw, da_raw, cap_raw))
+    return results
+
+
 def extract_surfaces(
     files: Sequence[str],
     read_text: ReadText,
     *,
     service_for_file: Optional[ServiceResolver] = None,
+    jobs: int = 1,
+    gate_cache: Optional[Any] = None,
+    abs_root: Optional[str] = None,
 ) -> tuple[SurfaceInventory, dict[str, tuple[CapabilityFinding, ...]]]:
     """Extract all 3 surfaces deterministically from `files` using `read_text`.
 
@@ -1751,11 +1836,7 @@ def extract_surfaces(
     norm_files = sorted({_norm_rel(f) for f in files if f})
     known_set = set(norm_files)
 
-    texts: dict[str, str] = {}
-    openapi_routes: list[BackendRoute] = []
-    openapi_servers: list[str] = []
-
-    # Pass 1: Read candidate files & extract OpenAPI specs first (so servers are known for frontend URL matching)
+    relevant_files: list[str] = []
     for rel in norm_files:
         if _is_test_or_support_file(rel):
             continue
@@ -1766,93 +1847,197 @@ def extract_surfaces(
             or capability_supported(rel)
             or _is_openapi_candidate_path(rel)
         )
-        if not is_relevant:
-            continue
-        content = read_text(rel)
-        if content is None:
-            continue
-        texts[rel] = content
-        if _is_openapi_candidate_path(rel):
-            svc = resolve_service(rel)
-            oa_routes, oa_servers = _extract_openapi(rel, content)
-            openapi_routes.extend(
-                BackendRoute(r.method, r.path, r.raw_path, r.file, r.line, r.framework, svc)
-                for r in oa_routes
-            )
-            for srv in oa_servers:
-                if srv not in openapi_servers:
-                    openapi_servers.append(srv)
+        if is_relevant:
+            relevant_files.append(rel)
 
-    # Pass 2: Cross-file router mount prefix discovery (Express/Fastify/Hono & FastAPI/Flask)
+    texts: dict[str, str] = {}
+    sha_by_rel: dict[str, Optional[str]] = {}
+    openapi_routes: list[BackendRoute] = []
+    openapi_servers: list[str] = []
     mount_prefixes: dict[str, str] = {}
     cleaned_js_cache: dict[str, str] = {}
-    for rel, content in texts.items():
-        low = rel.lower()
-        if low.endswith(_JS_EXTS):
-            if "use(" in content or "route(" in content or "register(" in content:
-                cleaned = strip_c_comments_preserve_lines(content)
-                cleaned_js_cache[rel] = cleaned
-                for target_file, prefix in _extract_js_mounts(rel, cleaned, known_set).items():
-                    mount_prefixes.setdefault(target_file, prefix)
-        elif low.endswith(".py"):
-            for target_file, prefix in _extract_py_mounts(rel, content, known_set).items():
-                mount_prefixes.setdefault(target_file, prefix)
 
-    # Pass 3: Extract backend routes, capabilities, data access, and frontend calls
+    # Pass 1 + 2: OpenAPI specs and cross-file router mount prefixes (with per-file SHA-256 cache)
+    # Cache mount targets only when the known file set digest matches, or cache raw mount pairs.
+    known_digest = hashlib.sha256("\0".join(norm_files).encode("utf-8")).hexdigest()[:12]
+    meta_section = f"surf_meta:{known_digest}"
+
+    use_surf_cache = gate_cache is not None and gate_cache.enabled
+    meta_by_rel: dict[str, dict[str, Any]] = {}
+    uncached_meta: list[str] = []
+    for rel in relevant_files:
+        sha: Optional[str] = None
+        if use_surf_cache:
+            sha = gate_cache.file_sha256(rel)
+            if sha is None:
+                continue
+            sha_by_rel[rel] = sha
+            cached_meta = gate_cache.get_section(rel, sha, meta_section)
+            if isinstance(cached_meta, dict):
+                meta_by_rel[rel] = cached_meta
+                continue
+        uncached_meta.append(rel)
+
+    if uncached_meta:
+        for rel in uncached_meta:
+            content = read_text(rel)
+            if content is None:
+                continue
+            texts[rel] = content
+            low = rel.lower()
+            oa_r_raw: list[list[Any]] = []
+            oa_s_raw: list[str] = []
+            mounts_raw: list[list[str]] = []
+
+            if _is_openapi_candidate_path(rel):
+                oa_routes, oa_servers = _extract_openapi(rel, content)
+                for r in oa_routes:
+                    oa_r_raw.append([r.method, r.path, r.raw_path, r.file, r.line, r.framework])
+                for srv in oa_servers:
+                    oa_s_raw.append(srv)
+
+            if low.endswith(_JS_EXTS):
+                if "use(" in content or "route(" in content or "register(" in content:
+                    cleaned = strip_c_comments_preserve_lines(content)
+                    cleaned_js_cache[rel] = cleaned
+                    for target_file, prefix in _extract_js_mounts(rel, cleaned, known_set).items():
+                        mounts_raw.append([target_file, prefix])
+            elif low.endswith(".py"):
+                for target_file, prefix in _extract_py_mounts(rel, content, known_set).items():
+                    mounts_raw.append([target_file, prefix])
+
+            meta_payload: dict[str, Any] = {}
+            if oa_r_raw:
+                meta_payload["oa_r"] = oa_r_raw
+            if oa_s_raw:
+                meta_payload["oa_s"] = oa_s_raw
+            if mounts_raw:
+                meta_payload["m"] = mounts_raw
+            meta_by_rel[rel] = meta_payload
+
+            if use_surf_cache:
+                sha = sha_by_rel.get(rel)
+                gate_cache.put_section(rel, sha, meta_section, meta_payload)
+
+    existing_relevant: list[str] = [rel for rel in relevant_files if rel in meta_by_rel]
+    for rel in existing_relevant:
+        meta = meta_by_rel[rel]
+        oa_r = meta.get("oa_r")
+        if oa_r:
+            svc = resolve_service(rel)
+            for r in oa_r:
+                openapi_routes.append(
+                    BackendRoute(r[0], r[1], r[2], r[3], int(r[4]), r[5], svc)
+                )
+        for srv in meta.get("oa_s", ()):
+            if srv not in openapi_servers:
+                openapi_servers.append(srv)
+        for target_file, prefix in meta.get("m", ()):
+            mount_prefixes.setdefault(target_file, prefix)
+
+    # Pass 3: Extract backend routes, capabilities, data access, and frontend calls (cached + parallel)
     backend_routes: list[BackendRoute] = list(openapi_routes)
     frontend_calls: list[FrontendCall] = []
     data_entries: list[DataAccessEntry] = []
     capabilities_by_file: dict[str, tuple[CapabilityFinding, ...]] = {}
 
-    for rel in sorted(texts):
-        content = texts[rel]
-        low = rel.lower()
+    oa_sig = hashlib.sha256("\0".join(openapi_servers).encode("utf-8")).hexdigest()[:8] if openapi_servers else "0"
+    p3_results: dict[str, tuple[list[list[Any]], list[list[Any]], list[list[Any]], list[list[Any]]]] = {}
+    uncached_p3: list[tuple[str, str]] = []  # (rel, prefix)
+
+    for rel in existing_relevant:
         prefix = mount_prefixes.get(rel, "")
+        sha = sha_by_rel.get(rel)
+        p3_section = f"surf_p3:{oa_sig}:{prefix}"
+        if use_surf_cache and sha:
+            cached_p3 = gate_cache.get_section(rel, sha, p3_section)
+            if isinstance(cached_p3, dict) and "b" in cached_p3:
+                p3_results[rel] = (
+                    cached_p3["b"],
+                    cached_p3["f"],
+                    cached_p3["d"],
+                    cached_p3["c"],
+                )
+                continue
+        uncached_p3.append((rel, prefix))
+
+    if uncached_p3:
+        ran_parallel = False
+        if jobs > 1 and len(uncached_p3) >= 64 and abs_root is not None:
+            chunk_count = min(len(uncached_p3), jobs * 2)
+            chunk_size = max(1, (len(uncached_p3) + chunk_count - 1) // chunk_count)
+            batches = [
+                (abs_root, uncached_p3[i : i + chunk_size], list(openapi_servers))
+                for i in range(0, len(uncached_p3), chunk_size)
+            ]
+            try:
+                try:
+                    from .. import gate_cache as _gc_p3
+                except ImportError:
+                    import gate_cache as _gc_p3  # type: ignore[no-redef]
+                mapped_p3 = (
+                    gate_cache.map_batches(_extract_surfaces_batch_worker, batches, jobs)
+                    if gate_cache is not None and hasattr(gate_cache, "map_batches")
+                    else None
+                )
+                if mapped_p3 is None:
+                    with _gc_p3.make_process_pool(jobs) as pool:
+                        mapped_p3 = list(pool.map(_extract_surfaces_batch_worker, batches))
+                for batch_res in mapped_p3:
+                    for rel, be_raw, fe_raw, da_raw, cap_raw in batch_res:
+                        p3_results[rel] = (be_raw, fe_raw, da_raw, cap_raw)
+                        if use_surf_cache:
+                            sha = sha_by_rel.get(rel)
+                            prefix = mount_prefixes.get(rel, "")
+                            gate_cache.put_section(
+                                rel,
+                                sha,
+                                f"surf_p3:{oa_sig}:{prefix}",
+                                {"b": be_raw, "f": fe_raw, "d": da_raw, "c": cap_raw},
+                            )
+                ran_parallel = True
+            except (OSError, RuntimeError, PermissionError):
+                ran_parallel = False
+
+        if not ran_parallel:
+            for rel, prefix in uncached_p3:
+                content = texts.get(rel)
+                if content is None:
+                    content = read_text(rel)
+                if content is None:
+                    continue
+                be_raw, fe_raw, da_raw, cap_raw = _extract_surfaces_single_file(
+                    rel, content, prefix, openapi_servers, js_cleaned=cleaned_js_cache.get(rel)
+                )
+                p3_results[rel] = (be_raw, fe_raw, da_raw, cap_raw)
+                if use_surf_cache:
+                    sha = sha_by_rel.get(rel)
+                    gate_cache.put_section(
+                        rel,
+                        sha,
+                        f"surf_p3:{oa_sig}:{prefix}",
+                        {"b": be_raw, "f": fe_raw, "d": da_raw, "c": cap_raw},
+                    )
+
+    for rel in sorted(p3_results.keys()):
+        be_raw, fe_raw, da_raw, cap_raw = p3_results[rel]
         svc = resolve_service(rel)
-
-        # Capabilities (all supported languages including Rust)
-        cap_findings: tuple[CapabilityFinding, ...] = ()
-        if capability_supported(rel):
-            cap_findings = scan_capabilities(rel, content)
-            if cap_findings:
-                capabilities_by_file[rel] = cap_findings
-
-        js_cleaned: Optional[str] = None
-        if low.endswith(_JS_EXTS):
-            js_cleaned = cleaned_js_cache.get(rel)
-            if js_cleaned is None:
-                js_cleaned = strip_c_comments_preserve_lines(content)
-
-        # Backend API routes
-        file_backend_routes: list[BackendRoute] = []
-        if low.endswith(_JS_EXTS):
-            file_backend_routes = _extract_js_backend_routes(rel, content, mount_prefix=prefix, cleaned=js_cleaned)
-        elif low.endswith(".py"):
-            file_backend_routes = _extract_py_backend_routes(rel, content, mount_prefix=prefix)
-        elif low.endswith(".go"):
-            file_backend_routes = _extract_go_backend_routes(rel, content)
-        elif low.endswith(".rs"):
-            file_backend_routes = _extract_rust_backend_routes(rel, content)
-        backend_routes.extend(
-            BackendRoute(r.method, r.path, r.raw_path, r.file, r.line, r.framework, svc)
-            for r in file_backend_routes
-        )
-
-        # Frontend API calls (never double-count a backend route line)
-        if low.endswith(_FRONTEND_EXTS):
-            route_lines = {(r.file, r.line) for r in file_backend_routes}
-            raw_calls = _extract_frontend_calls(rel, content, openapi_servers, route_lines, cleaned=js_cleaned)
-            frontend_calls.extend(
-                FrontendCall(c.method, c.path, c.raw_path, c.file, c.line, c.client, svc)
-                for c in raw_calls
+        if cap_raw:
+            capabilities_by_file[rel] = tuple(
+                CapabilityFinding(c[0], int(c[1]), c[2], bool(c[3])) for c in cap_raw
             )
-
-        # Data Access surface
-        raw_data = _extract_data_access(rel, content, cap_findings, cleaned=js_cleaned)
-        data_entries.extend(
-            DataAccessEntry(d.kind, d.target, d.raw_target, d.file, d.line, d.role, d.source, svc)
-            for d in raw_data
-        )
+        for r in be_raw:
+            backend_routes.append(
+                BackendRoute(r[0], r[1], r[2], r[3], int(r[4]), r[5], svc)
+            )
+        for c in fe_raw:
+            frontend_calls.append(
+                FrontendCall(c[0], c[1], c[2], c[3], int(c[4]), c[5], svc)
+            )
+        for d in da_raw:
+            data_entries.append(
+                DataAccessEntry(d[0], d[1], d[2], d[3], int(d[4]), d[5], d[6], svc)
+            )
 
     # Deduplicate and sort deterministically
     dedup_backend = sorted(

@@ -23,6 +23,7 @@ Zero overhead when `dispatch_roots` is omitted (default).
 """
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import os
 import re
@@ -110,8 +111,13 @@ def dispatch_roots_digest(roots: Sequence[str]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+_NON_NL_RE = re.compile(r"[^\n]+")
+
+
 def _blank_preserving_newlines(text: str) -> str:
-    return "".join("\n" if ch == "\n" else " " for ch in text)
+    if "\n" not in text:
+        return " " * len(text)
+    return _NON_NL_RE.sub(lambda m: " " * (m.end() - m.start()), text)
 
 
 def _strip_comments_and_strings(content: str, language: str = "") -> str:
@@ -325,11 +331,32 @@ def build_symbol_index(
     return index
 
 
+def _scan_dispatch_batch_worker(
+    args: tuple[list[tuple[str, str, str]], tuple[str, ...]],
+) -> list[tuple[str, list[tuple[int, int, str, str]]]]:
+    """Top-level picklable worker scanning `dispatch_roots` sites for a batch of modules."""
+    items, roots = args
+    pattern = _compile_dispatch_pattern(roots)
+    out: list[tuple[str, list[tuple[int, int, str, str]]]] = []
+    for caller_id, path, lang in items:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                content = handle.read()
+        except OSError:
+            continue
+        sites = scan_dispatch_sites(content, roots, lang, pattern)
+        if sites:
+            out.append((caller_id, sites))
+    return out
+
+
 def dispatch_uses_for_modules(
     root: str,
     id_to_result: Mapping[str, Any],
     target_node_ids: Optional[Sequence[str]] = None,
     dispatch_roots: Optional[Sequence[str]] = None,
+    *,
+    jobs: int = 1,
 ) -> dict[str, list[tuple[int, int, str, str, str]]]:
     """Compute `(line, col, def_module_id, symbol_name, kind)` uses for selected modules."""
     roots = tuple(dispatch_roots) if dispatch_roots is not None else load_dispatch_roots(root)
@@ -343,29 +370,64 @@ def dispatch_uses_for_modules(
     }
     if not all_defs and not stem_to_nodes:
         return {}
-    pattern = _compile_dispatch_pattern(roots)
-    chosen = list(target_node_ids) if target_node_ids is not None else list(id_to_result.keys())
-    out: dict[str, list[tuple[int, int, str, str, str]]] = {}
-
+    chosen = list(target_node_ids) if target_node_ids is not None else sorted(id_to_result.keys())
+    work_items: list[tuple[str, str, str]] = []
     for caller_id in chosen:
         result = id_to_result.get(caller_id)
-        if result is None:
-            continue
+        if result is not None:
+            work_items.append((caller_id, result.path, getattr(result, "language", "")))
+
+    raw_sites_by_caller: dict[str, list[tuple[int, int, str, str]]] = {}
+    ran_parallel = False
+    if jobs > 1 and len(work_items) >= 64:
+        chunk_count = min(len(work_items), jobs * 2)
+        chunk_size = max(1, (len(work_items) + chunk_count - 1) // chunk_count)
+        batches = [
+            (work_items[i : i + chunk_size], roots)
+            for i in range(0, len(work_items), chunk_size)
+        ]
         try:
-            with open(result.path, "r", encoding="utf-8", errors="replace") as handle:
-                content = handle.read()
-        except OSError:
-            continue
-        sites = scan_dispatch_sites(content, roots, getattr(result, "language", ""), pattern)
+            try:
+                from . import gate_cache as _gc
+            except ImportError:
+                import gate_cache as _gc  # type: ignore[no-redef]
+            with _gc.make_process_pool(jobs) as pool:
+                for batch_res in pool.map(_scan_dispatch_batch_worker, batches):
+                    for caller_id, sites in batch_res:
+                        raw_sites_by_caller[caller_id] = sites
+            ran_parallel = True
+        except (OSError, RuntimeError, PermissionError):
+            ran_parallel = False
+
+    if not ran_parallel:
+        pattern = _compile_dispatch_pattern(roots)
+        for caller_id, path, lang in work_items:
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    content = handle.read()
+            except OSError:
+                continue
+            sites = scan_dispatch_sites(content, roots, lang, pattern)
+            if sites:
+                raw_sites_by_caller[caller_id] = sites
+
+    out: dict[str, list[tuple[int, int, str, str, str]]] = {}
+    ns_cache: dict[tuple[str, str], tuple[str, ...]] = {}
+    for caller_id in chosen:
+        sites = raw_sites_by_caller.get(caller_id)
         if not sites:
             continue
         caller_uses: list[tuple[int, int, str, str, str]] = []
         for line, col, raw_sym, kind in sites:
             if "." in raw_sym:
                 ns, _, leaf_sym = raw_sym.partition(".")
-                targets = _resolve_namespaced_targets(
-                    ns, leaf_sym, all_defs, stem_to_nodes, node_to_norm
-                )
+                ns_key = (ns, leaf_sym)
+                targets = ns_cache.get(ns_key)
+                if targets is None:
+                    targets = _resolve_namespaced_targets(
+                        ns, leaf_sym, all_defs, stem_to_nodes, node_to_norm
+                    )
+                    ns_cache[ns_key] = targets
                 sym_name = leaf_sym
             else:
                 targets = sym_index.get(raw_sym, ())
@@ -388,6 +450,8 @@ def enrich_with_dispatch_roots(
     edges: list[dict],
     dispatch_roots: Optional[Sequence[str]] = None,
     path_to_id: Optional[Mapping[str, str]] = None,
+    *,
+    jobs: int = 1,
 ) -> tuple[list[dict], list[dict], int]:
     """Enrich built `nodes` (uses) and `edges` (CALLS) with resolved `dispatch_roots` call sites.
 
@@ -419,7 +483,7 @@ def enrich_with_dispatch_roots(
     if not id_to_result:
         return nodes, edges, 0
 
-    uses_by_caller = dispatch_uses_for_modules(root, id_to_result, None, roots)
+    uses_by_caller = dispatch_uses_for_modules(root, id_to_result, None, roots, jobs=jobs)
     if not uses_by_caller:
         return nodes, edges, 0
 

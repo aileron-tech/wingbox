@@ -23,10 +23,14 @@ Python coverage.py JSON):
 """
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
+import datetime
 import difflib
+import functools
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -42,6 +46,7 @@ if _SCRIPTS_DIR not in sys.path:
 if __package__:
     from . import code_graph_search as _cgs
     from . import coverage as _coverage
+    from . import gate_cache as _gate_cache
     from . import git_risk_gates as _git_risk_gates
     from . import infra_gates as _infra_gates
     from . import manifest_deps as _manifest_deps
@@ -57,6 +62,7 @@ if __package__:
 else:
     import code_graph_search as _cgs  # type: ignore[no-redef]
     import coverage as _coverage  # type: ignore[no-redef]
+    import gate_cache as _gate_cache  # type: ignore[no-redef]
     import git_risk_gates as _git_risk_gates  # type: ignore[no-redef]
     import infra_gates as _infra_gates  # type: ignore[no-redef]
     import manifest_deps as _manifest_deps  # type: ignore[no-redef]
@@ -542,10 +548,12 @@ def _file_ext(path: str) -> str:
     return base[idx:] if idx >= 0 else ""
 
 
+@functools.lru_cache(maxsize=16384)
 def _is_barrel_file(path: str) -> bool:
     return path.rsplit("/", 1)[-1].lower() in _BARREL_BASENAMES
 
 
+@functools.lru_cache(maxsize=16384)
 def _is_support_or_mock_file(path: str) -> bool:
     """True for non-production support files (mocks, fixtures, stories, snapshots, .d.ts)
     that are neither runnable tests nor production runtime modules."""
@@ -564,8 +572,13 @@ def _is_support_or_mock_file(path: str) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=16384)
+def _is_test_path_cached(path: str) -> bool:
+    return _inspections.is_affected_test_file(path)
+
+
 def _is_test_file(path: str, graph: Optional[_cgs.CodeGraph] = None, file_to_nid: Optional[Mapping[str, str]] = None) -> bool:
-    if _inspections.is_affected_test_file(path):
+    if _is_test_path_cached(path):
         return True
     if graph is not None and file_to_nid is not None:
         nid = file_to_nid.get(path)
@@ -1234,6 +1247,9 @@ def _consumer_uses_source_through_barrel(
     fwd_adj: Mapping[str, set[str]],
     abs_root: str,
     text_cache: dict[str, Optional[str]],
+    *,
+    barrel_names_cache: Optional[dict[tuple[str, str, str], tuple[bool, set[str]]]] = None,
+    ident_set_cache: Optional[dict[str, Optional[frozenset[str]]]] = None,
 ) -> bool:
     """Return True iff `consumer_file` genuinely depends on `src_file` through `barrel_file`.
 
@@ -1246,9 +1262,16 @@ def _consumer_uses_source_through_barrel(
     src_stem = src_file.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     src_tokens = set(src_symbols) | {src_stem}
 
-    has_wildcard, imported = _imported_names_from_barrel(
-        graph, consumer_file, barrel_file, src_file, file_to_nid, abs_root, text_cache
-    )
+    b_key = (consumer_file, barrel_file, src_file)
+    cached_imp = barrel_names_cache.get(b_key) if barrel_names_cache is not None else None
+    if cached_imp is not None:
+        has_wildcard, imported = cached_imp
+    else:
+        has_wildcard, imported = _imported_names_from_barrel(
+            graph, consumer_file, barrel_file, src_file, file_to_nid, abs_root, text_cache
+        )
+        if barrel_names_cache is not None:
+            barrel_names_cache[b_key] = (has_wildcard, imported)
     if imported:
         if imported & src_tokens:
             return True
@@ -1260,6 +1283,25 @@ def _consumer_uses_source_through_barrel(
     # consumer text mentions ANY symbol of src_file at all to avoid fan-out storms.
     barrel_targets = [t for t in fwd_adj.get(barrel_file, ()) if not _is_test_file(t)]
     if len(barrel_targets) > 3 and src_symbols:
+        if ident_set_cache is not None:
+            if consumer_file in ident_set_cache:
+                c_idents = ident_set_cache[consumer_file]
+            else:
+                text = _read_disk_text(abs_root, consumer_file, text_cache)
+                c_idents = frozenset(_IDENT_WORD_RE.findall(text)) if text is not None else None
+                ident_set_cache[consumer_file] = c_idents
+            if c_idents is None:
+                return True
+            if c_idents & src_symbols:
+                return True
+            # Fallback regex only for unusual non-identifier symbol names
+            non_ident = [sym for sym in src_symbols if not _IDENT_WORD_RE.fullmatch(sym)]
+            if not non_ident:
+                return False
+            text = _read_disk_text(abs_root, consumer_file, text_cache)
+            if text is not None:
+                return any(re.search(rf"(?<![\w$]){re.escape(sym)}(?![\w$])", text) for sym in non_ident)
+            return True
         text = _read_disk_text(abs_root, consumer_file, text_cache)
         if text is not None:
             return any(re.search(rf"(?<![\w$]){re.escape(sym)}(?![\w$])", text) for sym in src_symbols)
@@ -1279,6 +1321,9 @@ def _compute_filtered_blast_radius(
     sym_cache: dict[str, frozenset[str]],
     *,
     max_depth: int = 2,
+    barrel_check_cache: Optional[dict[tuple[str, str, str], bool]] = None,
+    barrel_names_cache: Optional[dict[tuple[str, str, str], tuple[bool, set[str]]]] = None,
+    ident_set_cache: Optional[dict[str, Optional[frozenset[str]]]] = None,
 ) -> tuple[dict[str, _ImpactNode], dict[str, tuple[str, int]]]:
     """Barrel-filtered reverse BFS from `start_files`.
 
@@ -1293,12 +1338,16 @@ def _compute_filtered_blast_radius(
     test_hits: dict[str, tuple[str, int]] = {}
 
     for src in sorted(start_set):
-        src_syms = _symbols_of_file(graph, src, file_to_nid, abs_root, text_cache, sym_cache)
         seeds = [src]
         for extra in paired.get(src, ()):
             if extra not in seeds:
                 seeds.append(extra)
-                src_syms = src_syms | _symbols_of_file(graph, extra, file_to_nid, abs_root, text_cache, sym_cache)
+        # Fast path: if no seed has any reverse dependents, skip BFS & disk reads entirely!
+        if not any(rev_adj.get(s) for s in seeds):
+            continue
+
+        # Lazily load `src_syms` ONLY if BFS actually traverses through a barrel file
+        src_syms_loaded: Optional[frozenset[str]] = None
 
         # (node, effective_depth, via, through_barrel, origin_src_for_barrel)
         visited: dict[str, int] = {s: 0 for s in seeds}
@@ -1314,9 +1363,22 @@ def _compute_filtered_blast_radius(
                     continue
                 # If stepping out of a barrel file, verify dep actually consumes src's symbols!
                 if cur_is_barrel:
-                    if not _consumer_uses_source_through_barrel(
-                        graph, dep, cur, src, src_syms, file_to_nid, fwd_adj, abs_root, text_cache
-                    ):
+                    bkey = (dep, cur, src)
+                    cached_ok = barrel_check_cache.get(bkey) if barrel_check_cache is not None else None
+                    if cached_ok is None:
+                        if src_syms_loaded is None:
+                            syms_acc = _symbols_of_file(graph, src, file_to_nid, abs_root, text_cache, sym_cache)
+                            for extra in seeds[1:]:
+                                syms_acc = syms_acc | _symbols_of_file(graph, extra, file_to_nid, abs_root, text_cache, sym_cache)
+                            src_syms_loaded = syms_acc
+                        cached_ok = _consumer_uses_source_through_barrel(
+                            graph, dep, cur, src, src_syms_loaded, file_to_nid, fwd_adj, abs_root, text_cache,
+                            barrel_names_cache=barrel_names_cache,
+                            ident_set_cache=ident_set_cache,
+                        )
+                        if barrel_check_cache is not None:
+                            barrel_check_cache[bkey] = cached_ok
+                    if not cached_ok:
                         continue
                 # Stepping into a barrel does not consume a hop (barrel is a transparent re-export)
                 dep_is_barrel = _is_barrel_file(dep)
@@ -1500,6 +1562,7 @@ def _evaluate_arch_family(
     diff_ref: Optional[str],
     strict: bool,
     cwd: Optional[str],
+    precomputed_edges: Optional[tuple[list[str], list[_overlay_imports.GraphEdge], dict[str, list[tuple[str, int, str]]]]] = None,
 ) -> list[QualityGateFinding]:
     findings: list[QualityGateFinding] = []
     seen_arch006: set[tuple[str, str, str]] = set()
@@ -1514,6 +1577,8 @@ def _evaluate_arch_family(
             strict=strict,
             arch_config=arch_cfg,
             cwd=cwd,
+            graph=graph,
+            precomputed_edges=precomputed_edges,
         )
         if arch_res.exit_code != 3:
             for v in arch_res.violations:
@@ -1936,7 +2001,30 @@ def _evaluate_surfaces_family(
 # Family 3: `coverage` (COV001-COV003 + metrics)
 # ---------------------------------------------------------------------------
 
-def _suggest_test_file(fpath: str, test_files: frozenset[str]) -> str:
+def _build_stem_test_index(test_files: frozenset[str]) -> dict[str, tuple[str, ...]]:
+    """Precompute O(1) mapping `prod_stem_lower -> sorted tuple of matching test files`."""
+    buckets: dict[str, list[str]] = defaultdict(list)
+    for tf in sorted(test_files):
+        base = tf.rsplit("/", 1)[-1]
+        tstem = base.rsplit(".", 1)[0].lower() if "." in base else base.lower()
+        candidates = {tstem}
+        for pref in ("test_", "tests_", "spec_", "test-", "spec-"):
+            if tstem.startswith(pref):
+                candidates.add(tstem[len(pref):])
+        for suf in (".test", ".tests", ".spec", ".specs", "_test", "_tests", "_spec", "_specs", "-test", "-spec"):
+            if tstem.endswith(suf):
+                candidates.add(tstem[:-len(suf)])
+        for cand in candidates:
+            if len(cand) >= 2:
+                buckets[cand].append(tf)
+    return {k: tuple(v) for k, v in buckets.items()}
+
+
+def _suggest_test_file(
+    fpath: str,
+    test_files: frozenset[str],
+    stem_index: Optional[Mapping[str, tuple[str, ...]]] = None,
+) -> str:
     """Suggest the closest existing or conventional test file path for `fpath`."""
     base = fpath.rsplit("/", 1)[-1]
     stem = base.rsplit(".", 1)[0] if "." in base else base
@@ -1944,11 +2032,11 @@ def _suggest_test_file(fpath: str, test_files: frozenset[str]) -> str:
     folder = fpath.rpartition("/")[0]
     low_stem = stem.lower()
 
-    # Look for an existing stem-matched test file first
-    matches = sorted(
-        tf for tf in test_files
-        if _test_matches_stem(tf, low_stem)
-    )
+    # Look for an existing stem-matched test file first (O(1) when stem_index provided)
+    if stem_index is not None:
+        matches = stem_index.get(low_stem, ())
+    else:
+        matches = tuple(sorted(tf for tf in test_files if _test_matches_stem(tf, low_stem)))
     if matches:
         return matches[0]
 
@@ -2034,14 +2122,54 @@ def _is_public_testable_symbol(
     return not short.startswith("_")
 
 
+_IDENT_WORD_RE = re.compile(r"[\w$]+")
+
+
 def _test_file_references_symbol(
     abs_root: str,
     test_file: str,
     short_sym: str,
     text_cache: dict[str, Optional[str]],
     cleaned_cache: dict[str, str],
+    ident_cache: Optional[dict[str, frozenset[str]]] = None,
+    gate_cache: Optional[Any] = None,
 ) -> bool:
     """True if comment-stripped source text of `test_file` references `short_sym`."""
+    if not short_sym:
+        return False
+    # Fast O(1) identifier-set lookup for standard identifier symbols (matches `(?<![\w$])sym(?![\w$])`)
+    if ident_cache is not None and _IDENT_WORD_RE.fullmatch(short_sym):
+        idents = ident_cache.get(test_file)
+        if idents is None:
+            sha: Optional[str] = None
+            if gate_cache is not None:
+                sha = gate_cache.file_sha256(test_file)
+                cached_ids = gate_cache.get_section(test_file, sha, "test_idents")
+                if isinstance(cached_ids, list):
+                    idents = frozenset(cached_ids)
+                    ident_cache[test_file] = idents
+            if idents is None:
+                cleaned = cleaned_cache.get(test_file)
+                if cleaned is None:
+                    raw = _read_disk_text(abs_root, test_file, text_cache)
+                    if raw is None:
+                        cleaned = ""
+                    else:
+                        ext = _file_ext(test_file)
+                        if ext in _JS_EXTS or ext in (".go", ".rs", *_CPP_EXTS, ".java", ".cs", ".dart"):
+                            cleaned = _overlay_imports.strip_c_comments_preserve_lines(raw)
+                        elif ext in _PY_EXTS or ext == ".rb":
+                            cleaned = "\n".join(ln.split("#", 1)[0] for ln in raw.splitlines())
+                        else:
+                            cleaned = raw
+                    cleaned_cache[test_file] = cleaned
+                id_list = sorted(set(_IDENT_WORD_RE.findall(cleaned))) if cleaned else []
+                idents = frozenset(id_list)
+                ident_cache[test_file] = idents
+                if gate_cache is not None and sha:
+                    gate_cache.put_section(test_file, sha, "test_idents", id_list)
+        return short_sym in idents
+
     cleaned = cleaned_cache.get(test_file)
     if cleaned is None:
         raw = _read_disk_text(abs_root, test_file, text_cache)
@@ -2454,6 +2582,87 @@ def _fast_effective_symbol_tests(
     return file_tests
 
 
+def _extract_cov_meta_single(rel_path: str, text: str) -> dict[str, Any]:
+    """Compute JSON-serializable coverage symbol metadata for one production file."""
+    disk_exports = _extract_exported_symbols(rel_path, text, include_methods=True)
+    priv_methods = sorted(_extract_private_class_methods(rel_path, text))
+    reexp_names = sorted(_extract_reexported_symbol_names(rel_path, text))
+    ext = _file_ext(rel_path)
+    ts_has_exp = ext in _JS_EXTS and _inspections._ts_file_has_exports(text)
+
+    lines = text.splitlines()
+    reexp_lns: list[int] = []
+    priv_decl_lns: list[int] = []
+    for idx, raw_ln in enumerate(lines, start=1):
+        stripped = raw_ln.lstrip()
+        if not stripped:
+            continue
+        if (ext in _JS_EXTS and stripped.startswith("export")) or (ext == ".rs" and stripped.startswith("pub")):
+            if _is_pure_reexport_line(rel_path, lines, idx):
+                reexp_lns.append(idx)
+        if _is_private_member_decl(lines, idx, "pub"):
+            priv_decl_lns.append(idx)
+
+    return {
+        "exp": [[name, sdef.kind, sdef.line, sdef.end_line, sdef.is_public] for name, sdef in sorted(disk_exports.items())],
+        "priv": priv_methods,
+        "reexp": reexp_names,
+        "ts_exp": ts_has_exp,
+        "reexp_lns": reexp_lns,
+        "priv_lns": priv_decl_lns,
+    }
+
+
+def _cov_meta_batch_worker(args: tuple[str, list[str]]) -> list[tuple[str, dict[str, Any]]]:
+    """Top-level picklable worker for parallel per-file coverage symbol metadata extraction."""
+    abs_root, rel_paths = args
+    out: list[tuple[str, dict[str, Any]]] = []
+    for rel_path in rel_paths:
+        full = os.path.join(abs_root, rel_path)
+        try:
+            if os.path.getsize(full) > 2 * 1024 * 1024:
+                continue
+            with open(full, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        out.append((rel_path, _extract_cov_meta_single(rel_path, text)))
+    return out
+
+
+def _cov_fsyms_batch_worker(
+    args: tuple[str, list[tuple[str, str, str, list[tuple[str, str, int, list[str]]]]]],
+) -> list[tuple[str, list[list[Any]]]]:
+    """Spawn-safe pure batch worker computing `_coverage._file_symbols`-equivalent spans."""
+    abs_root, items = args
+    out: list[tuple[str, list[list[Any]]]] = []
+    for fpath, nid, lang, raw_ents in items:
+        full = os.path.join(abs_root, fpath)
+        try:
+            with open(full, "r", encoding="utf-8", errors="replace") as fh:
+                source_lines = fh.read().splitlines()
+        except OSError:
+            source_lines = None
+        # Build a minimal stub graph carrying only this module's entities and language
+        ent_objs = [
+            _cgs.EntityFact(
+                module=nid,
+                name=ename,
+                kind=ekind,
+                line=eline,
+                methods=tuple(emethods),
+            )
+            for ename, ekind, eline, emethods in raw_ents
+        ]
+        stub = _cgs.CodeGraph()
+        stub.entities[nid] = ent_objs
+        stub.nodes[nid] = _cgs.Node(nid=nid, lang=lang, purpose="")
+        lines_cache: dict[str, Optional[list[str]]] = {nid: source_lines}
+        computed = _coverage._file_symbols(stub, nid, fpath, lines_cache)
+        out.append((fpath, [[s, q, k, sl, el] for s, q, k, sl, el in computed]))
+    return out
+
+
 def _evaluate_coverage_family(
     abs_root: str,
     graph: _cgs.CodeGraph,
@@ -2474,21 +2683,175 @@ def _evaluate_coverage_family(
     *,
     depth: int,
     include_surfaces: bool,
+    jobs: int = 1,
+    gate_cache: Optional[Any] = None,
+    single_blast_cache: Optional[dict[str, tuple[dict[str, _ImpactNode], dict[str, tuple[str, int]]]]] = None,
+    barrel_check_cache: Optional[dict[tuple[str, str, str], bool]] = None,
+    barrel_names_cache: Optional[dict[tuple[str, str, str], tuple[bool, set[str]]]] = None,
+    ident_set_cache: Optional[dict[str, Optional[frozenset[str]]]] = None,
+    need_unlimited_blast: bool = False,
 ) -> tuple[list[QualityGateFinding], Optional[float], Optional[float], int, int]:
     findings: list[QualityGateFinding] = []
     lines_cache: dict[str, Optional[list[str]]] = {}
     cleaned_test_cache: dict[str, str] = {}
+    test_ident_cache: dict[str, frozenset[str]] = {}
     has_report = report is not None
+    stem_index = _build_stem_test_index(test_files)
+
+    # Pre-load per-file coverage metadata (from SHA-256 GateCache or parallel ProcessPoolExecutor)
+    non_barrel_prod = sorted(f for f in changed_prod_files if not _is_barrel_file(f))
+    cov_meta_by_file: dict[str, dict[str, Any]] = {}
+    uncached_cov_files: list[str] = []
+    sha_by_file: dict[str, Optional[str]] = {}
+    for fpath in non_barrel_prod:
+        if gate_cache is not None and gate_cache.enabled:
+            sha = gate_cache.file_sha256(fpath)
+            sha_by_file[fpath] = sha
+            cached_meta = gate_cache.get_section(fpath, sha, "cov_meta_v2")
+            if isinstance(cached_meta, dict) and "exp" in cached_meta:
+                cov_meta_by_file[fpath] = cached_meta
+                continue
+        uncached_cov_files.append(fpath)
+
+    if uncached_cov_files:
+        ran_parallel = False
+        if jobs > 1 and len(uncached_cov_files) >= 64:
+            chunk_count = min(len(uncached_cov_files), jobs * 2)
+            chunk_size = max(1, (len(uncached_cov_files) + chunk_count - 1) // chunk_count)
+            batches = [
+                (abs_root, uncached_cov_files[i : i + chunk_size])
+                for i in range(0, len(uncached_cov_files), chunk_size)
+            ]
+            try:
+                mapped_cm = (
+                    gate_cache.map_batches(_cov_meta_batch_worker, batches, jobs)
+                    if gate_cache is not None and hasattr(gate_cache, "map_batches")
+                    else None
+                )
+                if mapped_cm is None:
+                    with _gate_cache.make_process_pool(jobs) as pool:
+                        mapped_cm = list(pool.map(_cov_meta_batch_worker, batches))
+                for batch_res in mapped_cm:
+                    for fp_rel, meta in batch_res:
+                        cov_meta_by_file[fp_rel] = meta
+                        if gate_cache is not None and gate_cache.enabled:
+                            gate_cache.put_section(fp_rel, sha_by_file.get(fp_rel), "cov_meta_v2", meta)
+                ran_parallel = True
+            except (OSError, RuntimeError, PermissionError):
+                ran_parallel = False
+
+        if not ran_parallel:
+            for fpath in uncached_cov_files:
+                text = _read_disk_text(abs_root, fpath, text_cache)
+                if text is not None:
+                    meta = _extract_cov_meta_single(fpath, text)
+                    cov_meta_by_file[fpath] = meta
+                    if gate_cache is not None and gate_cache.enabled:
+                        gate_cache.put_section(fpath, sha_by_file.get(fpath), "cov_meta_v2", meta)
+
+    # Seed sym_cache from already-computed cov_meta so barrel checks don't re-parse files
+    for fpath, meta in cov_meta_by_file.items():
+        if fpath not in sym_cache:
+            syms: set[str] = {row[0] for row in meta["exp"] if "." not in row[0]}
+            nid_s = file_to_nid.get(fpath)
+            if nid_s is not None:
+                syms.update(graph.exports.get(nid_s, ()))
+                for ent in graph.entities.get(nid_s, ()):
+                    syms.add(ent.name)
+            sym_cache[fpath] = frozenset(syms)
+
+    # Pre-populate per-file `_coverage._file_symbols` via cache or POSIX fork pool
+    fsyms_by_file: dict[str, list[list[Any]]] = {}
+    fsyms_key_by_file: dict[str, str] = {}
+    uncached_fsyms: list[tuple[str, str]] = []
+    for fpath in non_barrel_prod:
+        nid = file_to_nid.get(fpath)
+        if nid is None:
+            continue
+        g_ents = graph.entities.get(nid, ())
+        if not g_ents:
+            continue
+        if gate_cache is not None and sha_by_file.get(fpath):
+            ent_sig = _gate_cache.config_digest(
+                [[e.name, e.kind, e.line, list(e.methods)] for e in g_ents]
+            )
+            fkey = f"cov_fsyms:{ent_sig}"
+            fsyms_key_by_file[fpath] = fkey
+            raw_fs = gate_cache.get_section(fpath, sha_by_file[fpath], fkey)
+            if isinstance(raw_fs, list):
+                fsyms_by_file[fpath] = raw_fs
+                continue
+        uncached_fsyms.append((fpath, nid))
+
+    if uncached_fsyms and jobs > 1 and len(uncached_fsyms) >= 64:
+        try:
+            fs_payloads = [
+                (
+                    fpath,
+                    nid,
+                    graph.module_lang(nid),
+                    [(e.name, e.kind, e.line, list(e.methods)) for e in graph.entities.get(nid, ())],
+                )
+                for fpath, nid in uncached_fsyms
+            ]
+            chunk_count = min(len(fs_payloads), jobs * 2)
+            chunk_size = max(1, (len(fs_payloads) + chunk_count - 1) // chunk_count)
+            fs_batches = [
+                (abs_root, fs_payloads[i : i + chunk_size])
+                for i in range(0, len(fs_payloads), chunk_size)
+            ]
+            mapped_fs = (
+                gate_cache.map_batches(_cov_fsyms_batch_worker, fs_batches, jobs)
+                if gate_cache is not None and hasattr(gate_cache, "map_batches")
+                else None
+            )
+            if mapped_fs is None:
+                with _gate_cache.make_process_pool(jobs) as pool:
+                    mapped_fs = list(pool.map(_cov_fsyms_batch_worker, fs_batches))
+            for batch_res in mapped_fs:
+                for fp_rel, rows in batch_res:
+                    fsyms_by_file[fp_rel] = rows
+                    if gate_cache is not None and fsyms_key_by_file.get(fp_rel) and sha_by_file.get(fp_rel):
+                        gate_cache.put_section(fp_rel, sha_by_file[fp_rel], fsyms_key_by_file[fp_rel], rows)
+        except (OSError, RuntimeError, PermissionError):
+            pass
 
     # ---- COV001: Changed/added public symbols with 0 covering tests / 0 dynamic hits ----
     checked_symbols = 0
     covered_symbols = 0
+    blast_depth = 0 if need_unlimited_blast else 4
 
-    for fpath in sorted(changed_prod_files):
-        if _is_barrel_file(fpath):
-            continue
-        text = _read_disk_text(abs_root, fpath, text_cache)
-        disk_exports = _extract_exported_symbols(fpath, text, include_methods=True) if text is not None else {}
+    for fpath in non_barrel_prod:
+        meta = cov_meta_by_file.get(fpath)
+        if meta is not None:
+            disk_exports: dict[str, _SymbolDef] = {
+                row[0]: _SymbolDef(
+                    name=row[0],
+                    kind=row[1],
+                    line=int(row[2]),
+                    end_line=int(row[3]),
+                    is_public=bool(row[4]) if len(row) > 4 else True,
+                )
+                for row in meta["exp"]
+            }
+            private_class_methods: frozenset[str] = frozenset(meta["priv"])
+            reexported_names: frozenset[str] = frozenset(meta["reexp"])
+            ts_has_exports = bool(meta["ts_exp"])
+            reexp_lns_set: frozenset[int] = frozenset(meta["reexp_lns"])
+            priv_lns_set: frozenset[int] = frozenset(meta["priv_lns"])
+            source_lines_for_file: Optional[list[str]] = None
+        else:
+            text = _read_disk_text(abs_root, fpath, text_cache)
+            disk_exports = _extract_exported_symbols(fpath, text, include_methods=True) if text is not None else {}
+            source_lines_for_file = text.splitlines() if text is not None else None
+            private_class_methods = _extract_private_class_methods(fpath, text)
+            reexported_names = _extract_reexported_symbol_names(fpath, text)
+            ts_has_exports = (
+                _file_ext(fpath) in _JS_EXTS and text is not None and _inspections._ts_file_has_exports(text)
+            )
+            reexp_lns_set = frozenset()
+            priv_lns_set = frozenset()
+
         nid = file_to_nid.get(fpath)
 
         # Extract pre-diff symbols to identify brand-new functions/methods/getters in the diff
@@ -2504,8 +2867,23 @@ def _evaluate_coverage_family(
         # Build merged symbol list (graph entities + on-disk exports/methods, preferring fresh on-disk spans)
         sym_entries: dict[str, tuple[str, str, int, int]] = {}  # name -> (qual, kind, line, end_line)
         if nid is not None:
-            for sname, qual, skind, s_ln, e_ln in _coverage._file_symbols(graph, nid, fpath, lines_cache):
-                sym_entries[sname] = (qual, skind, s_ln, e_ln)
+            g_ents = graph.entities.get(nid, ())
+            if g_ents:
+                fsyms_cached = fsyms_by_file.get(fpath)
+                if fsyms_cached is not None:
+                    for row in fsyms_cached:
+                        sym_entries[row[0]] = (row[1], row[2], int(row[3]), int(row[4]))
+                else:
+                    computed_fs = _coverage._file_symbols(graph, nid, fpath, lines_cache)
+                    for sname, qual, skind, s_ln, e_ln in computed_fs:
+                        sym_entries[sname] = (qual, skind, s_ln, e_ln)
+                    if gate_cache is not None and fsyms_key_by_file.get(fpath) and sha_by_file.get(fpath):
+                        gate_cache.put_section(
+                            fpath,
+                            sha_by_file[fpath],
+                            fsyms_key_by_file[fpath],
+                            [[s, q, k, sl, el] for s, q, k, sl, el in computed_fs],
+                        )
         for sname, sdef in disk_exports.items():
             qual = f"{nid}::{sname}" if nid else f"{fpath}::{sname}"
             if sname not in sym_entries:
@@ -2520,31 +2898,51 @@ def _evaluate_coverage_family(
             for r_ln, _ in diff_ctx.removed_lines.get(fpath, ()):
                 changed_lns.add(r_ln)
 
-        # Compute barrel-filtered covering tests for fpath once
-        file_tests = _filtered_tests_for_file(
-            fpath, rev_adj, fwd_adj, paired, test_files, graph, file_to_nid, abs_root, text_cache, sym_cache
-        )
-        # Also include stem-matched tests (e.g. VoiceBroadcastPlayback-test.ts) as candidates
+        # Compute barrel-filtered covering tests for fpath once (sharing BFS with RISK001 when enabled)
+        if single_blast_cache is not None and fpath in single_blast_cache:
+            _prod_imp, raw_thits = single_blast_cache[fpath]
+        else:
+            _prod_imp, raw_thits = _compute_filtered_blast_radius(
+                [fpath], rev_adj, fwd_adj, paired, test_files, graph, file_to_nid,
+                abs_root, text_cache, sym_cache, max_depth=blast_depth,
+                barrel_check_cache=barrel_check_cache,
+                barrel_names_cache=barrel_names_cache,
+                ident_set_cache=ident_set_cache,
+            )
+            if single_blast_cache is not None and blast_depth == 0:
+                single_blast_cache[fpath] = (_prod_imp, raw_thits)
+        filtered_thits = {tf: v for tf, v in raw_thits.items() if v[1] <= 4} if blast_depth == 0 else raw_thits
+        file_tests = tuple(sorted(filtered_thits, key=lambda tf: (filtered_thits[tf][1], tf)))
+
+        # Also include stem-matched tests (O(1) via precomputed stem_index!)
         stem_low = fpath.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
-        stem_tests = tuple(sorted(tf for tf in test_files if _test_matches_stem(tf, stem_low)))
+        stem_tests = stem_index.get(stem_low, ())
         candidate_sym_tests = tuple(dict.fromkeys((*file_tests, *stem_tests)))
 
         has_sym_info = (
             _fast_file_has_symbol_level_test_info(graph, nid, file_tests, file_to_nid)
             if nid is not None else False
         )
-        suggested_test = _suggest_test_file(fpath, test_files)
+        suggested_test = _suggest_test_file(fpath, test_files, stem_index=stem_index)
 
-        source_lines_for_file = text.splitlines() if text is not None else None
-        private_class_methods = _extract_private_class_methods(fpath, text)
-        reexported_names = _extract_reexported_symbol_names(fpath, text)
-        ts_has_exports = (
-            _file_ext(fpath) in _JS_EXTS and text is not None and _inspections._ts_file_has_exports(text)
-        )
         non_runtime_owners: frozenset[str] = frozenset(
             {e.name for e in (graph.entities.get(nid, ()) if nid is not None else ()) if e.kind in ("ifc", "typ")}
             | {k for k, v in disk_exports.items() if v.kind in ("ifc", "typ")}
         )
+
+        def _check_priv_decl(ln: int, short_name: str) -> bool:
+            if short_name.startswith("#"):
+                return True
+            if short_name.startswith("_") and not (short_name.startswith("__") and short_name.endswith("__")):
+                return True
+            if meta is not None:
+                return ln in priv_lns_set
+            return _is_private_member_decl(source_lines_for_file, ln, short_name)
+
+        def _check_pure_reexp(ln: int) -> bool:
+            if meta is not None:
+                return ln in reexp_lns_set
+            return _is_pure_reexport_line(fpath, source_lines_for_file, ln)
 
         # Precompute classes/files with at least one covered public method so changed private/internal
         # class methods can be credited as covered when a public entry point in the same class/file is tested.
@@ -2553,9 +2951,9 @@ def _evaluate_coverage_family(
         if file_tests or has_report or candidate_sym_tests:
             for psym, (pqual, pkind, ps_ln, pe_ln) in sym_entries.items():
                 pshort = psym.rsplit(".", 1)[-1]
-                if psym in private_class_methods or _is_private_member_decl(source_lines_for_file, ps_ln, pshort):
+                if psym in private_class_methods or _check_priv_decl(ps_ln, pshort):
                     continue
-                if psym in reexported_names or _is_pure_reexport_line(fpath, source_lines_for_file, ps_ln):
+                if psym in reexported_names or _check_pure_reexp(ps_ln):
                     continue
                 if not _is_public_testable_symbol(
                     fpath, psym, pkind, graph, nid, disk_exports,
@@ -2573,7 +2971,10 @@ def _evaluate_coverage_family(
                     else:
                         pub_tests = file_tests
                     pub_cov = bool(pub_tests) or any(
-                        _test_file_references_symbol(abs_root, tf, pshort, text_cache, cleaned_test_cache)
+                        _test_file_references_symbol(
+                            abs_root, tf, pshort, text_cache, cleaned_test_cache,
+                            ident_cache=test_ident_cache, gate_cache=gate_cache,
+                        )
                         for tf in candidate_sym_tests
                     )
                 if pub_cov:
@@ -2586,15 +2987,9 @@ def _evaluate_coverage_family(
         for sname, (qual, skind, s_ln, e_ln) in sorted(sym_entries.items(), key=lambda kv: (kv[1][2], kv[0])):
             short_sym = sname.rsplit(".", 1)[-1]
             # Skip pure re-exports (`export { Foo } from ...`, `export type { ... }`, `pub use ...`, Python `__all__` re-exports)
-            if (
-                sname in reexported_names
-                or _is_pure_reexport_line(fpath, source_lines_for_file, s_ln)
-            ):
+            if sname in reexported_names or _check_pure_reexp(s_ln):
                 continue
-            is_priv = (
-                sname in private_class_methods
-                or _is_private_member_decl(source_lines_for_file, s_ln, short_sym)
-            )
+            is_priv = sname in private_class_methods or _check_priv_decl(s_ln, short_sym)
             if is_priv:
                 if changed_lns is None or (changed_lns and any(s_ln <= ln <= e_ln for ln in changed_lns)):
                     owner_cls = sname.split(".", 1)[0] if "." in sname else ""
@@ -2630,7 +3025,10 @@ def _evaluate_coverage_family(
                 )
                 text_refs = [
                     tf for tf in candidate_sym_tests
-                    if _test_file_references_symbol(abs_root, tf, short_sym, text_cache, cleaned_test_cache)
+                    if _test_file_references_symbol(
+                        abs_root, tf, short_sym, text_cache, cleaned_test_cache,
+                        ident_cache=test_ident_cache, gate_cache=gate_cache,
+                    )
                 ]
                 covering = tuple(sorted(graph_refs | set(text_refs)))
             else:
@@ -2646,7 +3044,10 @@ def _evaluate_coverage_family(
                     new_cov = [
                         tf for tf in candidate_sym_tests
                         if tf not in file_to_nid
-                        and _test_file_references_symbol(abs_root, tf, short_sym, text_cache, cleaned_test_cache)
+                        and _test_file_references_symbol(
+                            abs_root, tf, short_sym, text_cache, cleaned_test_cache,
+                            ident_cache=test_ident_cache, gate_cache=gate_cache,
+                        )
                     ]
                     if new_cov:
                         covering = tuple(sorted(new_cov))
@@ -2705,14 +3106,21 @@ def _evaluate_coverage_family(
         pents = graph.entities.get(pnid, ()) if pnid is not None else ()
         if pents and all(e.kind in ("ifc", "typ") for e in pents):
             continue
-        ptxt = _read_disk_text(abs_root, pf, text_cache)
-        if not pents and ptxt is not None:
-            pexp = _extract_exported_symbols(pf, ptxt)
-            if pexp and all(v.kind in ("ifc", "typ") for v in pexp.values()):
+        meta_pf = cov_meta_by_file.get(pf)
+        if diff_ctx is None and meta_pf is not None:
+            if not pents:
+                exp_rows = meta_pf.get("exp", ())
+                if exp_rows and all(r[1] in ("ifc", "typ") for r in exp_rows):
+                    continue
+        else:
+            ptxt = _read_disk_text(abs_root, pf, text_cache)
+            if not pents and ptxt is not None:
+                pexp = _extract_exported_symbols(pf, ptxt)
+                if pexp and all(v.kind in ("ifc", "typ") for v in pexp.values()):
+                    continue
+            # Skip TS/JS files whose diff hunks ONLY modify type/interface declarations (0 runtime edits)
+            if _diff_touches_only_types(pf, ptxt, diff_ctx, graph, pnid):
                 continue
-        # Skip TS/JS files whose diff hunks ONLY modify type/interface declarations (0 runtime edits)
-        if _diff_touches_only_types(pf, ptxt, diff_ctx, graph, pnid):
-            continue
         cov2_seeds.append(pf)
 
     prod_impact, _test_hits = _compute_filtered_blast_radius(
@@ -2727,6 +3135,9 @@ def _evaluate_coverage_family(
         text_cache,
         sym_cache,
         max_depth=max(1, depth),
+        barrel_check_cache=barrel_check_cache,
+        barrel_names_cache=barrel_names_cache,
+        ident_set_cache=ident_set_cache,
     )
 
     blast_direct = sum(1 for node in prod_impact.values() if node.distance == 1)
@@ -3253,6 +3664,10 @@ def _evaluate_risk_family(
     *,
     max_blast_radius: int,
     has_config: bool,
+    single_blast_cache: Optional[dict[str, tuple[dict[str, _ImpactNode], dict[str, tuple[str, int]]]]] = None,
+    barrel_check_cache: Optional[dict[tuple[str, str, str], bool]] = None,
+    barrel_names_cache: Optional[dict[tuple[str, str, str], tuple[bool, set[str]]]] = None,
+    ident_set_cache: Optional[dict[str, Optional[frozenset[str]]]] = None,
 ) -> list[QualityGateFinding]:
     findings: list[QualityGateFinding] = []
 
@@ -3263,10 +3678,18 @@ def _evaluate_risk_family(
         for pf in sorted(changed_prod_files):
             if _is_barrel_file(pf):
                 continue
-            impact_map, _ = _compute_filtered_blast_radius(
-                [pf], rev_adj, fwd_adj, paired, test_files, graph, file_to_nid,
-                abs_root, text_cache, sym_cache, max_depth=0,
-            )
+            if single_blast_cache is not None and pf in single_blast_cache:
+                impact_map, _ = single_blast_cache[pf]
+            else:
+                impact_map, thits = _compute_filtered_blast_radius(
+                    [pf], rev_adj, fwd_adj, paired, test_files, graph, file_to_nid,
+                    abs_root, text_cache, sym_cache, max_depth=0,
+                    barrel_check_cache=barrel_check_cache,
+                    barrel_names_cache=barrel_names_cache,
+                    ident_set_cache=ident_set_cache,
+                )
+                if single_blast_cache is not None:
+                    single_blast_cache[pf] = (impact_map, thits)
             trans_n = len(impact_map)
             blast_radius_by_file[pf] = trans_n
             direct_n = sum(1 for n in impact_map.values() if n.distance == 1)
@@ -3807,13 +4230,8 @@ def _evaluate_test_integrity_family(
             new_tests = sorted(f for f in scoped_test_files if _is_test_file(f))
 
         for tf in new_tests:
-            # Compute forward reachable production files from `tf` (graph + fresh overlay edges)
+            # Fast-path: check in-memory graph `fwd_adj` reachability FIRST before parsing disk overlay edges
             tf_fwd: set[str] = set(fwd_adj.get(tf, ()))
-            overlay_edges = _overlay_imports.extract_overlay_edges(abs_root, tf, known_files, context=overlay_ctx)
-            for oe in overlay_edges:
-                if not oe.is_mock and not oe.target.startswith("pkg:"):
-                    tf_fwd.add(_norm_rel(oe.target))
-
             visited: set[str] = {tf}
             queue: deque[str] = deque(sorted(tf_fwd))
             reached_prod: set[str] = set()
@@ -3827,6 +4245,26 @@ def _evaluate_test_integrity_family(
                 for nxt in fwd_adj.get(cur, ()):
                     if nxt not in visited:
                         queue.append(nxt)
+
+            if not (reached_prod & changed_prod_set):
+                overlay_edges = _overlay_imports.extract_overlay_edges(abs_root, tf, known_files, context=overlay_ctx)
+                extra_fwd = [
+                    _norm_rel(oe.target)
+                    for oe in overlay_edges
+                    if not oe.is_mock and not oe.target.startswith("pkg:") and _norm_rel(oe.target) not in visited
+                ]
+                if extra_fwd:
+                    queue = deque(sorted(set(extra_fwd)))
+                    while queue:
+                        cur = queue.popleft()
+                        if cur in visited:
+                            continue
+                        visited.add(cur)
+                        if cur in prod_files or cur in changed_prod_set:
+                            reached_prod.add(cur)
+                        for nxt in fwd_adj.get(cur, ()):
+                            if nxt not in visited:
+                                queue.append(nxt)
 
             # Also check dynamic report contexts if provided
             if report is not None and not (reached_prod & changed_prod_set):
@@ -4380,24 +4818,56 @@ def _unapproved_ext_sink_in_file(
     external_pkgs_by_file: Mapping[str, Sequence[tuple[str, int]]],
     abs_root: str,
     text_cache: dict[str, Optional[str]],
+    *,
+    sink_memo: Optional[dict[str, Optional[tuple[str, int]]]] = None,
+    gate_cache: Optional[Any] = None,
 ) -> Optional[tuple[str, int]]:
     """Return `(sink_kind, line)` if `fpath` talks to an external HTTP/logging sink, else None."""
+    if sink_memo is not None and fpath in sink_memo:
+        return sink_memo[fpath]
+    res: Optional[tuple[str, int]] = None
     for cap_name, cap_line, _cap_ev in caps_by_file.get(fpath, ()):
         if cap_name == "http-client":
-            return ("http-client", max(1, cap_line))
-    for pkg_target, pkg_line in external_pkgs_by_file.get(fpath, ()):
-        low = pkg_target.lower()
-        tail = low.split("/", 1)[1] if "/" in low else low[4:]
-        for pat in _EXTERNAL_LOG_HTTP_PKGS:
-            if tail == pat or tail.startswith(pat + "/") or low.endswith("/" + pat):
-                return (f"external-sink:{tail}", max(1, pkg_line))
-    text = _read_disk_text(abs_root, fpath, text_cache)
-    if text is not None:
-        m = _EXTERNAL_LOG_CALL_RE.search(text)
-        if m is not None:
-            ln = text.count("\n", 0, m.start()) + 1
-            return ("external-logging", ln)
-    return None
+            res = ("http-client", max(1, cap_line))
+            break
+    if res is None:
+        for pkg_target, pkg_line in external_pkgs_by_file.get(fpath, ()):
+            low = pkg_target.lower()
+            tail = low.split("/", 1)[1] if "/" in low else low[4:]
+            for pat in _EXTERNAL_LOG_HTTP_PKGS:
+                if tail == pat or tail.startswith(pat + "/") or low.endswith("/" + pat):
+                    res = (f"external-sink:{tail}", max(1, pkg_line))
+                    break
+            if res is not None:
+                break
+    if res is None:
+        cached_ln: Any = _UNSET_SENTINEL
+        sha: Optional[str] = None
+        if gate_cache is not None:
+            sha = gate_cache.file_sha256(fpath)
+            if sha:
+                got = gate_cache.get_section(fpath, sha, "ext_log_ln")
+                if got is not None:
+                    cached_ln = got
+        if cached_ln is not _UNSET_SENTINEL:
+            if isinstance(cached_ln, int) and cached_ln > 0:
+                res = ("external-logging", cached_ln)
+        else:
+            text = _read_disk_text(abs_root, fpath, text_cache)
+            found_ln = 0
+            if text is not None:
+                m = _EXTERNAL_LOG_CALL_RE.search(text)
+                if m is not None:
+                    found_ln = text.count("\n", 0, m.start()) + 1
+                    res = ("external-logging", found_ln)
+            if gate_cache is not None and sha:
+                gate_cache.put_section(fpath, sha, "ext_log_ln", found_ln)
+    if sink_memo is not None:
+        sink_memo[fpath] = res
+    return res
+
+
+_UNSET_SENTINEL = object()
 
 
 def _unapproved_ext_sink_in_text(
@@ -4441,6 +4911,8 @@ def _evaluate_security_family(
     base_cache: dict[str, Optional[str]],
     sec_svc_resolver: Optional[_surfaces.ServiceResolver] = None,
     raw_config: Optional[Mapping[str, Any]] = None,
+    jobs: int = 1,
+    gate_cache: Optional[Any] = None,
 ) -> list[QualityGateFinding]:
     findings: list[QualityGateFinding] = []
     resolve_sec_svc = sec_svc_resolver or (lambda rel: _surfaces.default_service_for_file(rel))
@@ -4692,14 +5164,36 @@ def _evaluate_security_family(
         if not f.startswith("pkg:") and not _is_non_prod_file(f) and _file_ext(f) in _JS_EXTS
     )
     for mw_file in mw_candidate_files:
-        mw_text = _read_disk_text(abs_root, mw_file, text_cache)
-        if not mw_text:
-            continue
-        if not any(tok in mw_text for tok in (".exclude(", ".unless(", ".use(", ".addHook(")):
-            continue
-        exclusions = _extract_middleware_exclusions(mw_text)
-        if not exclusions:
-            continue
+        exclusions: list[tuple[str, str, int, str]]
+        sha_mw: Optional[str] = None
+        if gate_cache is not None and gate_cache.enabled:
+            sha_mw = gate_cache.file_sha256(mw_file)
+            if sha_mw is None:
+                continue
+            cached_mw = gate_cache.get_section(mw_file, sha_mw, "sec_mw_excl")
+            if isinstance(cached_mw, list):
+                if not cached_mw:
+                    continue
+                exclusions = [(str(x[0]), str(x[1]), int(x[2]), str(x[3])) for x in cached_mw]
+                mw_text = _read_disk_text(abs_root, mw_file, text_cache) or ""
+            else:
+                mw_text = _read_disk_text(abs_root, mw_file, text_cache) or ""
+                if not mw_text or not any(tok in mw_text for tok in (".exclude(", ".unless(", ".use(", ".addHook(")):
+                    gate_cache.put_section(mw_file, sha_mw, "sec_mw_excl", [])
+                    continue
+                exclusions = _extract_middleware_exclusions(mw_text)
+                gate_cache.put_section(mw_file, sha_mw, "sec_mw_excl", [list(e) for e in exclusions])
+                if not exclusions:
+                    continue
+        else:
+            mw_text = _read_disk_text(abs_root, mw_file, text_cache) or ""
+            if not mw_text:
+                continue
+            if not any(tok in mw_text for tok in (".exclude(", ".unless(", ".use(", ".addHook(")):
+                continue
+            exclusions = _extract_middleware_exclusions(mw_text)
+            if not exclusions:
+                continue
         mw_lines = mw_text.splitlines()
         mw_svc = resolve_sec_svc(mw_file)
         added_lns_mw = set(diff_ctx.added_lines.get(mw_file, {}).keys()) if (
@@ -4779,11 +5273,14 @@ def _evaluate_security_family(
         diff_ctx=diff_ctx,
         config=sec_cfg,
         read_file=lambda rel: _read_disk_text(abs_root, rel, text_cache),
+        jobs=jobs,
+        gate_cache=gate_cache,
     )
     for sgf in sec_graph_findings:
         findings.append(_coerce_finding(sgf))
 
     # 7b. SEC002: New transitive edge from auth/secret/PII module to unapproved external HTTP/logging sink
+    ext_sink_memo: dict[str, Optional[tuple[str, int]]] = {}
     all_known_prod = sorted(
         f for f in (set(fwd_adj.keys()) | set(rev_adj.keys()) | set(node_map.keys()))
         if not f.startswith("pkg:") and not _is_test_file(f)
@@ -4807,7 +5304,10 @@ def _evaluate_security_family(
                 abs_root, rel, caps_by_file, external_pkgs_by_file,
                 scanned_sinks, known_files, overlay_ctx, text_cache,
             )
-            after_sink = _unapproved_ext_sink_in_file(rel, caps_by_file, external_pkgs_by_file, abs_root, text_cache)
+            after_sink = _unapproved_ext_sink_in_file(
+                rel, caps_by_file, external_pkgs_by_file, abs_root, text_cache,
+                sink_memo=ext_sink_memo, gate_cache=gate_cache,
+            )
             if rel in diff_ctx.added_files:
                 before_internal: set[str] = set()
                 before_sink: Optional[tuple[str, int]] = None
@@ -4870,7 +5370,10 @@ def _evaluate_security_family(
                 abs_root, cur, caps_by_file, external_pkgs_by_file,
                 scanned_sinks, known_files, overlay_ctx, text_cache,
             )
-            sink = _unapproved_ext_sink_in_file(cur, caps_by_file, external_pkgs_by_file, abs_root, text_cache)
+            sink = _unapproved_ext_sink_in_file(
+                cur, caps_by_file, external_pkgs_by_file, abs_root, text_cache,
+                sink_memo=ext_sink_memo, gate_cache=gate_cache,
+            )
             if sink is not None:
                 sink_kind, sink_line = sink
                 if (sink_kind, cur) not in seen_sinks:
@@ -5037,6 +5540,7 @@ def _prefilter_surface_candidates(
     route_tokens: frozenset[str],
     table_tokens: frozenset[str],
     caps_by_file: Mapping[str, Sequence[tuple[str, int, str]]],
+    gate_cache: Optional[Any] = None,
 ) -> list[str]:
     """Ultra-fast byte-level pre-filter before `_surfaces.extract_surfaces(...)`.
 
@@ -5091,11 +5595,36 @@ def _prefilter_surface_candidates(
         if not (can_be_backend or can_be_frontend or can_be_data):
             continue
 
+        # Fast-path per-file SHA-256 prefilter cache when no custom route/table token filter is active
+        use_pf_cache = (
+            gate_cache is not None
+            and gate_cache.enabled
+            and not route_token_bytes
+            and not table_token_bytes
+        )
+        pf_key = f"surf_pf:{int(can_be_backend)}{int(can_be_frontend)}{int(can_be_data)}"
+        pf_sha: Optional[str] = None
+        if use_pf_cache:
+            pf_sha = gate_cache.file_sha256(rel)
+            if pf_sha is None:
+                continue
+            cached_keep = gate_cache.get_section(rel, pf_sha, pf_key)
+            if isinstance(cached_keep, bool):
+                if cached_keep:
+                    selected.append(rel)
+                continue
+
         try:
             with open(full, "rb") as fh:
+                fstat = os.fstat(fh.fileno())
                 raw = fh.read()
         except OSError:
             continue
+        if gate_cache is not None and gate_cache.enabled and rel not in gate_cache._run_sha256:
+            gate_cache._run_sha256[rel] = _gate_cache.sha256_bytes(raw)
+            gate_cache._run_stat[rel] = (fstat.st_size, fstat.st_mtime_ns)
+        if pf_sha is None and use_pf_cache:
+            pf_sha = gate_cache._run_sha256.get(rel)
 
         keep = False
         if can_be_backend:
@@ -5117,6 +5646,8 @@ def _prefilter_surface_candidates(
                     low_raw = raw.lower()
                     if any(tt in low_raw for tt in table_token_bytes):
                         keep = True
+        if use_pf_cache and pf_sha:
+            gate_cache.put_section(rel, pf_sha, pf_key, keep)
         if keep:
             selected.append(rel)
 
@@ -5138,6 +5669,8 @@ def _extract_scoped_or_needed_surfaces(
     include_surfaces: bool,
     strict: bool,
     sec_svc_resolver: Optional[_surfaces.ServiceResolver] = None,
+    jobs: int = 1,
+    gate_cache: Optional[Any] = None,
 ) -> tuple[Optional[_surfaces.SurfacesResult], Optional[_surfaces.SurfaceInventory]]:
     """Extract only the 3-surface slice needed by `checks_run` without slow full-repo `detect_plan()`.
 
@@ -5164,8 +5697,16 @@ def _extract_scoped_or_needed_surfaces(
             abs_root, all_repo_files, set(),
             need_backend=True, need_frontend=True, need_data_def=True, need_data_query=True,
             route_tokens=frozenset(), table_tokens=frozenset(), caps_by_file=caps_by_file,
+            gate_cache=gate_cache,
         )
-        inv, surf_caps = _surfaces.extract_surfaces(filtered_all, reader, service_for_file=svc_resolver)
+        inv, surf_caps = _surfaces.extract_surfaces(
+            filtered_all,
+            reader,
+            service_for_file=svc_resolver,
+            jobs=jobs,
+            gate_cache=gate_cache,
+            abs_root=abs_root,
+        )
         if need_surf_family:
             sf = _surfaces.inspect_surfaces(
                 inv, surf_caps, target_files=None,
@@ -5442,6 +5983,65 @@ def _normalize_block_rules(block_rules: Optional[Sequence[str]]) -> tuple[frozen
     return frozenset(raw_items), ""
 
 
+def _get_tool_version() -> str:
+    try:
+        from wingbox import __version__  # type: ignore[import-not-found]
+        return str(__version__)
+    except Exception:
+        return ""
+
+
+def _derive_policy_status(
+    findings: Sequence[QualityGateFinding],
+    diff_sym_cov: Optional[float],
+    impact_cov: Optional[float],
+    *,
+    min_diff_coverage: Optional[float],
+    min_impact_coverage: Optional[float],
+    strict: bool,
+    norm_fail_on: Optional[str],
+    norm_block_rules: frozenset[str],
+) -> tuple[str, int]:
+    threshold_breached = False
+    if min_diff_coverage is not None and diff_sym_cov is not None and diff_sym_cov + 1e-9 < min_diff_coverage:
+        threshold_breached = True
+    if min_impact_coverage is not None and impact_cov is not None and impact_cov + 1e-9 < min_impact_coverage:
+        threshold_breached = True
+
+    has_errors = any(f.severity == "error" for f in findings)
+    has_warnings_or_errors = any(f.severity in ("error", "warning") for f in findings)
+    has_blocked_rule = bool(norm_block_rules) and any(
+        f.rule_id.upper() in norm_block_rules and f.severity != "info"
+        for f in findings
+    )
+
+    enforce_policy = strict or (norm_fail_on is not None) or bool(norm_block_rules)
+    policy_failed = (
+        (enforce_policy and threshold_breached)
+        or (strict and len(findings) > 0)
+        or (norm_fail_on == "error" and has_errors)
+        or (norm_fail_on == "warning" and has_warnings_or_errors)
+        or has_blocked_rule
+    )
+
+    if norm_block_rules and not strict and norm_fail_on is None:
+        if policy_failed:
+            status = "fail"
+        elif findings:
+            status = "warn"
+        else:
+            status = "pass"
+    elif threshold_breached or has_errors or policy_failed:
+        status = "fail"
+    elif findings:
+        status = "warn"
+    else:
+        status = "pass"
+
+    exit_code = 1 if policy_failed else 0
+    return status, exit_code
+
+
 def run_quality_gates(
     root: str,
     *,
@@ -5459,6 +6059,11 @@ def run_quality_gates(
     block_rules: Optional[Sequence[str]] = None,
     no_refresh: bool = False,
     cwd: Optional[str] = None,
+    jobs: Optional[int] = None,
+    use_cache: bool = True,
+    preloaded_graph: Any = None,
+    preloaded_cache: Any = None,
+    force_include_dead: bool = False,
 ) -> QualityGateResult:
     """Run deterministic graph-native Quality Gates on `root`.
 
@@ -5467,6 +6072,7 @@ def run_quality_gates(
     """
     t0 = time.perf_counter()
     abs_root = os.path.abspath(root)
+    effective_jobs = _gate_cache.resolve_jobs(jobs)
 
     # 1. Validate arguments
     checks_run, checks_err = _normalize_checks(checks)
@@ -5489,10 +6095,82 @@ def run_quality_gates(
     if not os.path.isdir(abs_root):
         return _error_result(abs_root, diff_ref, checks_run, 2, f"workspace directory does not exist: {abs_root}", t0)
 
+    # 1b. Fast Tier-2 verified full-repo Merkle-tree snapshot hit (git & non-git repos)
+    full_snap_opts_key: Optional[str] = None
+    current_merkle: Optional[_gate_cache.MerkleTree] = None
+    if use_cache and preloaded_graph is None and files is None and diff_ref is None and not from_reports:
+        full_snap_opts_key = _gate_cache.config_digest({
+            "checks": list(checks_run),
+            "depth": depth,
+            "include_surfaces": include_surfaces,
+            "min_diff_coverage": min_diff_coverage,
+            "min_impact_coverage": min_impact_coverage,
+            "max_blast_radius": max_blast_radius,
+            "today": datetime.date.today().isoformat(),
+            "tool_version": _get_tool_version(),
+        })
+        cached_snap, current_merkle = _gate_cache.load_verified_snapshot(abs_root, full_snap_opts_key)
+        if cached_snap is not None:
+            try:
+                snap_findings = tuple(
+                    QualityGateFinding(
+                        rule_id=str(r[0]),
+                        family=str(r[1]),
+                        severity=str(r[2]),
+                        file=str(r[3]),
+                        line=int(r[4]),
+                        end_line=int(r[5]),
+                        symbol=str(r[6]),
+                        message=str(r[7]),
+                        hint=str(r[8]),
+                        fingerprint=str(r[9]),
+                        metadata=dict(r[10]) if isinstance(r[10], Mapping) else {},
+                    )
+                    for r in cached_snap["findings"]
+                )
+                snap_diff_cov = cached_snap["diff_symbol_coverage"]
+                snap_imp_cov = cached_snap["impact_surface_coverage"]
+                snap_status, snap_exit_code = _derive_policy_status(
+                    snap_findings,
+                    snap_diff_cov,
+                    snap_imp_cov,
+                    min_diff_coverage=min_diff_coverage,
+                    min_impact_coverage=min_impact_coverage,
+                    strict=strict,
+                    norm_fail_on=norm_fail_on,
+                    norm_block_rules=norm_block_rules,
+                )
+                return QualityGateResult(
+                    status=snap_status,
+                    root=abs_root,
+                    diff_ref=None,
+                    checked_files=tuple(cached_snap["checked_files"]),
+                    checks_run=checks_run,
+                    metrics=QualityGateMetrics(
+                        diff_symbol_coverage=snap_diff_cov,
+                        impact_surface_coverage=snap_imp_cov,
+                        blast_radius_direct=int(cached_snap["blast_radius_direct"]),
+                        blast_radius_transitive=int(cached_snap["blast_radius_transitive"]),
+                        findings_by_family=dict(cached_snap["findings_by_family"]),
+                        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    ),
+                    findings=snap_findings,
+                    exit_code=snap_exit_code,
+                )
+            except (KeyError, TypeError, ValueError):
+                pass
+
+    gcache = preloaded_cache if preloaded_cache is not None else _gate_cache.GateCache.load(abs_root, enabled=use_cache)
+    if current_merkle is not None:
+        gcache.seed_from_merkle(current_merkle)
+
     # 2. Load Wingbox code graph
-    graph, graph_err = _inspections._load_code_graph(abs_root)
-    if graph is None:
-        return _error_result(abs_root, diff_ref, checks_run, 3, graph_err, t0)
+    if preloaded_graph is not None:
+        graph = preloaded_graph
+    else:
+        graph, graph_err = _inspections._load_code_graph(abs_root)
+        if graph is None:
+            return _error_result(abs_root, diff_ref, checks_run, 3, graph_err, t0)
 
     # Suppress unused-parameter warning: `no_refresh` is honored by keeping this engine strictly read-only.
     _ = no_refresh
@@ -5638,250 +6316,289 @@ def run_quality_gates(
     )
     sec_svc_resolver = _make_security_service_resolver(abs_root, parsed_cfg_ok)
 
-    # 9. Extract ONLY the 3-surface slice needed by `checks_run` (fast, zero full-repo detect_plan)
-    surf_result, surf_inventory = _extract_scoped_or_needed_surfaces(
-        abs_root,
-        checks_run,
-        scoped_list,
-        changed_prod_files,
-        all_known_sorted,
-        layer_by_file,
-        cap_rules_by_part,
-        caps_by_file,
-        svc_resolver,
-        text_cache,
-        include_surfaces=include_surfaces,
-        strict=strict,
-        sec_svc_resolver=sec_svc_resolver,
-    )
-
-    # 10. Execute each requested Quality Gate family
+    # 9-10. Extract needed surfaces and execute each requested Quality Gate family
     all_findings: list[QualityGateFinding] = []
     diff_sym_cov: Optional[float] = None
     impact_cov: Optional[float] = None
     blast_direct = 0
     blast_transitive = 0
-
-    scanned_sinks: set[str] = set()
-    if scoped_list:
-        scanned_sinks.update(scoped_list)
-
-    if "arch" in checks_run:
-        all_findings.extend(_evaluate_arch_family(
-            abs_root, graph, arch_cfg, node_map, layer_by_file, cap_rules_by_part,
-            caps_by_file, fwd_adj, rev_adj, external_pkgs_by_file, scanned_sinks,
-            known_files, overlay_ctx, text_cache, scoped_set,
-            files=files, diff_ref=diff_ref, strict=strict, cwd=cwd,
-        ))
-
-    if "surfaces" in checks_run:
-        all_findings.extend(_evaluate_surfaces_family(
-            abs_root, surf_result, diff_ctx, graph, file_to_nid, nid_to_file,
-            rev_adj, test_files_frozen, text_cache, base_cache,
-            all_known_files=all_known_sorted,
-            sec_svc_resolver=sec_svc_resolver,
-        ))
-
-    if "coverage" in checks_run:
-        cov_findings, diff_sym_cov, impact_cov, blast_direct, blast_transitive = _evaluate_coverage_family(
-            abs_root, graph, changed_prod_files, diff_ctx, dyn_report, surf_inventory,
-            nid_to_file, file_to_nid, rev_adj, fwd_adj, paired, test_files_frozen,
-            frozenset(known_files), text_cache, base_cache, sym_cache,
-            depth=depth, include_surfaces=include_surfaces,
-        )
-        all_findings.extend(cov_findings)
-    elif changed_prod_files:
-        # Still populate blast-radius metrics even when `coverage` family wasn't selected
-        metric_seeds = [f for f in changed_prod_files if not _is_barrel_file(f)]
-        prod_imp, _ = _compute_filtered_blast_radius(
-            metric_seeds, rev_adj, fwd_adj, paired, test_files_frozen,
-            graph, file_to_nid, abs_root, text_cache, sym_cache, max_depth=max(1, depth),
-        )
-        blast_direct = sum(1 for n in prod_imp.values() if n.distance == 1)
-        blast_transitive = len(prod_imp)
-
-    if "wiring" in checks_run:
-        all_findings.extend(_evaluate_wiring_family(
-            abs_root, graph, all_known_sorted, merged_edges, changed_prod_files,
-            diff_ctx, surf_inventory, file_to_nid, nid_to_file, rev_adj,
-            test_files_frozen, text_cache, base_cache, scoped_list,
-        ))
-
-    if "risk" in checks_run:
-        all_findings.extend(_evaluate_risk_family(
-            abs_root, graph, changed_prod_files, diff_ctx, node_map, layer_by_file,
-            surf_inventory, rev_adj, fwd_adj, paired, test_files_frozen, file_to_nid, known_files,
-            overlay_ctx, text_cache, base_cache, sym_cache,
-            max_blast_radius=max_blast_radius, has_config=has_config,
-        ))
-        risk006_candidates = sorted(set(changed_prod_files) | set(scoped_test_files))
-        if risk006_candidates:
-            all_findings.extend(
-                _manifest_deps.evaluate_undeclared_dependency_rules(
-                    abs_root=abs_root,
-                    candidate_files=risk006_candidates,
-                    manifests=None,
-                    make_fingerprint=make_fingerprint,
-                    finding_cls=QualityGateFinding,
-                    text_cache=text_cache,
-                )
-            )
-
-    if "test-integrity" in checks_run:
-        all_findings.extend(_evaluate_test_integrity_family(
-            abs_root, diff_ctx, changed_prod_files, scoped_test_files, fwd_adj,
-            prod_files_frozen, test_files_frozen, frozenset(known_files),
-            known_files, overlay_ctx, dyn_report,
-        ))
-
-    if "security" in checks_run:
-        all_findings.extend(_evaluate_security_family(
-            abs_root, surf_inventory, diff_ctx, scoped_set, node_map,
-            caps_by_file, external_pkgs_by_file, scanned_sinks, known_files,
-            overlay_ctx, fwd_adj, rev_adj, text_cache, base_cache,
-            sec_svc_resolver=sec_svc_resolver,
-            raw_config=raw_cfg_dict,
-        ))
-
-    if "infra" in checks_run:
-        infra_scoped: Optional[list[str]] = None
-        should_run_infra = True
-        if scoped_list is not None:
-            combined_infra = set(scoped_list)
-            if diff_ctx is not None:
-                combined_infra.update(diff_ctx.deleted_files)
-            infra_scoped = sorted(combined_infra)
-            should_run_infra = any(_is_infra_candidate_path(p) for p in infra_scoped)
-        if should_run_infra:
-            infra_raw = _infra_gates.evaluate_infra_gates(
-                Path(abs_root),
-                scoped_files=infra_scoped,
-                config=raw_cfg_dict if raw_cfg_dict else None,
-            )
-            for inf in infra_raw:
-                all_findings.append(_coerce_finding(inf))
-
-    if "quality" in checks_run and changed_prod_files:
-        q_cfg = raw_cfg_dict.get("quality", {}) if isinstance(raw_cfg_dict.get("quality"), dict) else {}
-        max_cc = int(q_cfg.get("max_complexity", _quality_metrics.DEFAULT_MAX_COMPLEXITY))
-        max_nest = int(q_cfg.get("max_nesting", _quality_metrics.DEFAULT_MAX_NESTING))
-        max_bool = int(q_cfg.get("max_mixed_bool_ops", _quality_metrics.DEFAULT_MAX_MIXED_BOOL_OPS))
-        min_dup_lines = int(q_cfg.get("min_duplicate_lines", _quality_metrics.DEFAULT_MIN_DUP_LINES))
-        min_dup_tokens = int(q_cfg.get("min_duplicate_tokens", _quality_metrics.DEFAULT_MIN_DUP_TOKENS))
-
-        q_report = _quality_metrics.analyze_quality(
-            graph,
+    try:
+        # 9. Extract ONLY the 3-surface slice needed by `checks_run` (fast, zero full-repo detect_plan)
+        surf_result, surf_inventory = _extract_scoped_or_needed_surfaces(
             abs_root,
-            files=changed_prod_files,
-            max_complexity=max_cc,
-            max_nesting=max_nest,
-            max_mixed_bool_ops=max_bool,
-            min_dup_lines=min_dup_lines,
-            min_dup_tokens=min_dup_tokens,
-            include_dead=(scoped_list is None),
+            checks_run,
+            scoped_list,
+            changed_prod_files,
+            all_known_sorted,
+            layer_by_file,
+            cap_rules_by_part,
+            caps_by_file,
+            svc_resolver,
+            text_cache,
+            include_surfaces=include_surfaces,
+            strict=strict,
+            sec_svc_resolver=sec_svc_resolver,
+            jobs=effective_jobs,
+            gate_cache=gcache,
         )
-        for bh in q_report.boolean_hazards:
-            all_findings.append(
-                QualityGateFinding(
-                    rule_id="COMP001",
-                    family="quality",
-                    severity="warning",
-                    file=bh.file,
-                    line=bh.line,
-                    end_line=bh.end_line,
-                    symbol="",
-                    message=(
-                        f"Mixed boolean expression in '{bh.file}' has {bh.operator_count} mixed "
-                        f"&&/|| operators (limit {max_bool}); check short-circuit precedence."
-                    ),
-                    hint=(
-                        "Extract named predicates or early-return guards (`if (!outerGuard) return false;`) "
-                        "and wrap inner || branches in explicit parentheses."
-                    ),
-                    fingerprint=make_fingerprint("COMP001", "quality", bh.file, "", str(bh.line)),
-                    metadata={"operator_count": bh.operator_count, "snippet": bh.snippet},
-                )
+
+        # 10. Execute each requested Quality Gate family
+        single_blast_cache: dict[str, tuple[dict[str, _ImpactNode], dict[str, tuple[str, int]]]] = {}
+        barrel_check_cache: dict[tuple[str, str, str], bool] = {}
+        barrel_names_cache: dict[tuple[str, str, str], tuple[bool, set[str]]] = {}
+        ident_set_cache: dict[str, Optional[frozenset[str]]] = {}
+
+        scanned_sinks: set[str] = set()
+        if scoped_list:
+            scanned_sinks.update(scoped_list)
+
+        if "arch" in checks_run:
+            all_findings.extend(_evaluate_arch_family(
+                abs_root, graph, arch_cfg, node_map, layer_by_file, cap_rules_by_part,
+                caps_by_file, fwd_adj, rev_adj, external_pkgs_by_file, scanned_sinks,
+                known_files, overlay_ctx, text_cache, scoped_set,
+                files=files, diff_ref=diff_ref, strict=strict, cwd=cwd,
+                precomputed_edges=(graph_file_list, graph_edges, caps_by_file),
+            ))
+
+        if "surfaces" in checks_run:
+            all_findings.extend(_evaluate_surfaces_family(
+                abs_root, surf_result, diff_ctx, graph, file_to_nid, nid_to_file,
+                rev_adj, test_files_frozen, text_cache, base_cache,
+                all_known_files=all_known_sorted,
+                sec_svc_resolver=sec_svc_resolver,
+            ))
+
+        if "coverage" in checks_run:
+            cov_findings, diff_sym_cov, impact_cov, blast_direct, blast_transitive = _evaluate_coverage_family(
+                abs_root, graph, changed_prod_files, diff_ctx, dyn_report, surf_inventory,
+                nid_to_file, file_to_nid, rev_adj, fwd_adj, paired, test_files_frozen,
+                frozenset(known_files), text_cache, base_cache, sym_cache,
+                depth=depth, include_surfaces=include_surfaces,
+                jobs=effective_jobs, gate_cache=gcache,
+                single_blast_cache=single_blast_cache,
+                barrel_check_cache=barrel_check_cache,
+                barrel_names_cache=barrel_names_cache,
+                ident_set_cache=ident_set_cache,
+                need_unlimited_blast=("risk" in checks_run),
             )
-        for hs in q_report.complexity_hotspots:
-            all_findings.append(
-                QualityGateFinding(
-                    rule_id="COMP002",
-                    family="quality",
-                    severity="warning",
-                    file=hs.file,
-                    line=hs.line,
-                    end_line=hs.end_line,
-                    symbol=hs.symbol,
-                    message=(
-                        f"Function '{hs.symbol}' in '{hs.file}' has high complexity "
-                        f"(cyclomatic={hs.complexity}, max_nesting={hs.max_nesting}, loc={hs.loc})."
-                    ),
-                    hint=(
-                        f"Split '{hs.symbol}' into smaller cohesive helpers with early returns "
-                        f"(target cyclomatic < {max_cc}, nesting < {max_nest})."
-                    ),
-                    fingerprint=make_fingerprint("COMP002", "quality", hs.file, hs.symbol),
-                    metadata={
-                        "complexity": hs.complexity,
-                        "max_nesting": hs.max_nesting,
-                        "loc": hs.loc,
-                    },
-                )
+            all_findings.extend(cov_findings)
+        elif changed_prod_files:
+            # Still populate blast-radius metrics even when `coverage` wasn't selected
+            metric_seeds = [f for f in changed_prod_files if not _is_barrel_file(f)]
+            prod_imp, _ = _compute_filtered_blast_radius(
+                metric_seeds, rev_adj, fwd_adj, paired, test_files_frozen,
+                graph, file_to_nid, abs_root, text_cache, sym_cache, max_depth=max(1, depth),
+                barrel_check_cache=barrel_check_cache,
+                barrel_names_cache=barrel_names_cache,
+                ident_set_cache=ident_set_cache,
             )
-        for dup in q_report.duplicate_blocks:
-            all_findings.append(
-                QualityGateFinding(
-                    rule_id="DUP001",
-                    family="quality",
-                    severity="warning",
-                    file=dup.file_a,
-                    line=dup.start_a,
-                    end_line=dup.end_a,
-                    symbol="",
-                    message=(
-                        f"Structural duplicate ({dup.lines} lines, {dup.tokens} tokens) between "
-                        f"'{dup.file_a}:{dup.start_a}-{dup.end_a}' and '{dup.file_b}:{dup.start_b}-{dup.end_b}'."
-                    ),
-                    hint=(
-                        f"Extract shared logic from '{dup.file_a}:{dup.start_a}-{dup.end_a}' and "
-                        f"'{dup.file_b}:{dup.start_b}-{dup.end_b}' into a single parameterized helper."
-                    ),
-                    fingerprint=make_fingerprint(
-                        "DUP001", "quality", dup.file_a, "", f"{dup.start_a}:{dup.file_b}:{dup.start_b}"
-                    ),
-                    metadata={
-                        "match_file": dup.file_b,
-                        "match_start": dup.start_b,
-                        "match_end": dup.end_b,
-                        "lines": dup.lines,
-                        "tokens": dup.tokens,
-                    },
+            blast_direct = sum(1 for n in prod_imp.values() if n.distance == 1)
+            blast_transitive = len(prod_imp)
+
+        if "wiring" in checks_run:
+            all_findings.extend(_evaluate_wiring_family(
+                abs_root, graph, all_known_sorted, merged_edges, changed_prod_files,
+                diff_ctx, surf_inventory, file_to_nid, nid_to_file, rev_adj,
+                test_files_frozen, text_cache, base_cache, scoped_list,
+            ))
+
+        if "risk" in checks_run:
+            all_findings.extend(_evaluate_risk_family(
+                abs_root, graph, changed_prod_files, diff_ctx, node_map, layer_by_file,
+                surf_inventory, rev_adj, fwd_adj, paired, test_files_frozen, file_to_nid, known_files,
+                overlay_ctx, text_cache, base_cache, sym_cache,
+                max_blast_radius=max_blast_radius, has_config=has_config,
+                single_blast_cache=single_blast_cache,
+                barrel_check_cache=barrel_check_cache,
+                barrel_names_cache=barrel_names_cache,
+                ident_set_cache=ident_set_cache,
+            ))
+            risk006_candidates = sorted(set(changed_prod_files) | set(scoped_test_files))
+            if risk006_candidates:
+                all_findings.extend(
+                    _manifest_deps.evaluate_undeclared_dependency_rules(
+                        abs_root=abs_root,
+                        candidate_files=risk006_candidates,
+                        manifests=None,
+                        make_fingerprint=make_fingerprint,
+                        finding_cls=QualityGateFinding,
+                        text_cache=text_cache,
+                        gate_cache=gcache,
+                        jobs=effective_jobs,
+                    )
                 )
-            )
-        insp2_syms = {(f.file, f.symbol) for f in all_findings if f.rule_id == "INSP002"}
-        for ds in q_report.dead_symbols:
-            if ds.reason != "unreferenced" or (ds.file, ds.symbol) in insp2_syms:
-                continue
-            all_findings.append(
-                QualityGateFinding(
-                    rule_id="DEAD001",
-                    family="quality",
-                    severity="warning",
-                    file=ds.file,
-                    line=ds.line,
-                    end_line=ds.line,
-                    symbol=ds.symbol,
-                    message=(
-                        f"Exported {ds.kind} '{ds.symbol}' in '{ds.file}' has 0 callers "
-                        f"across the repository and 0 internal references."
-                    ),
-                    hint=(
-                        f"Remove unused export '{ds.symbol}' or wire it into an active caller / barrel."
-                    ),
-                    fingerprint=make_fingerprint("DEAD001", "quality", ds.file, ds.symbol),
-                    metadata={"kind": ds.kind, "reason": ds.reason},
+
+        if "test-integrity" in checks_run:
+            all_findings.extend(_evaluate_test_integrity_family(
+                abs_root, diff_ctx, changed_prod_files, scoped_test_files, fwd_adj,
+                prod_files_frozen, test_files_frozen, frozenset(known_files),
+                known_files, overlay_ctx, dyn_report,
+            ))
+
+        if "security" in checks_run:
+            all_findings.extend(_evaluate_security_family(
+                abs_root, surf_inventory, diff_ctx, scoped_set, node_map,
+                caps_by_file, external_pkgs_by_file, scanned_sinks, known_files,
+                overlay_ctx, fwd_adj, rev_adj, text_cache, base_cache,
+                sec_svc_resolver=sec_svc_resolver,
+                raw_config=raw_cfg_dict,
+                jobs=effective_jobs,
+                gate_cache=gcache,
+            ))
+
+        if "infra" in checks_run:
+            infra_scoped: Optional[list[str]] = None
+            should_run_infra = True
+            if scoped_list is not None:
+                combined_infra = set(scoped_list)
+                if diff_ctx is not None:
+                    combined_infra.update(diff_ctx.deleted_files)
+                infra_scoped = sorted(combined_infra)
+                should_run_infra = any(_is_infra_candidate_path(p) for p in infra_scoped)
+            if should_run_infra:
+                infra_raw = _infra_gates.evaluate_infra_gates(
+                    Path(abs_root),
+                    scoped_files=infra_scoped,
+                    config=raw_cfg_dict if raw_cfg_dict else None,
                 )
+                for inf in infra_raw:
+                    all_findings.append(_coerce_finding(inf))
+
+        if "quality" in checks_run and changed_prod_files:
+            q_cfg = raw_cfg_dict.get("quality", {}) if isinstance(raw_cfg_dict.get("quality"), dict) else {}
+            max_cc = int(q_cfg.get("max_complexity", _quality_metrics.DEFAULT_MAX_COMPLEXITY))
+            max_nest = int(q_cfg.get("max_nesting", _quality_metrics.DEFAULT_MAX_NESTING))
+            max_bool = int(q_cfg.get("max_mixed_bool_ops", _quality_metrics.DEFAULT_MAX_MIXED_BOOL_OPS))
+            min_dup_lines = int(q_cfg.get("min_duplicate_lines", _quality_metrics.DEFAULT_MIN_DUP_LINES))
+            min_dup_tokens = int(q_cfg.get("min_duplicate_tokens", _quality_metrics.DEFAULT_MIN_DUP_TOKENS))
+
+            q_report = _quality_metrics.analyze_quality(
+                graph,
+                abs_root,
+                files=changed_prod_files,
+                max_complexity=max_cc,
+                max_nesting=max_nest,
+                max_mixed_bool_ops=max_bool,
+                min_dup_lines=min_dup_lines,
+                min_dup_tokens=min_dup_tokens,
+                include_dead=(scoped_list is None or force_include_dead),
+                jobs=effective_jobs,
+                gate_cache=gcache,
+                text_cache=text_cache,
+                is_full_repo=(scoped_list is None),
             )
+            for bh in q_report.boolean_hazards:
+                all_findings.append(
+                    QualityGateFinding(
+                        rule_id="COMP001",
+                        family="quality",
+                        severity="warning",
+                        file=bh.file,
+                        line=bh.line,
+                        end_line=bh.end_line,
+                        symbol="",
+                        message=(
+                            f"Mixed boolean expression in '{bh.file}' has {bh.operator_count} mixed "
+                            f"&&/|| operators (limit {max_bool}); check short-circuit precedence."
+                        ),
+                        hint=(
+                            "Extract named predicates or early-return guards (`if (!outerGuard) return false;`) "
+                            "and wrap inner || branches in explicit parentheses."
+                        ),
+                        fingerprint=make_fingerprint("COMP001", "quality", bh.file, "", str(bh.line)),
+                        metadata={"operator_count": bh.operator_count, "snippet": bh.snippet},
+                    )
+                )
+            for hs in q_report.complexity_hotspots:
+                all_findings.append(
+                    QualityGateFinding(
+                        rule_id="COMP002",
+                        family="quality",
+                        severity="warning",
+                        file=hs.file,
+                        line=hs.line,
+                        end_line=hs.end_line,
+                        symbol=hs.symbol,
+                        message=(
+                            f"Function '{hs.symbol}' in '{hs.file}' has high complexity "
+                            f"(cyclomatic={hs.complexity}, max_nesting={hs.max_nesting}, loc={hs.loc})."
+                        ),
+                        hint=(
+                            f"Split '{hs.symbol}' into smaller cohesive helpers with early returns "
+                            f"(target cyclomatic < {max_cc}, nesting < {max_nest})."
+                        ),
+                        fingerprint=make_fingerprint("COMP002", "quality", hs.file, hs.symbol),
+                        metadata={
+                            "complexity": hs.complexity,
+                            "max_nesting": hs.max_nesting,
+                            "loc": hs.loc,
+                        },
+                    )
+                )
+            for dup in q_report.duplicate_blocks:
+                all_findings.append(
+                    QualityGateFinding(
+                        rule_id="DUP001",
+                        family="quality",
+                        severity="warning",
+                        file=dup.file_a,
+                        line=dup.start_a,
+                        end_line=dup.end_a,
+                        symbol="",
+                        message=(
+                            f"Structural duplicate ({dup.lines} lines, {dup.tokens} tokens) between "
+                            f"'{dup.file_a}:{dup.start_a}-{dup.end_a}' and '{dup.file_b}:{dup.start_b}-{dup.end_b}'."
+                        ),
+                        hint=(
+                            f"Extract shared logic from '{dup.file_a}:{dup.start_a}-{dup.end_a}' and "
+                            f"'{dup.file_b}:{dup.start_b}-{dup.end_b}' into a single parameterized helper."
+                        ),
+                        fingerprint=make_fingerprint(
+                            "DUP001", "quality", dup.file_a, "", f"{dup.start_a}:{dup.file_b}:{dup.start_b}"
+                        ),
+                        metadata={
+                            "match_file": dup.file_b,
+                            "match_start": dup.start_b,
+                            "match_end": dup.end_b,
+                            "lines": dup.lines,
+                            "tokens": dup.tokens,
+                        },
+                    )
+                )
+            insp2_syms = {(f.file, f.symbol) for f in all_findings if f.rule_id == "INSP002"}
+            for ds in q_report.dead_symbols:
+                if ds.reason != "unreferenced" or (ds.file, ds.symbol) in insp2_syms:
+                    continue
+                all_findings.append(
+                    QualityGateFinding(
+                        rule_id="DEAD001",
+                        family="quality",
+                        severity="warning",
+                        file=ds.file,
+                        line=ds.line,
+                        end_line=ds.line,
+                        symbol=ds.symbol,
+                        message=(
+                            f"Exported {ds.kind} '{ds.symbol}' in '{ds.file}' has 0 callers "
+                            f"across the repository and 0 internal references."
+                        ),
+                        hint=(
+                            f"Remove unused export '{ds.symbol}' or wire it into an active caller / barrel."
+                        ),
+                        fingerprint=make_fingerprint("DEAD001", "quality", ds.file, ds.symbol),
+                        metadata={"kind": ds.kind, "reason": ds.reason},
+                    )
+                )
+    finally:
+        # Shut down shared worker pool when owned by this call (never leak on exceptions)
+        if preloaded_cache is None:
+            gcache.close()
+
+    # Prune stale file entries on full-repo runs & persist per-file SHA-256 gate cache
+    if scoped_list is None:
+        gcache.prune(known_files)
+    gcache.save()
 
     # 11. Deduplicate by fingerprint & sort deterministically
     deduped_map: dict[str, QualityGateFinding] = {}
@@ -5907,43 +6624,41 @@ def run_quality_gates(
     for f in sorted_findings:
         findings_by_family[f.family] = findings_by_family.get(f.family, 0) + 1
 
-    threshold_breached = False
-    if min_diff_coverage is not None and diff_sym_cov is not None and diff_sym_cov + 1e-9 < min_diff_coverage:
-        threshold_breached = True
-    if min_impact_coverage is not None and impact_cov is not None and impact_cov + 1e-9 < min_impact_coverage:
-        threshold_breached = True
-
-    has_errors = any(f.severity == "error" for f in sorted_findings)
-    has_warnings_or_errors = any(f.severity in ("error", "warning") for f in sorted_findings)
-    has_blocked_rule = bool(norm_block_rules) and any(
-        f.rule_id.upper() in norm_block_rules and f.severity != "info"
-        for f in sorted_findings
+    status, exit_code = _derive_policy_status(
+        sorted_findings,
+        diff_sym_cov,
+        impact_cov,
+        min_diff_coverage=min_diff_coverage,
+        min_impact_coverage=min_impact_coverage,
+        strict=strict,
+        norm_fail_on=norm_fail_on,
+        norm_block_rules=norm_block_rules,
     )
-
-    enforce_policy = strict or (norm_fail_on is not None) or bool(norm_block_rules)
-    policy_failed = (
-        (enforce_policy and threshold_breached)
-        or (strict and len(sorted_findings) > 0)
-        or (norm_fail_on == "error" and has_errors)
-        or (norm_fail_on == "warning" and has_warnings_or_errors)
-        or has_blocked_rule
-    )
-
-    if norm_block_rules and not strict and norm_fail_on is None:
-        if policy_failed:
-            status = "fail"
-        elif sorted_findings:
-            status = "warn"
-        else:
-            status = "pass"
-    elif threshold_breached or has_errors or policy_failed:
-        status = "fail"
-    elif sorted_findings:
-        status = "warn"
-    else:
-        status = "pass"
-
-    exit_code = 1 if policy_failed else 0
+    if full_snap_opts_key is not None:
+        _gate_cache.save_verified_snapshot(
+            abs_root,
+            full_snap_opts_key,
+            gcache,
+            checked_files,
+            {
+                "status": status,
+                "checked_files": list(checked_files),
+                "diff_symbol_coverage": diff_sym_cov,
+                "impact_surface_coverage": impact_cov,
+                "blast_radius_direct": blast_direct,
+                "blast_radius_transitive": blast_transitive,
+                "findings_by_family": findings_by_family,
+                "exit_code": exit_code,
+                "findings": [
+                    [
+                        f.rule_id, f.family, f.severity, f.file, f.line, f.end_line,
+                        f.symbol, f.message, f.hint, f.fingerprint, dict(f.metadata),
+                    ]
+                    for f in sorted_findings
+                ],
+            },
+            merkle_tree=current_merkle,
+        )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     return QualityGateResult(

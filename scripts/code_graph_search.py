@@ -710,6 +710,7 @@ class CodeGraph:
         self._variables: Optional[dict[str, list[EntityFact]]] = None
         self._uses_header = ""
         self._use_pairs: Optional[dict[str, set[str]]] = None
+        self._use_modules_by_target: Optional[dict[str, set[str]]] = None
         self._names_used: Optional[dict[tuple[str, str], tuple[str, ...]]] = None
         self._unloaded_imports: list[str] = []
         self._includes: Optional[dict[str, set[str]]] = None
@@ -781,6 +782,7 @@ class CodeGraph:
         self._variables = None
         self._uses_header = ""
         self._use_pairs = None
+        self._use_modules_by_target = None
         self._names_used = None
         self._unloaded_imports = []
         self._includes = None
@@ -1163,6 +1165,10 @@ class CodeGraph:
                 return lines
             self._symbol_lines = []
             self._uses_file_read = False
+            self._use_pairs = None
+            self._use_modules_by_target = None
+            self._names_used = None
+            self._variables = None
             lines = self._use_lines()
         return lines
 
@@ -1213,7 +1219,11 @@ class CodeGraph:
             for line in self._use_lines():
                 if line.startswith("(use "):
                     parts = line.rstrip(")").split(" ", 3)
-                    module, _, name = parts[2].partition("::")
+                    if len(parts) < 3:
+                        continue
+                    module, sep, name = parts[2].partition("::")
+                    if not sep:
+                        continue
                     found.setdefault(f"{self.pmap.get(module, module)}::{name}", set()).add(
                         self.pmap.get(parts[1], parts[1]))
             self._use_pairs = found
@@ -1306,6 +1316,18 @@ class CodeGraph:
                 if match:
                     sites.append((source, int(match.group(1)), int(match.group(2)), _USE_KINDS.get(match.group(3), "reference")))
         return found
+
+    @property
+    def use_modules_by_target(self) -> dict[str, set[str]]:
+        """module::name -> set of source modules using it, without requiring position fill.
+
+        Delegates to `use_pairs` (which reads `(use <module> <target> ...)` directly from
+        `_use_lines()`), avoiding a full `write_use_positions` tree-sitter re-walk when
+        only module-level reference counts are needed (e.g. `wingbox dead` / `DEAD001`).
+        """
+        if self._use_modules_by_target is None:
+            self._use_modules_by_target = self.use_pairs
+        return self._use_modules_by_target
 
     @property
     def uses_by_target(self) -> dict[str, list[UseSite]]:

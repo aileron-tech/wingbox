@@ -40,6 +40,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
@@ -74,7 +75,7 @@ MAX_DEPTH = 50
 
 FIRST_BUILD_WAIT_SECONDS = 45   # below the usual 60 s tool-call limit of MCP clients
 
-USAGE = """usage: wingbox mcp [--root DIR] [--build-missing]
+USAGE = """usage: wingbox mcp [--root DIR] [--build-missing] [--watch] [--watch-interval MS]
        wingbox mcp --http [--root DIR] [--host ADDRESS] [--port N] ...
 
 Run the Wingbox MCP server on stdio for the project that holds DIR (default:
@@ -82,8 +83,10 @@ the current directory): the nearest folder at or above DIR with a code graph,
 as every wingbox command finds it. DIR is where that search starts, not a
 boundary; the first log line names the project that is served. With
 --build-missing it builds the code graph of the repository of DIR in the
-background when there is none. An MCP client starts this command; see the
-README section "Use from an MCP client".
+background when there is none. With --watch it monitors the workspace Merkle
+tree in the background so `quality_gate` answers from an already-warm in-memory
+session (re-evaluating only changed files and their 1-hop dependents). An MCP
+client starts this command; see the README section "Use from an MCP client".
 
 With --http the server is reached over HTTP instead, from this or another
 machine. That transport is the separate package wingbox-http
@@ -231,6 +234,13 @@ class Server:
     _cache_key: Optional[tuple[str, int, int]] = None
     _cache_graph: Any = None
     _search: Any = field(default=None, repr=False)
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    _gate_session: Any = field(default=None, repr=False)
+    _gate_session_root: str = ""
+    _watch_checks: Optional[tuple[str, ...]] = field(default=None, repr=False)
+    _watch_depth: int = field(default=2, repr=False)
+    _watch_stop: Optional[threading.Event] = field(default=None, repr=False)
+    _watch_thread: Optional[threading.Thread] = field(default=None, repr=False)
 
     def search(self) -> Any:
         if self._search is None:
@@ -249,19 +259,20 @@ class Server:
         Nothing is built in a folder that is in no source repository (an app may start the server in the
         home folder). Two servers started together build once: the first takes the first-build lock, the
         other waits for its graph; a `wingbox build` already running is waited for the same way."""
-        if freshness.find_project(self.root) is not None:
-            return
-        from pathlib import Path
+        with self._lock:
+            if freshness.find_project(self.root) is not None:
+                return
+            from pathlib import Path
 
-        from wingbox import hook
+            from wingbox import hook
 
-        repository = hook.source_repository(self.root, str(Path.home()))
-        if repository is None:
-            self._no_repository = True
-            return
-        self._repository = repository
-        self._first_build_started = time.monotonic()
-        self._try_first_build()
+            repository = hook.source_repository(self.root, str(Path.home()))
+            if repository is None:
+                self._no_repository = True
+                return
+            self._repository = repository
+            self._first_build_started = time.monotonic()
+            self._try_first_build()
 
     def _try_first_build(self) -> bool:
         """Start the first build unless another one runs; True when one was started here."""
@@ -334,34 +345,117 @@ class Server:
 
     def stop_first_build(self) -> None:
         """When the client closes the server: stop a first build still running (the next start begins again)."""
-        if self._first_build is not None and self._first_build.poll() is None:
-            self._first_build.terminate()
-            self._first_build.wait()
+        with self._lock:
+            if self._first_build is not None and self._first_build.poll() is None:
+                self._first_build.terminate()
+                self._first_build.wait()
+            self._first_build = None
+            if self._first_build_lock is not None:
+                self._first_build_lock.close()
+                self._first_build_lock = None
+
+    def gate_session(self) -> Any:
+        """Return the in-memory Merkle-backed RealtimeGateSession for the served project."""
+        project = self.project()
+        with self._lock:
+            if self._gate_session is None or self._gate_session_root != project:
+                gate_watch = cli.load_script("gate_watch")
+                self._gate_session = gate_watch.RealtimeGateSession(project)
+                self._gate_session_root = project
+            return self._gate_session
+
+    def start_watch(self, interval_ms: int = 500) -> None:
+        """Start a background Merkle watcher that keeps graph and quality gates warm in memory."""
+        with self._lock:
+            if self._watch_thread is not None and self._watch_thread.is_alive():
+                return
+            stop_ev = threading.Event()
+            self._watch_stop = stop_ev
+            interval_sec = max(0.05, float(interval_ms) / 1000.0)
+
+            def _loop() -> None:
+                warmed = False
+                while not stop_ev.is_set():
+                    with self._lock:
+                        if stop_ev.is_set():
+                            break
+                        try:
+                            project = freshness.find_project(self.root)
+                            if project is not None:
+                                session = self.gate_session()
+                                watch_checks = (
+                                    list(self._watch_checks) if self._watch_checks is not None else None
+                                )
+                                watch_depth = self._watch_depth
+                                if not warmed:
+                                    ready = self.graph()
+                                    if isinstance(ready, GraphReady):
+                                        session.evaluate(
+                                            preloaded_graph=ready.graph,
+                                            checks=watch_checks,
+                                            depth=watch_depth,
+                                            use_cache=True,
+                                        )
+                                        warmed = True
+                                else:
+                                    next_tree, diff = session.check_merkle()
+                                    if diff.added or diff.modified or diff.deleted:
+                                        ready = self.graph()
+                                        if isinstance(ready, GraphReady):
+                                            # Re-check tree after graph refresh in case .wingbox/index.sexp changed
+                                            next_tree, _ = session.check_merkle()
+                                            session.evaluate(
+                                                preloaded_graph=ready.graph,
+                                                checks=watch_checks,
+                                                depth=watch_depth,
+                                                use_cache=True,
+                                                precomputed_tree=next_tree,
+                                            )
+                        except Exception as err:
+                            print(f"[wingbox] watch background cycle failed: {err!r}", file=sys.stderr)
+                    stop_ev.wait(interval_sec)
+
+            thread = threading.Thread(target=_loop, name="wingbox-mcp-watch", daemon=True)
+            self._watch_thread = thread
+            thread.start()
+
+    def stop_watch(self) -> None:
+        """Stop the background Merkle watcher if running."""
+        with self._lock:
+            stop_ev = self._watch_stop
+            thread = self._watch_thread
+            self._watch_stop = None
+            self._watch_thread = None
+        if stop_ev is not None:
+            stop_ev.set()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
 
     def graph(self) -> GraphResult:
-        waiting = self.first_build_message()
-        if waiting is not None:
-            return GraphMissing(waiting)
-        project = freshness.find_project(self.root)
-        if project is None:
-            return GraphMissing(
-                _no_repository(self.root) or f"No .wingbox/ in {self.root} or its parents: call the `build_graph` tool first."
-            )
-        path = freshness.graph_path(project)
-        fresh = freshness.ensure_graph_fresh(project, freshness.refresh_wait())
-        try:
-            status = os.stat(path)
-        except OSError as error:
-            return GraphMissing(f"Cannot read the code graph {path}: {error}. Call the `build_graph` tool.")
-        key = (path, status.st_mtime_ns, status.st_size)
-        if key != self._cache_key:
-            search = self.search()
-            graph = search.CodeGraph()
-            loaded = graph.load(path, project)
-            if isinstance(loaded, search.MapLoadErr):
-                return GraphMissing(f"Cannot read the code graph {path}: {loaded.error}. Call the `build_graph` tool.")
-            self._cache_key, self._cache_graph = key, graph
-        return GraphReady(self._cache_graph, path, freshness.notes(fresh, project), freshness.known_stale(fresh))
+        with self._lock:
+            waiting = self.first_build_message()
+            if waiting is not None:
+                return GraphMissing(waiting)
+            project = freshness.find_project(self.root)
+            if project is None:
+                return GraphMissing(
+                    _no_repository(self.root) or f"No .wingbox/ in {self.root} or its parents: call the `build_graph` tool first."
+                )
+            path = freshness.graph_path(project)
+            fresh = freshness.ensure_graph_fresh(project, freshness.refresh_wait())
+            try:
+                status = os.stat(path)
+            except OSError as error:
+                return GraphMissing(f"Cannot read the code graph {path}: {error}. Call the `build_graph` tool.")
+            key = (path, status.st_mtime_ns, status.st_size)
+            if key != self._cache_key:
+                search = self.search()
+                graph = search.CodeGraph()
+                loaded = graph.load(path, project)
+                if isinstance(loaded, search.MapLoadErr):
+                    return GraphMissing(f"Cannot read the code graph {path}: {loaded.error}. Call the `build_graph` tool.")
+                self._cache_key, self._cache_graph = key, graph
+            return GraphReady(self._cache_graph, path, freshness.notes(fresh, project), freshness.known_stale(fresh))
 
 
 def _no_repository(root: str) -> Optional[str]:
@@ -409,10 +503,11 @@ def _query(
     problem = search._validate_cli_command(argv)
     if problem is not None:
         return ToolAnswer((f"(error invalid-argument {search._q(problem)})",), is_error=True)
-    ready = server.graph()
-    if isinstance(ready, GraphMissing):
-        return ToolAnswer((ready.message,), is_error=True)
-    _value, out, err = _captured(lambda: command(search, ready))
+    with server._lock:
+        ready = server.graph()
+        if isinstance(ready, GraphMissing):
+            return ToolAnswer((ready.message,), is_error=True)
+        _value, out, err = _captured(lambda: command(search, ready))
     text = (ready.warning + "\n" if ready.warning else "") + out + ("\n" + err if err.strip() else "")
     answer = _answer(text if not capped else cap_answer(text.strip("\n"), show_all))
     # A note before the answer (a stale graph, a skipped language) must not hide that the answer is an error.
@@ -420,21 +515,22 @@ def _query(
 
 
 def _run_build(server: Server, arguments: dict[str, Any]) -> ToolAnswer:
-    waiting = server.first_build_message()
-    if waiting is not None:
-        return ToolAnswer((waiting,), is_error=True)
-    project = freshness.find_project(server.root)
-    if project is None:
-        # The check of the first build (start_first_build): this tool maps no folder that is in no repository.
-        nothing = _no_repository(server.root)
-        if nothing is not None:
-            return ToolAnswer((nothing,), is_error=True)
-    argv = ["build", project or server.root]
-    if arguments.get("full"):
-        argv.append("--full")
-    for name in arguments.get("exclude_dirs", []):
-        argv.extend(["--exclude-dir", name])
-    status, out, err = _captured(lambda: cli.main(argv))
+    with server._lock:
+        waiting = server.first_build_message()
+        if waiting is not None:
+            return ToolAnswer((waiting,), is_error=True)
+        project = freshness.find_project(server.root)
+        if project is None:
+            # The check of the first build (start_first_build): this tool maps no folder that is in no repository.
+            nothing = _no_repository(server.root)
+            if nothing is not None:
+                return ToolAnswer((nothing,), is_error=True)
+        argv = ["build", project or server.root]
+        if arguments.get("full"):
+            argv.append("--full")
+        for name in arguments.get("exclude_dirs", []):
+            argv.extend(["--exclude-dir", name])
+        status, out, err = _captured(lambda: cli.main(argv))
     log_tail = [line for line in err.splitlines() if line.strip()][-BUILD_LOG_TAIL:]
     text = "\n".join(log_tail + [line for line in out.splitlines() if line.strip()])
     if status != 0:
@@ -616,19 +712,37 @@ def _run_quality_gate(server: Server, arguments: dict[str, Any]) -> ToolAnswer:
     depth = int(arguments.get("depth", 2))
     files = list(arguments["files"]) if "files" in arguments else None
 
-    result = gates.run_quality_gates(
-        project,
-        files=files,
-        diff_ref=diff_ref,
-        checks=checks,
-        from_reports=from_reports,
-        depth=depth,
-        strict=strict,
-        fail_on=fail_on,
-        block_rules=block_rules or None,
-        no_refresh=True,
-        cwd=server.root,
-    )
+    if files is None and diff_ref is None and not from_reports:
+        with server._lock:
+            server._watch_checks = tuple(checks) if checks is not None else None
+            server._watch_depth = depth
+            update = server.gate_session().evaluate(
+                preloaded_graph=ready.graph,
+                checks=checks,
+                depth=depth,
+                strict=strict,
+                fail_on=fail_on,
+                block_rules=block_rules or None,
+                cwd=server.root,
+                use_cache=True,
+            )
+            result = update.result
+    else:
+        with server._lock:
+            result = gates.run_quality_gates(
+                project,
+                files=files,
+                diff_ref=diff_ref,
+                checks=checks,
+                from_reports=from_reports,
+                depth=depth,
+                strict=strict,
+                fail_on=fail_on,
+                block_rules=block_rules or None,
+                no_refresh=True,
+                cwd=server.root,
+                preloaded_graph=ready.graph,
+            )
     rendered = formats.format_gate_result(
         result,
         fmt,
@@ -917,7 +1031,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "quality_gate",
         "Evaluates deterministic code-graph quality gates across architecture, 3-surface contracts, "
-        "impact-surface coverage, wiring, change risk, test integrity, security, and infrastructure. Use it before committing "
+        "impact-surface coverage, wiring, change risk, test integrity, security, infrastructure, and code quality. Use it before committing "
         "or opening a pull request to verify changed code offline. For architecture rules alone use "
         "`check_boundaries`; for a file's dependents use `analyze_impact`. Pass `diff_ref` to inspect a git "
         "diff or `files` for explicit paths, `checks` to select rule families, `from_reports` to include "
@@ -934,7 +1048,7 @@ TOOLS: tuple[Tool, ...] = (
             "checks": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
-                "description": "Gate families to run: arch, surfaces, coverage, wiring, risk, test-integrity, security, infra.",
+                "description": "Gate families to run: arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality.",
             },
             "from_reports": {
                 "type": "array",
@@ -1178,22 +1292,60 @@ def serve(server: Server, source: IO[bytes], sink: IO[bytes]) -> int:
 # ---------------------------------------------------------------------------
 
 
-def parse_root(args: list[str], cwd: str) -> tuple[Optional[str], Optional[str]]:
-    """(root, error) from the arguments of `wingbox mcp`."""
+@dataclass(frozen=True)
+class _McpOptions:
+    root: str
+    build_missing: bool = False
+    watch: bool = False
+    watch_interval: int = 500
+
+
+def parse_args(args: list[str], cwd: str) -> tuple[Optional[_McpOptions], Optional[str]]:
+    """(options, error) from the arguments of `wingbox mcp`."""
     root = cwd
+    build_missing = False
+    watch = False
+    watch_interval = 500
     index = 0
     while index < len(args):
-        if args[index] == "--build-missing":
+        tok = args[index]
+        if tok == "--build-missing":
+            build_missing = True
             index += 1
             continue
-        if args[index] == "--root" and index + 1 < len(args):
+        if tok == "--watch":
+            watch = True
+            index += 1
+            continue
+        if tok == "--watch-interval" and index + 1 < len(args):
+            try:
+                val = int(args[index + 1])
+            except ValueError:
+                return None, f"invalid --watch-interval: {args[index + 1]}"
+            if val < 50:
+                return None, f"--watch-interval must be >= 50 ms (got {val})"
+            watch_interval = val
+            index += 2
+            continue
+        if tok == "--root" and index + 1 < len(args):
             root = os.path.normpath(os.path.join(cwd, args[index + 1]))
             index += 2
             continue
-        return None, f"unknown argument: {args[index]}"
+        return None, f"unknown argument: {tok}"
     if not os.path.isdir(root):
         return None, f"--root is not a directory: {root}"
-    return os.path.realpath(root), None
+    return _McpOptions(
+        root=os.path.realpath(root),
+        build_missing=build_missing,
+        watch=watch,
+        watch_interval=watch_interval,
+    ), None
+
+
+def parse_root(args: list[str], cwd: str) -> tuple[Optional[str], Optional[str]]:
+    """(root, error) from the arguments of `wingbox mcp`."""
+    opts, problem = parse_args(args, cwd)
+    return (opts.root, None) if opts is not None else (None, problem)
 
 
 def _http_main(args: list[str], cwd: str) -> int:
@@ -1216,8 +1368,8 @@ def main(args: list[str], cwd: str) -> int:
     if any(argument in ("-h", "--help") for argument in args):
         print(USAGE)
         return 0
-    root, problem = parse_root(args, cwd)
-    if root is None:
+    opts, problem = parse_args(args, cwd)
+    if opts is None:
         print(f"[wingbox] ERROR: {problem}\n{USAGE}", file=sys.stderr)
         return 2
     # stdout carries protocol messages only: keep a private handle on it and point
@@ -1226,14 +1378,17 @@ def main(args: list[str], cwd: str) -> int:
     protocol = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     sys.stdout = sys.stderr
-    server = Server(root)
+    server = Server(opts.root)
     try:
-        if "--build-missing" in args:
+        if opts.build_missing:
             server.start_first_build()
+        if opts.watch:
+            server.start_watch(interval_ms=opts.watch_interval)
         print(f"[wingbox] MCP server {cli._version()} on stdio for {serving(server)}", file=sys.stderr)
         return serve(server, sys.stdin.buffer, protocol)
     except KeyboardInterrupt:
         return 0
     finally:
+        server.stop_watch()
         server.stop_first_build()
         protocol.close()

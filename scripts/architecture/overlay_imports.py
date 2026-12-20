@@ -103,6 +103,45 @@ _C_STDLIB_HEADERS: frozenset[str] = frozenset(
 _CHAR_LITERAL_RE = re.compile(
     r"'(?:[^'\\\n]|\\(?:u\{[0-9a-fA-F_]{1,6}\}|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|[0-7]{1,3}|[^\n]))'"
 )
+_NON_NEWLINE_RE = re.compile(r"[^\n]+")
+_STRIP_COMMENT_REGEX_CACHE: dict[tuple[bool, bool, bool, bool], re.Pattern[str]] = {}
+
+
+def _get_strip_comment_regex(
+    single_quote_char_literal: bool,
+    backtick_escapes: bool,
+    rust_raw_strings: bool,
+    hash_comments: bool,
+) -> re.Pattern[str]:
+    key = (single_quote_char_literal, backtick_escapes, rust_raw_strings, hash_comments)
+    cached = _STRIP_COMMENT_REGEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    parts: list[str] = []
+    if rust_raw_strings:
+        parts.append(r'(?<![A-Za-z0-9_])[bc]?r(#*)"[\s\S]*?(?:"\1|$)')
+    parts.append(r'"(?:\\[\s\S]|[^"\\])*(?:"|$)')
+    if backtick_escapes:
+        parts.append(r'`(?:\\[\s\S]|[^`\\])*(?:`|$)')
+    else:
+        parts.append(r'`[^`]*(?:`|$)')
+    if single_quote_char_literal:
+        parts.append(_CHAR_LITERAL_RE.pattern)
+    else:
+        parts.append(r"'(?:\\[\s\S]|[^'\\])*(?:'|$)")
+    parts.append(r"(?P<line_cmt>//[^\n]*)")
+    parts.append(r"(?P<blk_cmt>/\*[\s\S]*?(?:\*/|$))")
+    if hash_comments:
+        parts.append(r"(?P<hash_cmt>#(?!\[)[^\n]*)")
+    compiled = re.compile("|".join(parts))
+    _STRIP_COMMENT_REGEX_CACHE[key] = compiled
+    return compiled
+
+
+def _blank_block_comment(tok: str) -> str:
+    if "\n" not in tok:
+        return " " * len(tok)
+    return _NON_NEWLINE_RE.sub(lambda m: " " * (m.end() - m.start()), tok)
 
 
 def strip_c_comments_preserve_lines(
@@ -114,105 +153,25 @@ def strip_c_comments_preserve_lines(
     hash_comments: bool = False,
 ) -> str:
     """Replace comments with spaces while keeping line/col offsets exact."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_str: Optional[str] = None
-    while i < n:
-        ch = text[i]
-        if in_str is not None:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n and (in_str != "`" or backtick_escapes):
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == in_str:
-                in_str = None
-            i += 1
-            continue
+    if not text:
+        return text
+    if "//" not in text and "/*" not in text and (not hash_comments or "#" not in text):
+        return text
+    pattern = _get_strip_comment_regex(
+        single_quote_char_literal, backtick_escapes, rust_raw_strings, hash_comments
+    )
 
-        # Rust raw string literals: r"...", r#"..."#, br#"..."#, cr#"..."#
-        if rust_raw_strings and ch in ("r", "b", "c"):
-            prev_is_ident = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
-            if not prev_is_ident:
-                j = i
-                if ch in ("b", "c") and j + 1 < n and text[j + 1] == "r":
-                    j += 1
-                if text[j] == "r":
-                    k = j + 1
-                    while k < n and text[k] == "#":
-                        k += 1
-                    if k < n and text[k] == '"':
-                        hashes = k - (j + 1)
-                        closing = '"' + ("#" * hashes)
-                        end_idx = text.find(closing, k + 1)
-                        if end_idx != -1:
-                            end_idx += len(closing)
-                            out.append(text[i:end_idx])
-                            i = end_idx
-                            continue
-                        out.append(text[i:])
-                        break
+    def _replace(match: re.Match[str]) -> str:
+        if match.group("line_cmt") is not None:
+            return " " * (match.end() - match.start())
+        blk = match.group("blk_cmt")
+        if blk is not None:
+            return _blank_block_comment(blk)
+        if hash_comments and match.group("hash_cmt") is not None:
+            return " " * (match.end() - match.start())
+        return match.group(0)
 
-        if ch == '"':
-            in_str = '"'
-            out.append(ch)
-            i += 1
-            continue
-
-        if ch == "`":
-            in_str = "`"
-            out.append(ch)
-            i += 1
-            continue
-
-        if ch == "'":
-            if single_quote_char_literal:
-                m_char = _CHAR_LITERAL_RE.match(text, i)
-                if m_char is not None:
-                    out.append(m_char.group(0))
-                    i = m_char.end()
-                    continue
-                # Lifetime ('a, 'static) or digit separator (1'000): emit verbatim
-                out.append(ch)
-                i += 1
-                continue
-            in_str = "'"
-            out.append(ch)
-            i += 1
-            continue
-
-        if ch == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-
-        if ch == "/" and i + 1 < n and text[i + 1] == "*":
-            out.append("  ")
-            i += 2
-            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                out.append("  ")
-                i += 2
-            continue
-
-        if hash_comments and ch == "#":
-            # In PHP, #[Attribute] is not a comment
-            if i + 1 < n and text[i + 1] == "[":
-                out.append(ch)
-                i += 1
-                continue
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    return pattern.sub(_replace, text)
 
 
 def _line_col_at(text: str, offset: int) -> tuple[int, int]:

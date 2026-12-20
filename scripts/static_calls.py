@@ -300,49 +300,41 @@ def infer_entity_end_line(
     return start_line
 
 
-def compute_module_spans(
-    g: _cgs.CodeGraph,
-    root: str,
+def compute_module_spans_from_data(
     module_id: str,
-    file_cache: dict[str, Optional[list[str]]],
-    span_cache: dict[str, tuple[EntitySpan, ...]],
+    rel_path: str,
+    lang: str,
+    lines: Sequence[str],
+    entities: Sequence[tuple[str, str, int]],
+    exports_set: frozenset[str] | set[str],
+    stripped_lines: Optional[Sequence[str]] = None,
 ) -> tuple[EntitySpan, ...]:
-    """Compute sorted entity line spans for one module (including anonymous default-export functions)."""
-    if module_id in span_cache:
-        return span_cache[module_id]
-    entities = sorted(g.entities.get(module_id, ()), key=lambda e: (e.line, e.name))
-
-    abs_path = _abs_file(g, root, module_id)
-    rel_path = _rel_file(abs_path, root)
-    lang = g.module_lang(module_id)
-    lines = _read_lines_cached(abs_path, file_cache) or []
-    exports_set = set(g.exports.get(module_id, ()))
+    """Pure entity span computation from already-loaded lines and `(name, kind, line)` tuples."""
+    sorted_entities = sorted(entities, key=lambda e: (e[2], e[0]))
     stem = module_id.rsplit("/", 1)[-1]
-
     spans: list[EntitySpan] = []
-    entity_lines = {e.line for e in entities}
-    stripped_lines: Optional[list[str]] = (
-        _dispatch_roots._strip_comments_and_strings("\n".join(lines), language=lang).splitlines()
-        if lines and lang.lower() not in _INDENT_LANGS
-        else None
-    )
-    for idx, ent in enumerate(entities):
-        next_line = entities[idx + 1].line if idx + 1 < len(entities) else (len(lines) + 1)
+    entity_lines = {e[2] for e in sorted_entities}
+    if stripped_lines is None and lines and lang.lower() not in _INDENT_LANGS:
+        stripped_lines = _dispatch_roots._strip_comments_and_strings(
+            "\n".join(lines), language=lang
+        ).splitlines()
+    for idx, (ename, ekind, eline) in enumerate(sorted_entities):
+        next_line = sorted_entities[idx + 1][2] if idx + 1 < len(sorted_entities) else (len(lines) + 1)
         end_line = (
-            infer_entity_end_line(lines, ent.line, lang, next_line, stripped_lines=stripped_lines)
+            infer_entity_end_line(lines, eline, lang, next_line, stripped_lines=stripped_lines)
             if lines
-            else ent.line
+            else eline
         )
         spans.append(
             EntitySpan(
                 module=module_id,
-                name=ent.name,
-                kind=ent.kind,
-                start_line=ent.line,
-                end_line=max(ent.line, end_line),
+                name=ename,
+                kind=ekind,
+                start_line=eline,
+                end_line=max(eline, end_line),
                 file=rel_path,
                 lang=lang,
-                exported=(ent.name in exports_set),
+                exported=(ename in exports_set),
             )
         )
 
@@ -352,7 +344,7 @@ def compute_module_spans(
             if line_no in entity_lines:
                 continue
             if _DEFAULT_EXPORT_FN_RE.match(raw_line):
-                next_line = min((e.line for e in entities if e.line > line_no), default=len(lines) + 1)
+                next_line = min((e[2] for e in sorted_entities if e[2] > line_no), default=len(lines) + 1)
                 end_line = infer_entity_end_line(
                     lines, line_no, lang, next_line, stripped_lines=stripped_lines
                 )
@@ -371,7 +363,26 @@ def compute_module_spans(
                 break
 
     spans.sort(key=lambda s: (s.start_line, s.name))
-    result = tuple(spans)
+    return tuple(spans)
+
+
+def compute_module_spans(
+    g: _cgs.CodeGraph,
+    root: str,
+    module_id: str,
+    file_cache: dict[str, Optional[list[str]]],
+    span_cache: dict[str, tuple[EntitySpan, ...]],
+) -> tuple[EntitySpan, ...]:
+    """Compute sorted entity line spans for one module (including anonymous default-export functions)."""
+    if module_id in span_cache:
+        return span_cache[module_id]
+    entities = [(e.name, e.kind, e.line) for e in g.entities.get(module_id, ())]
+    abs_path = _abs_file(g, root, module_id)
+    rel_path = _rel_file(abs_path, root)
+    lang = g.module_lang(module_id)
+    lines = _read_lines_cached(abs_path, file_cache) or []
+    exports_set = set(g.exports.get(module_id, ()))
+    result = compute_module_spans_from_data(module_id, rel_path, lang, lines, entities, exports_set)
     span_cache[module_id] = result
     return result
 

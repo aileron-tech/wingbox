@@ -36,6 +36,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -92,6 +93,53 @@ def bin_folder(environment: Path) -> Path:
     return environment / ("Scripts" if WINDOWS else "bin")
 
 
+def _path_is_trusted_for_pipx(executable: str) -> bool:
+    """On POSIX, pipx refuses to upgrade a venv whose resolved interpreter or any ancestor
+    directory is group- or world-writable (e.g. macOS GitHub runners'
+    /Library/Frameworks/Python.framework/Versions which is g+w root:wheel)."""
+    if WINDOWS:
+        return True
+    path = Path(os.path.realpath(executable))
+    for candidate in (path, *path.parents):
+        try:
+            mode = os.stat(candidate).st_mode
+        except OSError:
+            return False
+        if mode & stat.S_ISVTX:
+            continue
+        if mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return False
+    return True
+
+
+def _pipx_python(work: Path, env: dict[str, str]) -> str:
+    """Return a Python interpreter whose resolved path pipx trusts for `pipx upgrade`."""
+    if _path_is_trusted_for_pipx(sys.executable):
+        return sys.executable
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    existing = run(
+        ["uv", "python", "find", "--no-project", "--python-preference", "only-managed", version],
+        dict(os.environ),
+        work,
+    )
+    if existing.returncode == 0:
+        lines = [line.strip() for line in existing.stdout.splitlines() if line.strip()]
+        if lines and _path_is_trusted_for_pipx(lines[-1]):
+            return lines[-1]
+    install_dir = work / "uv-python"
+    uv_env = {**env, "UV_PYTHON_INSTALL_DIR": str(install_dir)}
+    must(["uv", "python", "install", "--install-dir", str(install_dir), version], uv_env, work)
+    found_out = must(
+        ["uv", "python", "find", "--no-project", "--python-preference", "only-managed", version],
+        uv_env,
+        work,
+    )
+    lines = [line.strip() for line in found_out.splitlines() if line.strip()]
+    if not lines or not _path_is_trusted_for_pipx(lines[-1]):
+        raise Failed(f"could not obtain a pipx-trusted Python {version} (got {found_out!r})")
+    return lines[-1]
+
+
 def install_cases(names: list[str], work: Path, env: dict[str, str]) -> list[Case]:
     """Install version 98.0.0 each way; the package source holds no other version of the checkout yet."""
     python = sys.executable
@@ -110,7 +158,9 @@ def install_cases(names: list[str], work: Path, env: dict[str, str]) -> list[Cas
         must([str(bin_folder(venv) / ("python.exe" if WINDOWS else "python")), "-m", "pip", "install", "wingbox"], env, work)
         cases.append(Case("pip", bin_folder(venv) / PROGRAM))
     if "pipx" in names:
-        must(["pipx", "install", "--python", python, "wingbox"], env, work)
+        pipx_py = _pipx_python(work, env)
+        env["PIPX_DEFAULT_PYTHON"] = pipx_py
+        must(["pipx", "install", "--python", pipx_py, "wingbox"], env, work)
         cases.append(Case("pipx", Path(env["PIPX_BIN_DIR"]) / PROGRAM))
     return cases
 

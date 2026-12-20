@@ -488,6 +488,106 @@ def _js_external_pkg(spec: str) -> Optional[str]:
     return s.split("/", 1)[0]
 
 
+def _scan_manifest_file(
+    abs_root: str,
+    rel: str,
+    ext: str,
+    content: str,
+    m: RepoManifests,
+    py_stdlib: frozenset[str],
+) -> list[list[Any]]:
+    """Pure single-file RISK006 scanner returning JSON-serializable rows."""
+    file_rows: list[list[Any]] = []
+    abs_path = os.path.join(abs_root, rel)
+
+    if ext in _PY_EXTS and m.has_python_manifest:
+        seen_pkgs: set[str] = set()
+        for mod_name, line_no in _python_unconditional_imports(content):
+            low = mod_name.lower()
+            if low in seen_pkgs or low in py_stdlib or low in m.python_local_roots or low in m.python_declared:
+                continue
+            parent_dir = os.path.dirname(abs_path)
+            if (
+                os.path.isfile(os.path.join(parent_dir, f"{mod_name}.py"))
+                or os.path.isdir(os.path.join(parent_dir, mod_name))
+            ):
+                continue
+            seen_pkgs.add(low)
+            msg = (
+                f"Undeclared Python dependency '{mod_name}' imported in '{rel}' is not listed "
+                f"in pyproject.toml or requirements*.txt (will fail with ModuleNotFoundError in clean CI)."
+            )
+            hint = (
+                f"Declare '{mod_name}' in pyproject.toml / requirements.txt or replace it with "
+                f"a Python standard-library equivalent (e.g. unittest instead of pytest)."
+            )
+            file_rows.append(["python", mod_name, line_no, msg, hint])
+    elif ext in _JS_EXTS and m.has_js_manifest:
+        seen_pkgs = set()
+        scrubbed = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda mt: "\n" * mt.group(0).count("\n"), content)
+        for match in _JS_IMPORT_RE.finditer(scrubbed):
+            spec = match.group(2)
+            if any(spec == p or spec.startswith(p + "/") for p in m.js_alias_prefixes):
+                continue
+            pkg = _js_external_pkg(spec)
+            if not pkg or pkg in seen_pkgs or pkg in _NODE_BUILTINS or pkg in m.js_declared:
+                continue
+            seen_pkgs.add(pkg)
+            line_no = scrubbed.count("\n", 0, match.start()) + 1
+            msg = f"Undeclared JS/TS dependency '{pkg}' imported in '{rel}' is not listed in package.json."
+            hint = f"Add '{pkg}' to package.json dependencies/devDependencies or remove the unused import."
+            file_rows.append(["npm", pkg, line_no, msg, hint])
+    elif ext in _RS_EXTS and m.has_rust_manifest:
+        seen_pkgs = set()
+        for match in _RUST_USE_RE.finditer(content):
+            crate = match.group(1)
+            if crate in seen_pkgs or crate in _RUST_BUILTINS or crate in m.rust_declared:
+                continue
+            seen_pkgs.add(crate)
+            line_no = content.count("\n", 0, match.start()) + 1
+            msg = f"Undeclared Rust crate '{crate}' imported in '{rel}' is not listed in Cargo.toml."
+            hint = f"Add '{crate}' to Cargo.toml [dependencies] or [dev-dependencies]."
+            file_rows.append(["cargo", crate, line_no, msg, hint])
+    elif ext in _GO_EXTS and m.has_go_manifest:
+        seen_pkgs = set()
+        specs: list[tuple[str, int]] = []
+        for match in _GO_IMPORT_SINGLE_RE.finditer(content):
+            specs.append((match.group(1), content.count("\n", 0, match.start()) + 1))
+        for block in _GO_IMPORT_BLOCK_RE.finditer(content):
+            base_line = content.count("\n", 0, block.start(1)) + 1
+            for q in _GO_QUOTED_RE.finditer(block.group(1)):
+                specs.append((q.group(1), base_line + block.group(1).count("\n", 0, q.start())))
+        for imp_path, line_no in specs:
+            first_seg = imp_path.split("/", 1)[0]
+            if "." not in first_seg:
+                continue
+            if any(imp_path == mod or imp_path.startswith(mod + "/") for mod in m.go_modules):
+                continue
+            if imp_path in seen_pkgs:
+                continue
+            seen_pkgs.add(imp_path)
+            msg = f"Undeclared Go module '{imp_path}' imported in '{rel}' is not listed in go.mod."
+            hint = f"Run `go get {imp_path}` and commit the updated go.mod / go.sum."
+            file_rows.append(["go", imp_path, line_no, msg, hint])
+    return file_rows
+
+
+def _risk006_batch_worker(
+    args: tuple[str, list[tuple[str, str]], RepoManifests, frozenset[str]],
+) -> list[tuple[str, list[list[Any]]]]:
+    abs_root, items, m, py_stdlib = args
+    out: list[tuple[str, list[list[Any]]]] = []
+    for rel, ext in items:
+        abs_path = os.path.join(abs_root, rel)
+        try:
+            content = Path(abs_path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rows = _scan_manifest_file(abs_root, rel, ext, content, m, py_stdlib) if content else []
+        out.append((rel, rows))
+    return out
+
+
 def evaluate_undeclared_dependency_rules(
     *,
     abs_root: str,
@@ -496,6 +596,8 @@ def evaluate_undeclared_dependency_rules(
     make_fingerprint: Callable[..., str],
     finding_cls: type[Any],
     text_cache: Optional[dict[str, Optional[str]]] = None,
+    gate_cache: Optional[Any] = None,
+    jobs: int = 1,
 ) -> list[Any]:
     """Emit `RISK006` for external package imports missing from the repository's manifests."""
     if not candidate_files:
@@ -510,151 +612,147 @@ def evaluate_undeclared_dependency_rules(
         "pkg_resources",
     }
     cache = text_cache if text_cache is not None else {}
-    findings: list[Any] = []
+
+    use_md_cache = gate_cache is not None and gate_cache.enabled
+    manifest_sig = ""
+    if use_md_cache:
+        import hashlib
+        sig_payload = json.dumps(
+            {
+                "py_ver": list(sys.version_info[:2]),
+                "py": [m.has_python_manifest, sorted(m.python_declared), sorted(m.python_local_roots)],
+                "js": [m.has_js_manifest, sorted(m.js_declared), sorted(m.js_alias_prefixes)],
+                "rs": [m.has_rust_manifest, sorted(m.rust_declared)],
+                "go": [m.has_go_manifest, sorted(m.go_modules)],
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        manifest_sig = f"risk006:{hashlib.sha256(sig_payload).hexdigest()[:12]}"
+
+    py_dir_sig_cache: dict[str, str] = {}
+
+    def _section_key_for(rel_path: str, file_ext: str) -> str:
+        if not use_md_cache or file_ext not in _PY_EXTS:
+            return manifest_sig
+        parent_dir = os.path.dirname(os.path.join(abs_root, rel_path))
+        dsig = py_dir_sig_cache.get(parent_dir)
+        if dsig is None:
+            import hashlib
+            sibs: list[str] = []
+            try:
+                with os.scandir(parent_dir) as it:
+                    for ent in it:
+                        name = ent.name
+                        if name.endswith(".py"):
+                            sibs.append(name)
+                        else:
+                            try:
+                                if ent.is_dir():
+                                    sibs.append(name + "/")
+                            except OSError:
+                                pass
+            except OSError:
+                pass
+            sibs.sort()
+            dsig = hashlib.sha256("\0".join(sibs).encode("utf-8", errors="replace")).hexdigest()[:8]
+            py_dir_sig_cache[parent_dir] = dsig
+        return f"{manifest_sig}:{dsig}"
+
+    rows_by_rel: dict[str, list[list[Any]]] = {}
+    uncached: list[tuple[str, str]] = []
+    sha_by_rel: dict[str, Optional[str]] = {}
+    sec_key_by_rel: dict[str, str] = {}
+    ordered_rels: list[str] = []
 
     for rel in sorted(set(candidate_files)):
         ext = os.path.splitext(rel)[1].lower()
-        abs_path = os.path.join(abs_root, rel)
-        if not os.path.isfile(abs_path):
+        if not (
+            (ext in _PY_EXTS and m.has_python_manifest)
+            or (ext in _JS_EXTS and m.has_js_manifest)
+            or (ext in _RS_EXTS and m.has_rust_manifest)
+            or (ext in _GO_EXTS and m.has_go_manifest)
+        ):
             continue
-        if rel in cache:
-            content = cache[rel]
-        else:
+        ordered_rels.append(rel)
+        if use_md_cache:
+            sha = gate_cache.file_sha256(rel)
+            if sha is None:
+                continue
+            sha_by_rel[rel] = sha
+            sec_key = _section_key_for(rel, ext)
+            sec_key_by_rel[rel] = sec_key
+            cached_rows = gate_cache.get_section(rel, sha, sec_key)
+            if isinstance(cached_rows, list):
+                rows_by_rel[rel] = cached_rows
+                continue
+        uncached.append((rel, ext))
+
+    if uncached:
+        ran_parallel = False
+        if jobs > 1 and len(uncached) >= 64:
             try:
-                content = Path(abs_path).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                content = None
-            cache[rel] = content
-        if not content:
-            continue
-
-        # 1. Python
-        if ext in _PY_EXTS and m.has_python_manifest:
-            seen_pkgs: set[str] = set()
-            for mod_name, line_no in _python_unconditional_imports(content):
-                low = mod_name.lower()
-                if low in seen_pkgs or low in py_stdlib or low in m.python_local_roots or low in m.python_declared:
-                    continue
-                # Check sibling file in the same directory (e.g. `import helper` in scripts/)
-                parent_dir = os.path.dirname(abs_path)
-                if (
-                    os.path.isfile(os.path.join(parent_dir, f"{mod_name}.py"))
-                    or os.path.isdir(os.path.join(parent_dir, mod_name))
-                ):
-                    continue
-                seen_pkgs.add(low)
-                findings.append(
-                    finding_cls(
-                        rule_id="RISK006",
-                        family="risk",
-                        severity="warning",
-                        file=rel,
-                        line=line_no,
-                        end_line=line_no,
-                        symbol=mod_name,
-                        message=(
-                            f"Undeclared Python dependency '{mod_name}' imported in '{rel}' is not listed "
-                            f"in pyproject.toml or requirements*.txt (will fail with ModuleNotFoundError in clean CI)."
-                        ),
-                        hint=(
-                            f"Declare '{mod_name}' in pyproject.toml / requirements.txt or replace it with "
-                            f"a Python standard-library equivalent (e.g. unittest instead of pytest)."
-                        ),
-                        fingerprint=make_fingerprint("RISK006", "risk", rel, mod_name),
-                        metadata={"package": mod_name, "ecosystem": "python"},
-                    )
+                try:
+                    from . import gate_cache as _gc_md
+                except ImportError:
+                    import gate_cache as _gc_md  # type: ignore[no-redef]
+                chunk_count = min(len(uncached), jobs * 2)
+                chunk_size = max(1, (len(uncached) + chunk_count - 1) // chunk_count)
+                batches = [
+                    (abs_root, uncached[i : i + chunk_size], m, py_stdlib)
+                    for i in range(0, len(uncached), chunk_size)
+                ]
+                mapped_r6 = (
+                    gate_cache.map_batches(_risk006_batch_worker, batches, jobs)
+                    if gate_cache is not None and hasattr(gate_cache, "map_batches")
+                    else None
                 )
+                if mapped_r6 is None:
+                    with _gc_md.make_process_pool(jobs) as pool:
+                        mapped_r6 = list(pool.map(_risk006_batch_worker, batches))
+                for batch_res in mapped_r6:
+                    for rel, file_rows in batch_res:
+                        rows_by_rel[rel] = file_rows
+                        if use_md_cache and sha_by_rel.get(rel):
+                            gate_cache.put_section(rel, sha_by_rel[rel], sec_key_by_rel.get(rel, manifest_sig), file_rows)
+                ran_parallel = True
+            except (OSError, RuntimeError, PermissionError):
+                ran_parallel = False
 
-        # 2. JavaScript / TypeScript
-        elif ext in _JS_EXTS and m.has_js_manifest:
-            seen_pkgs = set()
-            # Strip comments so commented-out imports never trigger
-            scrubbed = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", lambda mt: "\n" * mt.group(0).count("\n"), content)
-            for match in _JS_IMPORT_RE.finditer(scrubbed):
-                spec = match.group(2)
-                if any(spec == p or spec.startswith(p + "/") for p in m.js_alias_prefixes):
+        if not ran_parallel:
+            for rel, ext in uncached:
+                abs_path = os.path.join(abs_root, rel)
+                if not os.path.isfile(abs_path):
                     continue
-                pkg = _js_external_pkg(spec)
-                if not pkg or pkg in seen_pkgs or pkg in _NODE_BUILTINS or pkg in m.js_declared:
-                    continue
-                seen_pkgs.add(pkg)
-                line_no = scrubbed.count("\n", 0, match.start()) + 1
-                findings.append(
-                    finding_cls(
-                        rule_id="RISK006",
-                        family="risk",
-                        severity="warning",
-                        file=rel,
-                        line=line_no,
-                        end_line=line_no,
-                        symbol=pkg,
-                        message=(
-                            f"Undeclared JS/TS dependency '{pkg}' imported in '{rel}' is not listed in package.json."
-                        ),
-                        hint=f"Add '{pkg}' to package.json dependencies/devDependencies or remove the unused import.",
-                        fingerprint=make_fingerprint("RISK006", "risk", rel, pkg),
-                        metadata={"package": pkg, "ecosystem": "npm"},
-                    )
+                if rel in cache:
+                    content = cache[rel]
+                else:
+                    try:
+                        content = Path(abs_path).read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        content = None
+                    cache[rel] = content
+                file_rows = _scan_manifest_file(abs_root, rel, ext, content, m, py_stdlib) if content else []
+                rows_by_rel[rel] = file_rows
+                if use_md_cache and sha_by_rel.get(rel):
+                    gate_cache.put_section(rel, sha_by_rel[rel], sec_key_by_rel.get(rel, manifest_sig), file_rows)
+
+    findings: list[Any] = []
+    for rel in ordered_rels:
+        for row in rows_by_rel.get(rel, ()):
+            eco, pkg, line_no, msg, hint = row
+            findings.append(
+                finding_cls(
+                    rule_id="RISK006",
+                    family="risk",
+                    severity="warning",
+                    file=rel,
+                    line=int(line_no),
+                    end_line=int(line_no),
+                    symbol=pkg,
+                    message=msg,
+                    hint=hint,
+                    fingerprint=make_fingerprint("RISK006", "risk", rel, pkg),
+                    metadata={"package": pkg, "ecosystem": eco},
                 )
-
-        # 3. Rust
-        elif ext in _RS_EXTS and m.has_rust_manifest:
-            seen_pkgs = set()
-            for match in _RUST_USE_RE.finditer(content):
-                crate = match.group(1)
-                if crate in seen_pkgs or crate in _RUST_BUILTINS or crate in m.rust_declared:
-                    continue
-                seen_pkgs.add(crate)
-                line_no = content.count("\n", 0, match.start()) + 1
-                findings.append(
-                    finding_cls(
-                        rule_id="RISK006",
-                        family="risk",
-                        severity="warning",
-                        file=rel,
-                        line=line_no,
-                        end_line=line_no,
-                        symbol=crate,
-                        message=f"Undeclared Rust crate '{crate}' imported in '{rel}' is not listed in Cargo.toml.",
-                        hint=f"Add '{crate}' to Cargo.toml [dependencies] or [dev-dependencies].",
-                        fingerprint=make_fingerprint("RISK006", "risk", rel, crate),
-                        metadata={"package": crate, "ecosystem": "cargo"},
-                    )
-                )
-
-        # 4. Go
-        elif ext in _GO_EXTS and m.has_go_manifest:
-            seen_pkgs = set()
-            specs: list[tuple[str, int]] = []
-            for match in _GO_IMPORT_SINGLE_RE.finditer(content):
-                specs.append((match.group(1), content.count("\n", 0, match.start()) + 1))
-            for block in _GO_IMPORT_BLOCK_RE.finditer(content):
-                base_line = content.count("\n", 0, block.start(1)) + 1
-                for q in _GO_QUOTED_RE.finditer(block.group(1)):
-                    specs.append((q.group(1), base_line + block.group(1).count("\n", 0, q.start())))
-            for imp_path, line_no in specs:
-                first_seg = imp_path.split("/", 1)[0]
-                if "." not in first_seg:
-                    continue  # Go stdlib
-                if any(imp_path == mod or imp_path.startswith(mod + "/") for mod in m.go_modules):
-                    continue
-                if imp_path in seen_pkgs:
-                    continue
-                seen_pkgs.add(imp_path)
-                findings.append(
-                    finding_cls(
-                        rule_id="RISK006",
-                        family="risk",
-                        severity="warning",
-                        file=rel,
-                        line=line_no,
-                        end_line=line_no,
-                        symbol=imp_path,
-                        message=f"Undeclared Go module '{imp_path}' imported in '{rel}' is not listed in go.mod.",
-                        hint=f"Run `go get {imp_path}` and commit the updated go.mod / go.sum.",
-                        fingerprint=make_fingerprint("RISK006", "risk", rel, imp_path),
-                        metadata={"package": imp_path, "ecosystem": "go"},
-                    )
-                )
-
+            )
     return findings

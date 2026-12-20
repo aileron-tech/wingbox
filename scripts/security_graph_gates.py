@@ -12,13 +12,24 @@ All helpers are strictly read-only, deterministic, typed, and ASCII-only.
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import os
 import re
+import sys
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
+
+_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+if __package__:
+    from .architecture import overlay_imports as _overlay_imports
+else:
+    from architecture import overlay_imports as _overlay_imports  # type: ignore[no-redef]
 
 
 # ---------------------------------------------------------------------------
@@ -241,52 +252,20 @@ def _default_reader(abs_root: str) -> ReadFileFn:
     return _read
 
 
-def _strip_c_comments(text: str) -> str:
+def _strip_c_comments(text: str, ext: str = "") -> str:
     """Replace // and /* */ comments with spaces while preserving newlines and string literals."""
-    out: list[str] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if ch in ("'", '"', "`"):
-            quote = ch
-            out.append(ch)
-            i += 1
-            while i < n:
-                c = text[i]
-                out.append(c)
-                if c == "\\" and i + 1 < n:
-                    i += 1
-                    out.append(text[i])
-                    i += 1
-                    continue
-                if c == quote:
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            out.append(" ")
-            out.append(" ")
-            i += 2
-            while i < n:
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    out.append(" ")
-                    out.append(" ")
-                    i += 2
-                    break
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    if not text or ("//" not in text and "/*" not in text):
+        return text
+    e = ext.lower()
+    if e == ".rs":
+        return _overlay_imports.strip_c_comments_preserve_lines(
+            text, single_quote_char_literal=True, rust_raw_strings=True
+        )
+    if e == ".go":
+        return _overlay_imports.strip_c_comments_preserve_lines(
+            text, backtick_escapes=False
+        )
+    return _overlay_imports.strip_c_comments_preserve_lines(text)
 
 
 def _extract_balanced(text: str, open_idx: int, open_ch: str = "(", close_ch: str = ")") -> int:
@@ -480,13 +459,13 @@ def _find_handler_body_brace(cleaned: str, offset: int) -> int:
     return cleaned.find("{", first_non_ws, limit)
 
 
-def _extract_c_block_body(text: str, start_line: int) -> tuple[str, int]:
+def _extract_c_block_body(text: str, start_line: int, ext: str = "") -> tuple[str, int]:
     """Extract function/method/catch block body starting at or right after `start_line`."""
     lines = text.splitlines(keepends=True)
     if not lines or start_line < 1 or start_line > len(lines):
         return "", start_line
     offset = sum(len(lines[i]) for i in range(start_line - 1))
-    cleaned = _strip_c_comments(text)
+    cleaned = _strip_c_comments(text, ext)
     brace_idx = _find_handler_body_brace(cleaned, offset)
     if brace_idx == -1 or brace_idx - offset > 4000:
         end_ln = min(len(lines), start_line + 12)
@@ -981,6 +960,126 @@ def _scan_sec006_python(
     return findings
 
 
+def _finding_to_cache_row(f: SecurityGraphFinding) -> list[Any]:
+    return [
+        f.rule_id, f.family, f.severity, f.file, f.line, f.end_line,
+        f.symbol, f.message, f.hint, f.fingerprint, dict(f.metadata),
+    ]
+
+
+def _finding_from_cache_row(row: Sequence[Any]) -> SecurityGraphFinding:
+    return SecurityGraphFinding(
+        rule_id=str(row[0]),
+        family=str(row[1]),
+        severity=str(row[2]),
+        file=str(row[3]),
+        line=int(row[4]),
+        end_line=int(row[5]),
+        symbol=str(row[6]),
+        message=str(row[7]),
+        hint=str(row[8]),
+        fingerprint=str(row[9]),
+        metadata=dict(row[10]) if isinstance(row[10], Mapping) else {},
+    )
+
+
+def _eval_sec006_single_file(
+    rel: str,
+    text: str,
+    redactors: tuple[str, ...],
+    diff_ctx: Any = None,
+) -> list[SecurityGraphFinding]:
+    ext = _file_ext(rel)
+    if ext in _PY_EXTS:
+        if not any(tok in text for tok in ("logging", "logger", "sentry", "log.")):
+            return []
+        return _scan_sec006_python(rel, text, redactors, diff_ctx)
+
+    if ext in _JS_EXTS:
+        if not any(tok in text for tok in ("logger.", "console.", "Sentry.", "log.")):
+            return []
+        sink_re = _SINK_CALL_JS_RE
+        lang = "js"
+    elif ext in _GO_EXTS:
+        if not any(tok in text for tok in ("log.", "slog.", "logger.", "zap.")):
+            return []
+        sink_re = _SINK_CALL_GO_RE
+        lang = "go"
+    else:
+        if "tracing::" not in text and "log::" not in text:
+            return []
+        sink_re = _SINK_CALL_RS_RE
+        lang = "rs"
+
+    findings: list[SecurityGraphFinding] = []
+    cleaned_src = _strip_c_comments(text, ext)
+    for m in sink_re.finditer(cleaned_src):
+        open_paren = m.end() - 1
+        close_paren = _extract_balanced(cleaned_src, open_paren, "(", ")")
+        if close_paren == -1:
+            continue
+        start_ln = _line_number_at(cleaned_src, m.start())
+        end_ln = _line_number_at(cleaned_src, close_paren)
+        if not _span_overlaps_diff(rel, start_ln, end_ln, diff_ctx):
+            continue
+        args_text = cleaned_src[open_paren + 1:close_paren]
+        if not args_text.strip():
+            continue
+        fragments = _extract_code_expressions_from_args(args_text, lang)
+        secrets: list[str] = []
+        seen_s: set[str] = set()
+        for frag in fragments:
+            for tok in _find_secret_tokens_in_fragment(frag, redactors):
+                if tok.lower() not in seen_s:
+                    seen_s.add(tok.lower())
+                    secrets.append(tok)
+        if not secrets:
+            continue
+        sink_name = m.group(0)[:-1].strip()
+        sym = secrets[0]
+        preview = ", ".join(secrets[:4])
+        fp = make_fingerprint("SEC006", "security", rel, sym, f"{sink_name}:{start_ln}")
+        findings.append(SecurityGraphFinding(
+            rule_id="SEC006",
+            family="security",
+            severity="error",
+            file=rel,
+            line=start_ln,
+            end_line=end_ln,
+            symbol=sym,
+            message=(
+                f"Sink '{sink_name}' in '{rel}:{start_ln}' logs unredacted secret/PII "
+                f"expression(s): {preview}"
+            ),
+            hint=(
+                f"Remove {preview} from '{sink_name}' or wrap it in a redactor helper "
+                f"(redact*/mask*/sanitize*/hash* or configured security.redactors)."
+            ),
+            fingerprint=fp,
+            metadata={"sink": sink_name, "secrets": secrets},
+        ))
+    return findings
+
+
+def _sec006_batch_worker(
+    args: tuple[str, list[str], tuple[str, ...]],
+) -> list[tuple[str, list[list[Any]]]]:
+    abs_root, rels, redactors = args
+    out: list[tuple[str, list[list[Any]]]] = []
+    for rel in rels:
+        full = os.path.join(abs_root, rel)
+        try:
+            if os.path.getsize(full) > 2 * 1024 * 1024:
+                continue
+            with open(full, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        f_list = _eval_sec006_single_file(rel, text, redactors, None)
+        out.append((rel, [_finding_to_cache_row(f) for f in f_list]))
+    return out
+
+
 def evaluate_sec006(
     abs_root: str,
     scoped_files: Sequence[str],
@@ -988,92 +1087,91 @@ def evaluate_sec006(
     config: Optional[SecurityGateConfig] = None,
     diff_ctx: Any = None,
     read_file: Optional[ReadFileFn] = None,
+    jobs: int = 1,
+    gate_cache: Optional[Any] = None,
 ) -> list[SecurityGraphFinding]:
     """SEC006 (error): AST/token audit of secret/PII flows into logging and telemetry sinks."""
     cfg = config or SecurityGateConfig()
     reader = read_file or _default_reader(abs_root)
-    findings: list[SecurityGraphFinding] = []
-
+    candidates: list[str] = []
     for raw_rel in sorted(set(scoped_files)):
         rel = _norm_rel(raw_rel)
         if _is_test_or_support_file(rel):
             continue
-        ext = _file_ext(rel)
-        if ext not in _SCANNABLE_EXTS:
+        if _file_ext(rel) not in _SCANNABLE_EXTS:
             continue
-        text = reader(rel)
-        if not text:
-            continue
+        candidates.append(rel)
 
-        if ext in _PY_EXTS:
-            if not any(tok in text for tok in ("logging", "logger", "sentry", "log.")):
-                continue
-            findings.extend(_scan_sec006_python(rel, text, cfg.redactors, diff_ctx))
-            continue
+    use_cache = gate_cache is not None and gate_cache.enabled and diff_ctx is None
+    sec6_sig = hashlib.sha256("\0".join(sorted(cfg.redactors)).encode("utf-8")).hexdigest()[:12]
+    section_key = f"sec006:{sec6_sig}"
 
-        if ext in _JS_EXTS:
-            if not any(tok in text for tok in ("logger.", "console.", "Sentry.", "log.")):
-                continue
-            sink_re = _SINK_CALL_JS_RE
-            lang = "js"
-        elif ext in _GO_EXTS:
-            if not any(tok in text for tok in ("log.", "slog.", "logger.", "zap.")):
-                continue
-            sink_re = _SINK_CALL_GO_RE
-            lang = "go"
-        else:
-            if "tracing::" not in text and "log::" not in text:
-                continue
-            sink_re = _SINK_CALL_RS_RE
-            lang = "rs"
+    by_file: dict[str, list[SecurityGraphFinding]] = {}
+    uncached: list[str] = []
+    sha_by_rel: dict[str, Optional[str]] = {}
 
-        cleaned_src = _strip_c_comments(text)
-        for m in sink_re.finditer(cleaned_src):
-            open_paren = m.end() - 1
-            close_paren = _extract_balanced(cleaned_src, open_paren, "(", ")")
-            if close_paren == -1:
+    for rel in candidates:
+        if use_cache:
+            sha = gate_cache.file_sha256(rel)
+            if sha is None:
                 continue
-            start_ln = _line_number_at(cleaned_src, m.start())
-            end_ln = _line_number_at(cleaned_src, close_paren)
-            if not _span_overlaps_diff(rel, start_ln, end_ln, diff_ctx):
+            sha_by_rel[rel] = sha
+            cached = gate_cache.get_section(rel, sha, section_key)
+            if isinstance(cached, list):
+                by_file[rel] = [_finding_from_cache_row(r) for r in cached]
                 continue
-            args_text = cleaned_src[open_paren + 1:close_paren]
-            if not args_text.strip():
-                continue
-            fragments = _extract_code_expressions_from_args(args_text, lang)
-            secrets: list[str] = []
-            seen_s: set[str] = set()
-            for frag in fragments:
-                for tok in _find_secret_tokens_in_fragment(frag, cfg.redactors):
-                    if tok.lower() not in seen_s:
-                        seen_s.add(tok.lower())
-                        secrets.append(tok)
-            if not secrets:
-                continue
-            sink_name = m.group(0)[:-1].strip()
-            sym = secrets[0]
-            preview = ", ".join(secrets[:4])
-            fp = make_fingerprint("SEC006", "security", rel, sym, f"{sink_name}:{start_ln}")
-            findings.append(SecurityGraphFinding(
-                rule_id="SEC006",
-                family="security",
-                severity="error",
-                file=rel,
-                line=start_ln,
-                end_line=end_ln,
-                symbol=sym,
-                message=(
-                    f"Sink '{sink_name}' in '{rel}:{start_ln}' logs unredacted secret/PII "
-                    f"expression(s): {preview}"
-                ),
-                hint=(
-                    f"Remove {preview} from '{sink_name}' or wrap it in a redactor helper "
-                    f"(redact*/mask*/sanitize*/hash* or configured security.redactors)."
-                ),
-                fingerprint=fp,
-                metadata={"sink": sink_name, "secrets": secrets},
-            ))
+        uncached.append(rel)
 
+    if uncached:
+        ran_parallel = False
+        if jobs > 1 and len(uncached) >= 64 and diff_ctx is None:
+            chunk_count = min(len(uncached), jobs * 2)
+            chunk_size = max(1, (len(uncached) + chunk_count - 1) // chunk_count)
+            batches = [
+                (abs_root, uncached[i : i + chunk_size], cfg.redactors)
+                for i in range(0, len(uncached), chunk_size)
+            ]
+            try:
+                try:
+                    from . import gate_cache as _gc6
+                except ImportError:
+                    import gate_cache as _gc6  # type: ignore[no-redef]
+                mapped_6 = (
+                    gate_cache.map_batches(_sec006_batch_worker, batches, jobs)
+                    if gate_cache is not None and hasattr(gate_cache, "map_batches")
+                    else None
+                )
+                if mapped_6 is None:
+                    with _gc6.make_process_pool(jobs) as pool:
+                        mapped_6 = list(pool.map(_sec006_batch_worker, batches))
+                for batch_res in mapped_6:
+                    for rel, rows in batch_res:
+                        by_file[rel] = [_finding_from_cache_row(r) for r in rows]
+                        if use_cache:
+                            gate_cache.put_section(rel, sha_by_rel.get(rel), section_key, rows)
+                ran_parallel = True
+            except (OSError, RuntimeError, PermissionError):
+                ran_parallel = False
+
+        if not ran_parallel:
+            for rel in uncached:
+                text = reader(rel)
+                if not text:
+                    if use_cache:
+                        gate_cache.put_section(rel, sha_by_rel.get(rel), section_key, [])
+                    continue
+                f_list = _eval_sec006_single_file(rel, text, cfg.redactors, diff_ctx)
+                by_file[rel] = f_list
+                if use_cache:
+                    gate_cache.put_section(
+                        rel, sha_by_rel.get(rel), section_key, [_finding_to_cache_row(f) for f in f_list]
+                    )
+
+    findings: list[SecurityGraphFinding] = []
+    for rel in candidates:
+        f_list = by_file.get(rel)
+        if f_list:
+            findings.extend(f_list)
     return findings
 
 
@@ -1148,7 +1246,7 @@ def _route_handler_snippet(rel: str, text: str, route_line: int) -> tuple[str, i
     ext = _file_ext(rel)
     if ext in _PY_EXTS:
         return _extract_py_block_body(text, route_line)
-    return _extract_c_block_body(text, route_line)
+    return _extract_c_block_body(text, route_line, ext)
 
 
 def _route_is_public_or_global(
@@ -1534,7 +1632,7 @@ def _scan_sec005_js(
     extra_sanitizers: Sequence[str],
     diff_ctx: Any,
 ) -> list[SecurityGraphFinding]:
-    cleaned = _strip_c_comments(text)
+    cleaned = _strip_c_comments(text, _file_ext(rel))
     findings: list[SecurityGraphFinding] = []
     seen_lines: set[int] = set()
 
@@ -1776,6 +1874,41 @@ def _scan_sec005_py(
     return findings
 
 
+def _eval_sec005_single_file(
+    rel: str,
+    text: str,
+    sanitizers: tuple[str, ...],
+    diff_ctx: Any = None,
+) -> list[SecurityGraphFinding]:
+    ext = _file_ext(rel)
+    if ext in _JS_EXTS:
+        if "catch" not in text and ".text()" not in text:
+            return []
+        return _scan_sec005_js(rel, text, sanitizers, diff_ctx)
+    if "except" not in text and ".text" not in text:
+        return []
+    return _scan_sec005_py(rel, text, sanitizers, diff_ctx)
+
+
+def _sec005_batch_worker(
+    args: tuple[str, list[str], tuple[str, ...]],
+) -> list[tuple[str, list[list[Any]]]]:
+    abs_root, rels, sanitizers = args
+    out: list[tuple[str, list[list[Any]]]] = []
+    for rel in rels:
+        full = os.path.join(abs_root, rel)
+        try:
+            if os.path.getsize(full) > 2 * 1024 * 1024:
+                continue
+            with open(full, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        f_list = _eval_sec005_single_file(rel, text, sanitizers, None)
+        out.append((rel, [_finding_to_cache_row(f) for f in f_list]))
+    return out
+
+
 def evaluate_sec005(
     abs_root: str,
     scoped_files: Sequence[str],
@@ -1783,31 +1916,91 @@ def evaluate_sec005(
     config: Optional[SecurityGateConfig] = None,
     diff_ctx: Any = None,
     read_file: Optional[ReadFileFn] = None,
+    jobs: int = 1,
+    gate_cache: Optional[Any] = None,
 ) -> list[SecurityGraphFinding]:
     """SEC005 (warning): Unsanitized error / internal-host disclosure in HTTP error responses."""
     cfg = config or SecurityGateConfig()
     reader = read_file or _default_reader(abs_root)
-    findings: list[SecurityGraphFinding] = []
-
+    candidates: list[str] = []
     for raw_rel in sorted(set(scoped_files)):
         rel = _norm_rel(raw_rel)
         if _is_test_or_support_file(rel):
             continue
-        ext = _file_ext(rel)
-        if ext not in (_JS_EXTS | _PY_EXTS):
+        if _file_ext(rel) not in (_JS_EXTS | _PY_EXTS):
             continue
-        text = reader(rel)
-        if not text:
-            continue
-        if ext in _JS_EXTS:
-            if "catch" not in text and ".text()" not in text:
-                continue
-            findings.extend(_scan_sec005_js(rel, text, cfg.sanitizers, diff_ctx))
-        else:
-            if "except" not in text and ".text" not in text:
-                continue
-            findings.extend(_scan_sec005_py(rel, text, cfg.sanitizers, diff_ctx))
+        candidates.append(rel)
 
+    use_cache = gate_cache is not None and gate_cache.enabled and diff_ctx is None
+    sec5_sig = hashlib.sha256("\0".join(sorted(cfg.sanitizers)).encode("utf-8")).hexdigest()[:12]
+    section_key = f"sec005:{sec5_sig}"
+
+    by_file: dict[str, list[SecurityGraphFinding]] = {}
+    uncached: list[str] = []
+    sha_by_rel: dict[str, Optional[str]] = {}
+
+    for rel in candidates:
+        if use_cache:
+            sha = gate_cache.file_sha256(rel)
+            if sha is None:
+                continue
+            sha_by_rel[rel] = sha
+            cached = gate_cache.get_section(rel, sha, section_key)
+            if isinstance(cached, list):
+                by_file[rel] = [_finding_from_cache_row(r) for r in cached]
+                continue
+        uncached.append(rel)
+
+    if uncached:
+        ran_parallel = False
+        if jobs > 1 and len(uncached) >= 64 and diff_ctx is None:
+            chunk_count = min(len(uncached), jobs * 2)
+            chunk_size = max(1, (len(uncached) + chunk_count - 1) // chunk_count)
+            batches = [
+                (abs_root, uncached[i : i + chunk_size], cfg.sanitizers)
+                for i in range(0, len(uncached), chunk_size)
+            ]
+            try:
+                try:
+                    from . import gate_cache as _gc5
+                except ImportError:
+                    import gate_cache as _gc5  # type: ignore[no-redef]
+                mapped_5 = (
+                    gate_cache.map_batches(_sec005_batch_worker, batches, jobs)
+                    if gate_cache is not None and hasattr(gate_cache, "map_batches")
+                    else None
+                )
+                if mapped_5 is None:
+                    with _gc5.make_process_pool(jobs) as pool:
+                        mapped_5 = list(pool.map(_sec005_batch_worker, batches))
+                for batch_res in mapped_5:
+                    for rel, rows in batch_res:
+                        by_file[rel] = [_finding_from_cache_row(r) for r in rows]
+                        if use_cache:
+                            gate_cache.put_section(rel, sha_by_rel.get(rel), section_key, rows)
+                ran_parallel = True
+            except (OSError, RuntimeError, PermissionError):
+                ran_parallel = False
+
+        if not ran_parallel:
+            for rel in uncached:
+                text = reader(rel)
+                if not text:
+                    if use_cache:
+                        gate_cache.put_section(rel, sha_by_rel.get(rel), section_key, [])
+                    continue
+                f_list = _eval_sec005_single_file(rel, text, cfg.sanitizers, diff_ctx)
+                by_file[rel] = f_list
+                if use_cache:
+                    gate_cache.put_section(
+                        rel, sha_by_rel.get(rel), section_key, [_finding_to_cache_row(f) for f in f_list]
+                    )
+
+    findings: list[SecurityGraphFinding] = []
+    for rel in candidates:
+        f_list = by_file.get(rel)
+        if f_list:
+            findings.extend(f_list)
     return findings
 
 
@@ -1899,7 +2092,8 @@ def _strip_py_comments(text: str) -> str:
 
 def _parse_effects_table_entries(text: str, table_name: str, rel: str = "") -> dict[str, str]:
     """Parse tool effect entries from `{ tool: 'effect' }` or `new Map([...])` definitions."""
-    cleaned = _strip_py_comments(text) if _file_ext(rel) in _PY_EXTS else _strip_c_comments(text)
+    ext = _file_ext(rel)
+    cleaned = _strip_py_comments(text) if ext in _PY_EXTS else _strip_c_comments(text, ext)
     entries: dict[str, str] = {}
 
     # Form 1: Object literal `BUILT_IN_TOOL_EFFECTS ... = { tool_name: 'effect', ... }`
@@ -1990,7 +2184,7 @@ def _extract_registered_tools_from_file(rel: str, text: str) -> list[_Registered
     """Extract tool registrations from TS/JS or Python tool registries/handlers."""
     ext = _file_ext(rel)
     if ext in _JS_EXTS:
-        cleaned = _strip_c_comments(text)
+        cleaned = _strip_c_comments(text, ext)
     elif ext in _PY_EXTS:
         cleaned = _strip_py_comments(text)
     else:
@@ -2069,7 +2263,7 @@ def _resolve_handler_body(
             body, _ = (
                 _extract_py_block_body(file_text, ln)
                 if _file_ext(tool.file) in _PY_EXTS
-                else _extract_c_block_body(file_text, ln)
+                else _extract_c_block_body(file_text, ln, _file_ext(tool.file))
             )
             parts.append(body)
         else:
@@ -2084,7 +2278,7 @@ def _resolve_handler_body(
                     body, _ = (
                         _extract_py_block_body(nb_txt, ln)
                         if _file_ext(nb_rel) in _PY_EXTS
-                        else _extract_c_block_body(nb_txt, ln)
+                        else _extract_c_block_body(nb_txt, ln, _file_ext(nb_rel))
                     )
                     parts.append(body)
                     break
@@ -2099,6 +2293,7 @@ def evaluate_sec007(
     scoped_files: Optional[set[str]] = None,
     config: Optional[SecurityGateConfig] = None,
     read_file: Optional[ReadFileFn] = None,
+    gate_cache: Optional[Any] = None,
 ) -> list[SecurityGraphFinding]:
     """SEC007 (error): Agent tool boundary guard verification (opt-in or BUILT_IN_TOOL_EFFECTS)."""
     cfg = config or SecurityGateConfig()
@@ -2116,13 +2311,26 @@ def evaluate_sec007(
     effects_files_cache: dict[str, dict[str, str]] = {}
 
     def _load_effects_table(table_name: str, candidate_pool: Sequence[str]) -> tuple[Optional[str], dict[str, str]]:
+        needle = table_name.encode("utf-8")
+        sec_key = f"sec007_tbl:{table_name}"
         for pf in candidate_pool:
+            sha: Optional[str] = None
+            if gate_cache is not None and gate_cache.enabled:
+                sha = gate_cache.file_sha256(pf)
+                if sha is None:
+                    continue
+                cached_has = gate_cache.get_section(pf, sha, sec_key)
+                if cached_has is False:
+                    continue
             full = os.path.join(abs_root, pf)
             try:
                 raw_bytes = Path(full).read_bytes()
             except OSError:
                 continue
-            if table_name.encode("utf-8") not in raw_bytes:
+            has_needle = needle in raw_bytes
+            if gate_cache is not None and sha:
+                gate_cache.put_section(pf, sha, sec_key, has_needle)
+            if not has_needle:
                 continue
             txt = reader(pf)
             if not txt:
@@ -2432,7 +2640,7 @@ def _extract_schemas_from_text(rel: str, text: str) -> list[_SchemaDef]:
     if ext not in _JS_EXTS:
         return out
 
-    cleaned = _strip_c_comments(text)
+    cleaned = _strip_c_comments(text, ext)
     seen_pos: set[int] = set()
 
     for zm in _ZOD_OBJECT_ASSIGN_RE.finditer(cleaned):
@@ -2513,7 +2721,7 @@ def _extract_strict_zod_consumers(
         txt = reader(rel)
         if not txt:
             continue
-        cleaned = _strip_c_comments(txt)
+        cleaned = _strip_c_comments(txt, _file_ext(rel))
         subjects = frozenset(
             (m.group(1) or m.group(2))
             for m in _NATS_SUBSCRIBE_RE.finditer(cleaned)
@@ -2724,6 +2932,8 @@ def evaluate_security_graph_gates(
     diff_ctx: Any = None,
     config: Optional[SecurityGateConfig] = None,
     read_file: Optional[ReadFileFn] = None,
+    jobs: int = 1,
+    gate_cache: Optional[Any] = None,
 ) -> list[SecurityGraphFinding]:
     """Run all Wave-2 security graph rules (SEC004, SEC005, SEC006, SEC007)."""
     cfg = config if config is not None else load_security_config(root=abs_root)
@@ -2738,6 +2948,8 @@ def evaluate_security_graph_gates(
         config=cfg,
         diff_ctx=diff_ctx,
         read_file=reader,
+        jobs=jobs,
+        gate_cache=gate_cache,
     ))
     findings.extend(evaluate_sec004(
         abs_root,
@@ -2756,6 +2968,8 @@ def evaluate_security_graph_gates(
         config=cfg,
         diff_ctx=diff_ctx,
         read_file=reader,
+        jobs=jobs,
+        gate_cache=gate_cache,
     ))
     findings.extend(evaluate_sec007(
         abs_root,
@@ -2764,6 +2978,7 @@ def evaluate_security_graph_gates(
         scoped_files=scoped_set,
         config=cfg,
         read_file=reader,
+        gate_cache=gate_cache,
     ))
     return findings
 

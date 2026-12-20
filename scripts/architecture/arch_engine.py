@@ -1299,11 +1299,16 @@ def check_arch(
     today: Optional[str] = None,
     arch_config: Optional[ArchConfig] = None,
     cwd: Optional[str] = None,
+    graph: Optional[_cgs.CodeGraph] = None,
+    precomputed_edges: Optional[tuple[list[str], list[_overlay.GraphEdge], dict[str, list[tuple[str, int, str]]]]] = None,
 ) -> ArchCheckResult:
     """Run formal architecture verification on `root` (full or `--files` / `--diff` overlay)."""
     t0 = time.perf_counter()
     abs_root = os.path.abspath(root)
-    graph, graph_err = _load_code_graph(abs_root)
+    if graph is None:
+        graph, graph_err = _load_code_graph(abs_root)
+    else:
+        graph_err = ""
     if graph is None:
         return ArchCheckResult(
             status="error", workspace_root=abs_root, checked_files=(), violations=(),
@@ -1333,7 +1338,10 @@ def check_arch(
             )
         arch = parsed.arch or ArchConfig()
 
-    file_list, edges, caps = _edges_from_graph(graph)
+    if precomputed_edges is not None:
+        file_list, edges, caps = precomputed_edges[0], list(precomputed_edges[1]), dict(precomputed_edges[2])
+    else:
+        file_list, edges, caps = _edges_from_graph(graph)
     known_files = set(file_list)
 
     # Resolve target checked_files from --files and/or --diff
