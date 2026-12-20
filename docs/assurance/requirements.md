@@ -37,10 +37,10 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_dart_overlay_pubspec`
 - `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_pascal_overlay`
 - `tests/test_arch_overlay_polyglot.py::ArchOverlayAllLanguagesUnitTest::test_overlay_imports_loads_zero_tree_sitter_modules`
-- `tests/test_dispatch_roots.py::test_scan_dispatch_sites_dot_bracket_and_ignores_comments_and_strings`
-- `tests/test_dispatch_roots.py::test_config_accepts_valid_dispatch_roots_and_rejects_invalid`
-- `tests/test_dispatch_roots.py::test_dispatch_roots_end_to_end_impact_rdeps_and_usages`
-- `tests/test_dispatch_roots.py::test_dispatch_roots_omitted_is_noop`
+- `tests/test_dispatch_roots.py::DispatchRootsTests::test_scan_dispatch_sites_dot_bracket_and_ignores_comments_and_strings`
+- `tests/test_dispatch_roots.py::DispatchRootsTests::test_config_accepts_valid_dispatch_roots_and_rejects_invalid`
+- `tests/test_dispatch_roots.py::DispatchRootsTests::test_dispatch_roots_end_to_end_impact_rdeps_and_usages`
+- `tests/test_dispatch_roots.py::DispatchRootsTests::test_dispatch_roots_omitted_is_noop`
 - `tests/test_fuzzy_bm25.py::TokenizerAndNgramTest::test_identifier_tokenizer_splits_all_naming_styles`
 - `tests/test_fuzzy_bm25.py::TokenizerAndNgramTest::test_identifier_initials`
 - `tests/test_fuzzy_bm25.py::TokenizerAndNgramTest::test_char_ngrams_and_set_similarities`
@@ -56,25 +56,25 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 - `tests/test_fuzzy_bm25.py::WordsAndPurposeIntegrationTest::test_purpose_suffix_matching_without_false_positives`
 - `tests/test_fuzzy_bm25.py::CodeGraphSearchIntegrationTest::test_search_and_quick_handle_typos_and_acronyms`
 - `tests/test_fuzzy_bm25.py::PerformanceBenchmarkTest::test_10k_file_corpus_query_under_50ms_and_faster_than_levenshtein`
-- `tests/test_git_risk_gates.py::test_risk004_flags_missing_cochanged_companion_and_clears_when_updated`
-- `tests/test_git_risk_gates.py::test_risk004_ignores_bulk_commits_and_non_git_dirs`
-- `tests/test_git_risk_gates.py::test_risk005_flags_high_churn_hotspot_with_blast_radius`
-- `tests/test_git_risk_gates.py::test_markdown_format_includes_fix_examples_for_risk004_and_risk005`
-- `tests/test_infra_gates.py::test_rule_catalog_and_finding_contract`
-- `tests/test_infra_gates.py::test_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm`
-- `tests/test_infra_gates.py::test_offline_fallback_yaml_parser_without_pyyaml`
-- `tests/test_infra_gates.py::test_infra001_browserless_network_policy_dev_vs_prod_fr_repro`
-- `tests/test_infra_gates.py::test_infra001_multi_env_stage_prod_and_unwired_on_disk`
-- `tests/test_infra_gates.py::test_infra001_satisfied_via_base_or_pod_selector_and_scoping`
-- `tests/test_infra_gates.py::test_infra002_hardened_workload_and_custom_service_account_pass`
-- `tests/test_infra_gates.py::test_infra002_flags_missing_and_explicitly_insecure_controls`
-- `tests/test_infra_gates.py::test_infra002_kustomize_patch_overlays_no_false_positives_but_catch_explicit_downgrade`
-- `tests/test_infra_gates.py::test_infra003_flags_secrets_crud_cluster_read_and_pods_exec_attach`
-- `tests/test_infra_gates.py::test_infra004_caddyfile_headers_snippets_exempt_blocks_and_insecure_cors`
-- `tests/test_infra_gates.py::test_infra004_caddyfile_direct_http_cors_and_handle_scoped_cors`
-- `tests/test_infra_gates.py::test_infra002_container_line_number_and_other_workload_kinds`
-- `tests/test_infra_gates.py::test_infra003_wildcard_and_clusterrole_resource_names_semantics`
-- `tests/test_infra_gates.py::test_infra004_header_deletion_and_scoped_filtering`
+- `tests/test_git_risk_gates.py::GitRiskGatesTests::test_risk004_flags_missing_cochanged_companion_and_clears_when_updated`
+- `tests/test_git_risk_gates.py::GitRiskGatesTests::test_risk004_ignores_bulk_commits_and_non_git_dirs`
+- `tests/test_git_risk_gates.py::GitRiskGatesTests::test_risk005_flags_high_churn_hotspot_with_blast_radius`
+- `tests/test_git_risk_gates.py::GitRiskGatesTests::test_markdown_format_includes_fix_examples_for_risk004_and_risk005`
+- `tests/test_infra_gates.py::InfraGatesTests::test_rule_catalog_and_finding_contract`
+- `tests/test_infra_gates.py::InfraGatesTests::test_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm`
+- `tests/test_infra_gates.py::InfraGatesTests::test_offline_fallback_yaml_parser_without_pyyaml`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra001_browserless_network_policy_dev_vs_prod_fr_repro`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra001_multi_env_stage_prod_and_unwired_on_disk`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra001_satisfied_via_base_or_pod_selector_and_scoping`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra002_hardened_workload_and_custom_service_account_pass`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra002_flags_missing_and_explicitly_insecure_controls`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra002_kustomize_patch_overlays_no_false_positives_but_catch_explicit_downgrade`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra003_flags_secrets_crud_cluster_read_and_pods_exec_attach`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra004_caddyfile_headers_snippets_exempt_blocks_and_insecure_cors`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra004_caddyfile_direct_http_cors_and_handle_scoped_cors`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra002_container_line_number_and_other_workload_kinds`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra003_wildcard_and_clusterrole_resource_names_semantics`
+- `tests/test_infra_gates.py::InfraGatesTests::test_infra004_header_deletion_and_scoped_filtering`
 - `tests/test_inspections.py::TestFileClassificationTest::test_identifies_cross_language_test_files`
 - `tests/test_inspections.py::TestFileClassificationTest::test_avoids_false_positives_on_source_and_support_files`
 - `tests/test_inspections.py::PureBarrelInspectionTest::test_typescript_barrel_detects_missing_sibling_with_disk_refinement`
@@ -927,7 +927,7 @@ Every test states the requirement it verifies in its docstring, `/* REQ-<AREA>-<
 
 | Requirement | Behaviour | Test |
 |---|---|---|
-| REQ-DR-002 | 2-level namespaced dispatch calls (`ctx.fns.<ns>.<fn>(...)`) resolve both named exports and default-exported file-stem handlers (`<ns>/<fn>.ts`), using `<ns>` to disambiguate identical symbol names across namespaces. | `tests/test_dispatch_roots.py::test_two_level_namespaced_dispatch_roots_disambiguates_and_matches_default_exports` |
+| REQ-DR-002 | 2-level namespaced dispatch calls (`ctx.fns.<ns>.<fn>(...)`) resolve both named exports and default-exported file-stem handlers (`<ns>/<fn>.ts`), using `<ns>` to disambiguate identical symbol names across namespaces. | `tests/test_dispatch_roots.py::DispatchRootsTests::test_two_level_namespaced_dispatch_roots_disambiguates_and_matches_default_exports` |
 
 ## FRESH
 

@@ -1,10 +1,11 @@
 """Unit tests for deterministic Infrastructure Security Gates (INFRA001-INFRA004)."""
 from __future__ import annotations
 
+import tempfile
+import unittest
 from pathlib import Path
 from typing import Any
-
-import pytest
+from unittest import mock
 
 from scripts import infra_gates
 from scripts.infra_gates import (
@@ -27,7 +28,7 @@ def _write(root: Path, rel: str, content: str) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_rule_catalog_and_finding_contract(tmp_path: Path) -> None:
+def _case_rule_catalog_and_finding_contract(tmp_path: Path) -> None:
     assert set(INFRA_RULE_CATALOG.keys()) == {"INFRA001", "INFRA002", "INFRA003", "INFRA004"}
     for meta in INFRA_RULE_CATALOG.values():
         assert meta["family"] == INFRA_FAMILY
@@ -72,7 +73,7 @@ rules:
     assert evaluate_infra_gates(tmp_path) == findings
 
 
-def test_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm(tmp_path: Path) -> None:
+def _case_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm(tmp_path: Path) -> None:
     assert evaluate_infra_gates(tmp_path / "does-not-exist") == []
     assert evaluate_infra_gates(tmp_path) == []
 
@@ -97,9 +98,7 @@ spec:
     assert evaluate_infra_gates(tmp_path, scoped_files=[]) == []
 
 
-def test_offline_fallback_yaml_parser_without_pyyaml(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _case_offline_fallback_yaml_parser_without_pyyaml(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "k8s/rbac.yaml",
@@ -130,15 +129,16 @@ spec:
             runAsNonRoot: false
 """,
     )
-    monkeypatch.setattr(infra_gates, "_HAS_YAML", False)
-    monkeypatch.setattr(infra_gates, "yaml", None)
-    monkeypatch.setattr(infra_gates, "_infra_topo", None)
-
-    findings = evaluate_infra_gates(tmp_path)
-    rule_ids = {f.rule_id for f in findings}
-    assert "INFRA002" in rule_ids
-    assert "INFRA003" in rule_ids
-    assert any(f.rule_id == "INFRA002" and f.severity == "error" for f in findings)
+    with (
+        mock.patch.object(infra_gates, "_HAS_YAML", False),
+        mock.patch.object(infra_gates, "yaml", None),
+        mock.patch.object(infra_gates, "_infra_topo", None),
+    ):
+        findings = evaluate_infra_gates(tmp_path)
+        rule_ids = {f.rule_id for f in findings}
+        assert "INFRA002" in rule_ids
+        assert "INFRA003" in rule_ids
+        assert any(f.rule_id == "INFRA002" and f.severity == "error" for f in findings)
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +160,7 @@ spec:
 """
 
 
-def test_infra001_browserless_network_policy_dev_vs_prod_fr_repro(tmp_path: Path) -> None:
+def _case_infra001_browserless_network_policy_dev_vs_prod_fr_repro(tmp_path: Path) -> None:
     _write(
         tmp_path,
         ".k8s/base/kustomization.yaml",
@@ -208,7 +208,7 @@ resources:
     assert "overlays/prod-fr" in f.message
 
 
-def test_infra001_multi_env_stage_prod_and_unwired_on_disk(tmp_path: Path) -> None:
+def _case_infra001_multi_env_stage_prod_and_unwired_on_disk(tmp_path: Path) -> None:
     _write(tmp_path, "k8s/overlays/dev/browserless-network-policy.yaml", _NETPOL_YAML)
     _write(
         tmp_path,
@@ -238,7 +238,7 @@ def test_infra001_multi_env_stage_prod_and_unwired_on_disk(tmp_path: Path) -> No
     assert by_file["k8s/overlays/prod-ru/kustomization.yaml"].metadata["unwired_on_disk"] is False
 
 
-def test_infra001_satisfied_via_base_or_pod_selector_and_scoping(tmp_path: Path) -> None:
+def _case_infra001_satisfied_via_base_or_pod_selector_and_scoping(tmp_path: Path) -> None:
     # Base provides the policy -> dev and prod both inherit ../../base -> 0 findings
     _write(tmp_path, "k8s/base/browserless-network-policy.yaml", _NETPOL_YAML)
     _write(
@@ -303,7 +303,7 @@ spec:
 # ---------------------------------------------------------------------------
 
 
-def test_infra002_hardened_workload_and_custom_service_account_pass(tmp_path: Path) -> None:
+def _case_infra002_hardened_workload_and_custom_service_account_pass(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "k8s/base/api-deployment.yaml",
@@ -352,7 +352,7 @@ spec:
     assert [f for f in evaluate_infra_gates(tmp_path) if f.rule_id == "INFRA002"] == []
 
 
-def test_infra002_flags_missing_and_explicitly_insecure_controls(tmp_path: Path) -> None:
+def _case_infra002_flags_missing_and_explicitly_insecure_controls(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "k8s/base/insecure-deployment.yaml",
@@ -415,7 +415,7 @@ spec:
     assert "capabilities.drop missing 'ALL'" in cron_container[0].message
 
 
-def test_infra002_kustomize_patch_overlays_no_false_positives_but_catch_explicit_downgrade(
+def _case_infra002_kustomize_patch_overlays_no_false_positives_but_catch_explicit_downgrade(
     tmp_path: Path,
 ) -> None:
     _write(
@@ -525,7 +525,7 @@ spec:
 # ---------------------------------------------------------------------------
 
 
-def test_infra003_flags_secrets_crud_cluster_read_and_pods_exec_attach(tmp_path: Path) -> None:
+def _case_infra003_flags_secrets_crud_cluster_read_and_pods_exec_attach(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "k8s/rbac-bad.yaml",
@@ -616,7 +616,7 @@ rules:
 # ---------------------------------------------------------------------------
 
 
-def test_infra004_caddyfile_headers_snippets_exempt_blocks_and_insecure_cors(tmp_path: Path) -> None:
+def _case_infra004_caddyfile_headers_snippets_exempt_blocks_and_insecure_cors(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "gateway/Caddyfile",
@@ -706,7 +706,7 @@ iam.example.com {
     assert "Access-Control-Allow-Credentials: true" in iam_findings[0].message
 
 
-def test_infra004_caddyfile_direct_http_cors_and_handle_scoped_cors(tmp_path: Path) -> None:
+def _case_infra004_caddyfile_direct_http_cors_and_handle_scoped_cors(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "edge/api.caddy",
@@ -758,7 +758,7 @@ public-cdn.example.com {
     assert all(f.severity == "error" for f in infra004)
 
 
-def test_infra002_container_line_number_and_other_workload_kinds(tmp_path: Path) -> None:
+def _case_infra002_container_line_number_and_other_workload_kinds(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "k8s/same-name.yaml",
@@ -815,7 +815,7 @@ spec:
     assert "runAsUser: 0" in by_sym["Pod/debug-pod:shell"].message
 
 
-def test_infra003_wildcard_and_clusterrole_resource_names_semantics(tmp_path: Path) -> None:
+def _case_infra003_wildcard_and_clusterrole_resource_names_semantics(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "k8s/rbac-edge.yaml",
@@ -858,7 +858,7 @@ rules:
     }
 
 
-def test_infra004_header_deletion_and_scoped_filtering(tmp_path: Path) -> None:
+def _case_infra004_header_deletion_and_scoped_filtering(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "edge/Caddyfile.prod",
@@ -897,4 +897,60 @@ rules:
     # Scoped to RBAC only -> INFRA003 only
     scoped_rbac = evaluate_infra_gates(tmp_path, scoped_files=["k8s/rbac.yaml"])
     assert [f.rule_id for f in scoped_rbac] == ["INFRA003"]
+
+
+class InfraGatesTests(unittest.TestCase):
+    def _run_case(self, fn: Any) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fn(Path(tmp))
+
+    def test_rule_catalog_and_finding_contract(self) -> None:
+        self._run_case(_case_rule_catalog_and_finding_contract)
+
+    def test_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm(self) -> None:
+        self._run_case(_case_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm)
+
+    def test_offline_fallback_yaml_parser_without_pyyaml(self) -> None:
+        self._run_case(_case_offline_fallback_yaml_parser_without_pyyaml)
+
+    def test_infra001_browserless_network_policy_dev_vs_prod_fr_repro(self) -> None:
+        self._run_case(_case_infra001_browserless_network_policy_dev_vs_prod_fr_repro)
+
+    def test_infra001_multi_env_stage_prod_and_unwired_on_disk(self) -> None:
+        self._run_case(_case_infra001_multi_env_stage_prod_and_unwired_on_disk)
+
+    def test_infra001_satisfied_via_base_or_pod_selector_and_scoping(self) -> None:
+        self._run_case(_case_infra001_satisfied_via_base_or_pod_selector_and_scoping)
+
+    def test_infra002_hardened_workload_and_custom_service_account_pass(self) -> None:
+        self._run_case(_case_infra002_hardened_workload_and_custom_service_account_pass)
+
+    def test_infra002_flags_missing_and_explicitly_insecure_controls(self) -> None:
+        self._run_case(_case_infra002_flags_missing_and_explicitly_insecure_controls)
+
+    def test_infra002_kustomize_patch_overlays_no_false_positives_but_catch_explicit_downgrade(self) -> None:
+        self._run_case(_case_infra002_kustomize_patch_overlays_no_false_positives_but_catch_explicit_downgrade)
+
+    def test_infra003_flags_secrets_crud_cluster_read_and_pods_exec_attach(self) -> None:
+        self._run_case(_case_infra003_flags_secrets_crud_cluster_read_and_pods_exec_attach)
+
+    def test_infra004_caddyfile_headers_snippets_exempt_blocks_and_insecure_cors(self) -> None:
+        self._run_case(_case_infra004_caddyfile_headers_snippets_exempt_blocks_and_insecure_cors)
+
+    def test_infra004_caddyfile_direct_http_cors_and_handle_scoped_cors(self) -> None:
+        self._run_case(_case_infra004_caddyfile_direct_http_cors_and_handle_scoped_cors)
+
+    def test_infra002_container_line_number_and_other_workload_kinds(self) -> None:
+        self._run_case(_case_infra002_container_line_number_and_other_workload_kinds)
+
+    def test_infra003_wildcard_and_clusterrole_resource_names_semantics(self) -> None:
+        self._run_case(_case_infra003_wildcard_and_clusterrole_resource_names_semantics)
+
+    def test_infra004_header_deletion_and_scoped_filtering(self) -> None:
+        self._run_case(_case_infra004_header_deletion_and_scoped_filtering)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
 
