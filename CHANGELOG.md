@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.1 - 2026-12-20
+
+### Fixes
+
+- **Generic ambient and namespace type exclusion in `wingbox dead` / `DEAD001` (`scripts/dead_code.py`):** scan cross-file PascalCase type/interface/enum references in type positions (`: Type`, `<Type>`, `ns.Type`, `as Type`, `implements Type`, `extends Type`) so ambient globals (TypeScript `declare global` / generated type namespaces, C# `global using`, Java/Go same-package types) are no longer falsely flagged as dead exports, while genuinely unreferenced types remain reported.
+
 ## 0.26.0 - 2026-12-20
 
 ### Features
