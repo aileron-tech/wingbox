@@ -2961,11 +2961,17 @@ SYSTEM_USAGE = """Usage:
   wingbox system build [ROOT] [--root DIR] [--deterministic] [--no-cache] [--json | --human]
   wingbox system trace <TARGET> [--direction in|out|both] [--depth N] [--max-paths N] [--root DIR] [--no-auto-build] [--json | --human]
   wingbox system slice [TARGET ...] [--diff [REF]] [--depth N] [--root DIR] [--no-auto-build] [--json | --human]
+  wingbox system twin-plan [TARGET ...] [--diff [REF]] [--mode wire|plant] [--seed N] [--fault-rate F] [--out PATH] [--root DIR] [--json]
+  wingbox system twin-run --manifest PATH --sut-cmd CMD [--trace-out PATH] [--regression-dir DIR] [--port N] [--root DIR] [--json]
+  wingbox system overlay <TRACE.JSONL> [--real-trace PATH] [--no-write] [--root DIR] [--json | --human]
 
-Build and query the unified System Graph (.wingbox/system.sexp):
-  build   Extract routes, tables, events/queues, env names, external URLs, and infra topology
-  trace   Traverse end-to-end chains across code imports and system nodes
-  slice   Compute minimal runnable subgraph, required_infra, affected_tests, and cut_edges"""
+Build and query the unified System Graph (.wingbox/system.sexp) and Closed-Loop Twin (Step 2):
+  build      Extract routes, tables, events/queues, env names, external URLs, and infra topology
+  trace      Traverse end-to-end chains across code imports and system nodes
+  slice      Compute minimal runnable subgraph, required_infra, affected_tests, and cut_edges
+  twin-plan  Synthesize a frozen, SHA-256-hashed twin manifest from a slice
+  twin-run   Execute an isolated L1 wire or L3 plant twin simulator against a SUT command
+  overlay    Project trace.jsonl back onto .wingbox/system.sexp and localize violated invariants"""
 
 
 def _load_code_graph_optional(root: str) -> Any:
@@ -2990,7 +2996,7 @@ def _system_command(rest: list[str], cwd: str) -> int:
 
     sub = rest[0]
     sub_rest = rest[1:]
-    if sub not in ("build", "trace", "slice"):
+    if sub not in ("build", "trace", "slice", "twin-plan", "twin-run", "overlay"):
         print(f"[wingbox system] ERROR: unknown subcommand {sub!r}\n{SYSTEM_USAGE}", file=sys.stderr)
         return 2
     if any(a in ("-h", "--help", "help") for a in sub_rest):
@@ -3009,6 +3015,17 @@ def _system_command(rest: list[str], cwd: str) -> int:
     deterministic = False
     use_cache = True
     auto_build = True
+    mode = "wire"
+    seed = 42
+    fault_rate = 0.0
+    out_path: Optional[str] = None
+    manifest_path: Optional[str] = None
+    sut_cmd: Optional[str] = None
+    trace_out: Optional[str] = None
+    regression_dir: Optional[str] = None
+    real_trace_path: Optional[str] = None
+    port = 0
+    no_write = False
     positionals: list[str] = []
 
     idx = 0
@@ -3038,6 +3055,84 @@ def _system_command(rest: list[str], cwd: str) -> int:
         if tok == "--no-auto-build":
             auto_build = False
             idx += 1
+            continue
+        if tok == "--no-write":
+            no_write = True
+            idx += 1
+            continue
+        if tok == "--mode":
+            if idx + 1 >= len(sub_rest) or sub_rest[idx + 1] not in ("wire", "plant"):
+                print(f"[wingbox system {sub}] ERROR: --mode must be wire or plant", file=sys.stderr)
+                return 2
+            mode = sub_rest[idx + 1]
+            idx += 2
+            continue
+        if tok == "--seed":
+            if idx + 1 >= len(sub_rest) or not sub_rest[idx + 1].lstrip("-").isdigit():
+                print(f"[wingbox system {sub}] ERROR: --seed requires an integer", file=sys.stderr)
+                return 2
+            seed = int(sub_rest[idx + 1])
+            idx += 2
+            continue
+        if tok == "--fault-rate":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --fault-rate requires a float 0..1", file=sys.stderr)
+                return 2
+            try:
+                fault_rate = float(sub_rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox system {sub}] ERROR: --fault-rate requires a float 0..1", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok == "--port":
+            if idx + 1 >= len(sub_rest) or not sub_rest[idx + 1].isdigit():
+                print(f"[wingbox system {sub}] ERROR: --port requires a non-negative integer", file=sys.stderr)
+                return 2
+            port = int(sub_rest[idx + 1])
+            idx += 2
+            continue
+        if tok == "--out":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --out requires a path", file=sys.stderr)
+                return 2
+            out_path = os.path.normpath(os.path.join(cwd, sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--manifest":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --manifest requires a path", file=sys.stderr)
+                return 2
+            manifest_path = os.path.normpath(os.path.join(cwd, sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--sut-cmd":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --sut-cmd requires a command string", file=sys.stderr)
+                return 2
+            sut_cmd = sub_rest[idx + 1]
+            idx += 2
+            continue
+        if tok == "--trace-out":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --trace-out requires a path", file=sys.stderr)
+                return 2
+            trace_out = os.path.normpath(os.path.join(cwd, sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--regression-dir":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --regression-dir requires a directory", file=sys.stderr)
+                return 2
+            regression_dir = os.path.normpath(os.path.join(cwd, sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--real-trace":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --real-trace requires a path", file=sys.stderr)
+                return 2
+            real_trace_path = os.path.normpath(os.path.join(cwd, sub_rest[idx + 1]))
+            idx += 2
             continue
         if tok == "--direction":
             if idx + 1 >= len(sub_rest) or sub_rest[idx + 1] not in ("in", "out", "both"):
@@ -3080,6 +3175,51 @@ def _system_command(rest: list[str], cwd: str) -> int:
     root = root_arg or _find_root(cwd) or cwd
     sys_mod = load_script("system_graph")
 
+    if sub == "twin-run":
+        if not manifest_path:
+            print(f"[wingbox system twin-run] ERROR: --manifest is required\n{SYSTEM_USAGE}", file=sys.stderr)
+            return 2
+        if not sut_cmd:
+            print(f"[wingbox system twin-run] ERROR: --sut-cmd is required\n{SYSTEM_USAGE}", file=sys.stderr)
+            return 2
+        twin_mod = load_script("twin_sim")
+        m_path = _Path(manifest_path)
+        if not m_path.is_file():
+            print(f"[wingbox system twin-run] ERROR: manifest not found: {m_path}", file=sys.stderr)
+            return 3
+        manifest = _json.loads(m_path.read_text(encoding="utf-8"))
+        # Anti-gaming integrity check: reject tampered manifests
+        expected_digest = twin_mod.compute_manifest_digest(manifest)
+        if manifest.get("twinDigest") and manifest["twinDigest"] != expected_digest:
+            print(
+                f"[wingbox system twin-run] ERROR: twinDigest mismatch (manifest modified after synthesis)",
+                file=sys.stderr,
+            )
+            return 3
+        manifest["twinDigest"] = expected_digest
+        t_out = _Path(trace_out) if trace_out else (_Path(root) / ".wingbox" / "twin-trace.jsonl")
+        reg_dir = _Path(regression_dir) if regression_dir else (_Path(root) / ".wingbox" / "twin-regressions")
+        run_mode = str(manifest.get("mode", mode))
+        if run_mode == "plant":
+            res = twin_mod.run_plant_twin(
+                manifest,
+                t_out,
+                sut_cmd=sut_cmd,
+                sut_cwd=_Path(root),
+                regression_dir=reg_dir,
+            )
+        else:
+            res = twin_mod.run_wire_twin(
+                manifest,
+                t_out,
+                sut_cmd=sut_cmd,
+                sut_cwd=_Path(root),
+                port=port,
+                regression_dir=reg_dir,
+            )
+        print(_json.dumps(res, indent=2, sort_keys=True))
+        return 0 if res.get("status") == "PASS" else 1
+
     if sub == "build":
         _, stats = sys_mod.build_system_graph(
             _Path(root),
@@ -3104,6 +3244,56 @@ def _system_command(rest: list[str], cwd: str) -> int:
         return 3
 
     code_graph = _load_code_graph_optional(root)
+
+    if sub == "overlay":
+        if not positionals:
+            print(f"[wingbox system overlay] ERROR: trace JSONL path is required\n{SYSTEM_USAGE}", file=sys.stderr)
+            return 2
+        overlay_mod = load_script("system_overlay")
+        t_path = _Path(os.path.normpath(os.path.join(cwd, positionals[0])))
+        if not t_path.is_file():
+            print(f"[wingbox system overlay] ERROR: trace file not found: {t_path}", file=sys.stderr)
+            return 3
+        w_path = None if no_write else (_Path(root) / sys_mod.SYSTEM_SEXP_REL)
+        r_path = _Path(real_trace_path) if real_trace_path else None
+        _, report = overlay_mod.overlay_trace_onto_graph(
+            sys_graph,
+            code_graph,
+            t_path,
+            write_path=w_path,
+            real_trace_path=r_path,
+        )
+        if fmt == "json":
+            print(_json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print(overlay_mod.format_overlay_human(report))
+        return 0 if report.get("violationCount", 0) == 0 else 1
+
+    if sub == "twin-plan":
+        if not positionals and diff_ref is None:
+            print(f"[wingbox system twin-plan] ERROR: specify target(s) or --diff\n{SYSTEM_USAGE}", file=sys.stderr)
+            return 2
+        twin_mod = load_script("twin_sim")
+        sl = sys_mod.slice_system(
+            sys_graph,
+            code_graph,
+            targets=positionals,
+            diff_ref=diff_ref,
+            depth=depth,
+            root=_Path(root),
+        )
+        manifest = twin_mod.synthesize_twin_manifest(
+            sl,
+            mode=mode,
+            seed=seed,
+            fault_rate=fault_rate,
+        )
+        if out_path:
+            op = _Path(out_path)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            op.write_text(_json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(_json.dumps(manifest, indent=2, sort_keys=True))
+        return 0
 
     if sub == "trace":
         if not positionals:
