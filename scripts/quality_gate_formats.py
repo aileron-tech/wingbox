@@ -78,6 +78,8 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "COMP002": ("High cyclomatic complexity or deep nesting", "quality", "warning"),
     "DUP001": ("Structural duplicate code block", "quality", "warning"),
     "DEAD001": ("Unreferenced dead export", "quality", "warning"),
+    "PERF001": ("Forced synchronous layout or DOM thrashing in hot handler/loop", "quality", "warning"),
+    "PERF002": ("Unbatched or uncached Canvas 2D rendering inside loop", "quality", "warning"),
     "TEST001": ("Deleted or skipped test on impact surface", "test-integrity", "error"),
     "TEST002": ("Quality gate or strictness config tampering", "test-integrity", "error"),
     "TEST003": ("New test covers zero changed production files", "test-integrity", "warning"),
@@ -92,6 +94,9 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "INFRA002": ("Insecure or missing Kubernetes securityContext", "infra", "warning"),
     "INFRA003": ("Overly permissive Kubernetes RBAC role", "infra", "error"),
     "INFRA004": ("Caddyfile security header or CORS misconfiguration", "infra", "warning"),
+    "TYPE001": ("Type error reported by the native type checker", "types", "error"),
+    "TYPE002": ("Warning reported by the native type checker", "types", "warning"),
+    "TYPE003": ("Type check did not run to completion", "types", "warning"),
 }
 
 _HEX_RE = re.compile(r"^[0-9a-f]{8,}$")
@@ -207,6 +212,17 @@ def _normalize_finding(item: Any) -> _NormFinding:
         fingerprint=fingerprint,
         metadata=metadata,
     )
+
+
+def _column(finding: "_NormFinding") -> Optional[int]:
+    """1-based start column a finding carries in its metadata (the `types` family), else None."""
+    value = finding.metadata.get("column")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _end_column(finding: "_NormFinding") -> Optional[int]:
+    value = finding.metadata.get("end_column")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
 def _opt_float(value: Any) -> Optional[float]:
@@ -461,6 +477,8 @@ def format_gate_sexp(result: Any) -> str:
             f":line {f.line}",
             f":end-line {f.end_line}",
         ]
+        if _column(f) is not None:
+            row_parts.append(f":col {_column(f)}")
         if f.symbol:
             row_parts.append(f":symbol {_sexp_str(f.symbol)}")
         row_parts.append(f":fingerprint {_sexp_str(f.fingerprint)}")
@@ -513,6 +531,8 @@ def format_gate_human(result: Any) -> str:
             if f.file:
                 span = f"{f.line}-{f.end_line}" if f.end_line > f.line else str(f.line)
                 loc = f"{f.file}:{span}"
+                if _column(f) is not None and f.end_line <= f.line:
+                    loc = f"{f.file}:{f.line}:{_column(f)}"
             sym_s = f" ({f.symbol})" if f.symbol else ""
             lines.append(f"  {f.severity.upper()} {f.rule_id} {loc}{sym_s}")
             lines.append(f"    {f.message}")
@@ -548,6 +568,10 @@ def format_gate_github(
             props.append(f"file={_github_escape_prop(f.file)}")
             props.append(f"line={f.line}")
             props.append(f"endLine={f.end_line}")
+            if _column(f) is not None:
+                props.append(f"col={_column(f)}")
+                if _end_column(f) is not None and f.end_line == f.line:
+                    props.append(f"endColumn={_end_column(f)}")
         props.append(f"title={_github_escape_prop(title)}")
         body = f.message
         if f.hint:
@@ -642,7 +666,7 @@ def _sarif_level(severity: str) -> str:
 def format_gate_sarif(
     result: Any,
     *,
-    tool_version: str = "0.27.1",
+    tool_version: str = "0.28.0",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Valid SARIF 2.1.0 JSON report."""
@@ -697,14 +721,16 @@ def format_gate_sarif(
             },
         }
         if f.file:
+            region: dict[str, Any] = {"startLine": f.line, "endLine": f.end_line}
+            if _column(f) is not None:
+                region["startColumn"] = _column(f)
+                if _end_column(f) is not None and f.end_line == f.line:
+                    region["endColumn"] = _end_column(f)
             entry["locations"] = [
                 {
                     "physicalLocation": {
                         "artifactLocation": {"uri": f.file},
-                        "region": {
-                            "startLine": f.line,
-                            "endLine": f.end_line,
-                        },
+                        "region": region,
                     }
                 }
             ]
@@ -1114,6 +1140,31 @@ def _markdown_fix_example(
             f"wingbox callers {target}\n",
         )
 
+    if rid == "PERF001":
+        return (
+            "ts",
+            "// Guard DOM writes & layout reads behind target change; reposition via transform:\n"
+            "if (isDragging) { hideTip(); return; }\n"
+            "if (target !== prevTarget) {\n"
+            "  prevTarget = target;\n"
+            "  updateTipDom(target);\n"
+            "  ({ width: tipW, height: tipH } = tip.getBoundingClientRect());\n"
+            "}\n"
+            "tip.style.transform = `translate3d(${x}px, ${y}px, 0)`;\n",
+        )
+
+    if rid == "PERF002":
+        return (
+            "ts",
+            "// Batch Canvas 2D primitives by style and memoize measureText widths:\n"
+            "ctx.beginPath();\n"
+            "for (const item of bucket) {\n"
+            "  ctx.moveTo(item.x + item.r, item.y);\n"
+            "  ctx.arc(item.x, item.y, item.r, 0, Math.PI * 2);\n"
+            "}\n"
+            "ctx.fill(); ctx.stroke();\n",
+        )
+
     if rid.startswith("ARCH"):
         return (
             "ts",
@@ -1255,7 +1306,7 @@ def format_gate_result(
     strict: bool = False,
     fail_on: Optional[str] = None,
     block_rules: Optional[Sequence[str]] = None,
-    tool_version: str = "0.27.1",
+    tool_version: str = "0.28.0",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Dispatch to the requested Quality Gate output formatter."""

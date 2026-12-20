@@ -298,12 +298,12 @@ def parse_config(text: str, library: Library) -> ConfigResult:
     data = {} if data is None else data
     if not isinstance(data, dict):
         return ConfigErr(f"{CONFIG_FILE} line 1: expected a mapping with `parts`")
-    allowed_file_keys = set(FILE_KEYS) | {"version", "arch", "security", "infra", "dispatch_roots", "quality"}
+    allowed_file_keys = set(FILE_KEYS) | {"version", "arch", "security", "infra", "dispatch_roots", "quality", "types"}
     extra = [key for key in data if key not in allowed_file_keys]
     if extra:
         return ConfigErr(f"{CONFIG_FILE} line {lines.get((str(extra[0]),), 1)}: unknown key {extra[0]!r}; "
                          "the keys of the file are " + " and ".join(f"`{key}`" for key in FILE_KEYS))
-    for section in ("security", "infra"):
+    for section in ("security", "infra", "types"):
         if data.get(section) is not None and not isinstance(data[section], dict):
             return ConfigErr(
                 f"{CONFIG_FILE} line {lines.get((section,), 1)}: `{section}` must be a mapping"
@@ -337,6 +337,7 @@ def parse_config(text: str, library: Library) -> ConfigResult:
         arch_cfg is not None
         or data.get("security") is not None
         or data.get("infra") is not None
+        or data.get("types") is not None
         or data.get("dispatch_roots") is not None
     )
     if data.get("parts") in (None, {}):

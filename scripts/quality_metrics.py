@@ -27,12 +27,14 @@ if __package__:
     from . import dead_code as _dead_code
     from . import dispatch_roots as _dispatch_roots
     from . import gate_cache as _gate_cache
+    from . import perf_checks as _perf_checks
     from . import static_calls as _static_calls
 else:
     import code_graph_search as _cgs  # type: ignore[no-redef]
     import dead_code as _dead_code  # type: ignore[no-redef]
     import dispatch_roots as _dispatch_roots  # type: ignore[no-redef]
     import gate_cache as _gate_cache  # type: ignore[no-redef]
+    import perf_checks as _perf_checks  # type: ignore[no-redef]
     import static_calls as _static_calls  # type: ignore[no-redef]
 
 
@@ -180,6 +182,7 @@ class QualityReport:
     complexity_hotspots: tuple[ComplexityHotspot, ...]
     duplicate_blocks: tuple[DuplicateBlock, ...]
     dead_symbols: tuple[_dead_code.DeadSymbol, ...]
+    perf_hotspots: tuple[_perf_checks.PerfHotspot, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -189,12 +192,14 @@ class QualityReport:
             "complexity_hotspots": [c.to_dict() for c in self.complexity_hotspots],
             "duplicate_blocks": [d.to_dict() for d in self.duplicate_blocks],
             "dead_symbols": [s.to_dict() for s in self.dead_symbols],
+            "perf_hotspots": [p.to_dict() for p in self.perf_hotspots],
             "summary": {
                 "checked_files": len(self.checked_files),
                 "boolean_hazards": len(self.boolean_hazards),
                 "complexity_hotspots": len(self.complexity_hotspots),
                 "duplicate_blocks": len(self.duplicate_blocks),
                 "dead_symbols": len(self.dead_symbols),
+                "perf_hotspots": len(self.perf_hotspots),
             },
         }
 
@@ -592,8 +597,8 @@ def _analyze_quality_file_item(
     max_nesting: int,
     max_mixed_bool_ops: int,
     content: Optional[str] = None,
-) -> Optional[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]]]]:
-    """Compute `(rel_path, hazards_raw, hotspots_raw, clone_rows_raw)` in one pass for a non-test file."""
+) -> Optional[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]], list[list[Any]]]]:
+    """Compute `(rel_path, hazards_raw, hotspots_raw, clone_rows_raw, perf_raw)` in one pass for a non-test file."""
     if content is None:
         try:
             with open(abs_path, "r", encoding="utf-8", errors="replace") as handle:
@@ -652,7 +657,14 @@ def _analyze_quality_file_item(
         [ln, sig, tok_n]
         for ln, sig, tok_n in _tokenize_file_for_clones(rel_path, content, lang, stripped=stripped)
     ]
-    return rel_path, hazards_raw, hotspots_raw, clone_rows_raw
+
+    # 4. PERF001/PERF002 frontend layout-thrashing & Canvas 2D hotspots (JS/TS/JSX/TSX/HTML)
+    perf_objs = _perf_checks.detect_perf_hotspots(rel_path, content, lang)
+    perf_raw = [
+        [p.rule_id, p.file, p.line, p.end_line, p.kind, p.symbol, p.message, p.hint]
+        for p in perf_objs
+    ]
+    return rel_path, hazards_raw, hotspots_raw, clone_rows_raw, perf_raw
 
 
 def _analyze_quality_batch_worker(
@@ -662,10 +674,10 @@ def _analyze_quality_batch_worker(
         int,
         int,
     ],
-) -> list[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]]]]:
-    """Top-level picklable worker batch for parallel COMP001/COMP002/DUP001 analysis."""
+) -> list[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]], list[list[Any]]]]:
+    """Top-level picklable worker batch for parallel COMP001/COMP002/DUP001/PERF001/PERF002 analysis."""
     items, max_complexity, max_nesting, max_mixed_bool_ops = args
-    results: list[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]]]] = []
+    results: list[tuple[str, list[list[Any]], list[list[Any]], list[list[Any]], list[list[Any]]]] = []
     for mod_id, abs_path, rel_path, lang, entities, exports_list in items:
         res = _analyze_quality_file_item(
             mod_id,
@@ -770,7 +782,9 @@ def analyze_quality(
     )
     section_key = f"quality:{q_cfg_sig}"
 
-    per_file_results: dict[str, tuple[list[list[Any]], list[list[Any]], list[list[Any]]]] = {}
+    per_file_results: dict[
+        str, tuple[list[list[Any]], list[list[Any]], list[list[Any]], list[list[Any]]]
+    ] = {}
     uncached_items: list[tuple[str, str, str, str, list[tuple[str, str, int]], list[str]]] = []
     sha_by_rel: dict[str, Optional[str]] = {}
     ent_sig_by_rel: dict[str, str] = {}
@@ -791,8 +805,9 @@ def analyze_quality(
                 and "h" in cached
                 and "c" in cached
                 and "r" in cached
+                and "p" in cached
             ):
-                per_file_results[rel_path] = (cached["h"], cached["c"], cached["r"])
+                per_file_results[rel_path] = (cached["h"], cached["c"], cached["r"], cached["p"])
                 continue
         exports_list = list(g.exports.get(mod_id, ()))
         uncached_items.append((mod_id, abs_path, rel_path, lang, entities, exports_list))
@@ -817,8 +832,8 @@ def analyze_quality(
                     with _gate_cache.make_process_pool(effective_jobs) as pool:
                         mapped_q = list(pool.map(_analyze_quality_batch_worker, batches))
                 for batch_res in mapped_q:
-                    for rel_path, hz_raw, hs_raw, rows_raw in batch_res:
-                        per_file_results[rel_path] = (hz_raw, hs_raw, rows_raw)
+                    for rel_path, hz_raw, hs_raw, rows_raw, perf_raw in batch_res:
+                        per_file_results[rel_path] = (hz_raw, hs_raw, rows_raw, perf_raw)
                         if cache_active:
                             gate_cache.put_section(
                                 rel_path,
@@ -829,6 +844,7 @@ def analyze_quality(
                                     "h": hz_raw,
                                     "c": hs_raw,
                                     "r": rows_raw,
+                                    "p": perf_raw,
                                 },
                             )
                 ran_parallel = True
@@ -851,8 +867,8 @@ def analyze_quality(
                     content=pre_content,
                 )
                 if res is not None:
-                    r_rel, hz_raw, hs_raw, rows_raw = res
-                    per_file_results[r_rel] = (hz_raw, hs_raw, rows_raw)
+                    r_rel, hz_raw, hs_raw, rows_raw, perf_raw = res
+                    per_file_results[r_rel] = (hz_raw, hs_raw, rows_raw, perf_raw)
                     if cache_active:
                         gate_cache.put_section(
                             r_rel,
@@ -863,16 +879,18 @@ def analyze_quality(
                                 "h": hz_raw,
                                 "c": hs_raw,
                                 "r": rows_raw,
+                                "p": perf_raw,
                             },
                         )
 
     # Assemble deterministic results in sorted file order
     hazards: list[BooleanHazard] = []
     hotspots: list[ComplexityHotspot] = []
+    perf_hotspots: list[_perf_checks.PerfHotspot] = []
     clone_rows_by_file: dict[str, list[tuple[int, str, int]]] = {}
 
     for rel_path in sorted(per_file_results.keys()):
-        hz_raw, hs_raw, rows_raw = per_file_results[rel_path]
+        hz_raw, hs_raw, rows_raw, perf_raw = per_file_results[rel_path]
         if rel_path in focus_rel_set:
             for item in hz_raw:
                 hazards.append(
@@ -898,11 +916,90 @@ def analyze_quality(
                         lang=item[8],
                     )
                 )
+            for item in perf_raw:
+                perf_hotspots.append(
+                    _perf_checks.PerfHotspot(
+                        rule_id=str(item[0]),
+                        file=str(item[1]),
+                        line=int(item[2]),
+                        end_line=int(item[3]),
+                        kind=str(item[4]),
+                        symbol=str(item[5]),
+                        message=str(item[6]),
+                        hint=str(item[7]),
+                    )
+                )
         if len(rows_raw) >= min_dup_lines:
             clone_rows_by_file[rel_path] = [(int(r[0]), str(r[1]), int(r[2])) for r in rows_raw]
 
+    # Also scan standalone HTML templates with inline <script> blocks for PERF001/PERF002
+    # (HTML files are not code-graph modules, so they would otherwise bypass JS/TS perf checks).
+    html_candidates: list[tuple[str, str]] = []
+    if norm_filter is not None and not is_full_repo:
+        for rel_f in sorted(norm_filter):
+            ext = os.path.splitext(rel_f)[1].lower()
+            if ext not in (".html", ".htm") or _dead_code.is_test_path(rel_f):
+                continue
+            abs_f = os.path.join(root, rel_f)
+            if os.path.isfile(abs_f):
+                html_candidates.append((rel_f, abs_f))
+    else:
+        skip_dirs = _gate_cache._MERKLE_SKIP_DIRS | _gate_cache._MERKLE_ROOT_ONLY_SKIP_DIRS
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+            for fname in sorted(filenames):
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in (".html", ".htm"):
+                    continue
+                abs_f = os.path.join(dirpath, fname)
+                rel_f = os.path.relpath(abs_f, root).replace("\\", "/")
+                if _dead_code.is_test_path(rel_f) or "/fixtures/" in ("/" + rel_f):
+                    continue
+                html_candidates.append((rel_f, abs_f))
+
+    for rel_f, abs_f in html_candidates:
+        if rel_f in per_file_results:
+            continue
+        html_perf_raw: Optional[list[list[Any]]] = None
+        html_sha: Optional[str] = None
+        if cache_active:
+            html_sha = gate_cache.file_sha256(rel_f)
+            if html_sha is not None:
+                cached_p = gate_cache.get_section(rel_f, html_sha, "perf_html")
+                if isinstance(cached_p, list):
+                    html_perf_raw = cached_p
+        if html_perf_raw is None:
+            try:
+                with open(abs_f, "r", encoding="utf-8", errors="replace") as fh:
+                    html_txt = fh.read()
+            except OSError:
+                continue
+            if "<script" not in html_txt.lower():
+                html_perf_raw = []
+            else:
+                html_perf_raw = [
+                    [p.rule_id, p.file, p.line, p.end_line, p.kind, p.symbol, p.message, p.hint]
+                    for p in _perf_checks.detect_perf_hotspots(rel_f, html_txt, "html")
+                ]
+            if cache_active and html_sha is not None:
+                gate_cache.put_section(rel_f, html_sha, "perf_html", html_perf_raw)
+        for item in html_perf_raw:
+            perf_hotspots.append(
+                _perf_checks.PerfHotspot(
+                    rule_id=str(item[0]),
+                    file=str(item[1]),
+                    line=int(item[2]),
+                    end_line=int(item[3]),
+                    kind=str(item[4]),
+                    symbol=str(item[5]),
+                    message=str(item[6]),
+                    hint=str(item[7]),
+                )
+            )
+
     hazards.sort(key=lambda h: (h.file, h.line, h.end_line))
     hotspots.sort(key=lambda h: (-h.complexity, -h.max_nesting, h.file, h.line, h.symbol))
+    perf_hotspots.sort(key=lambda p: (p.file, p.line, p.rule_id, p.kind))
 
     # 3. DUP001 structural duplicates across repo touching at least one focused file
     dups: Optional[tuple[DuplicateBlock, ...]] = None
@@ -962,6 +1059,7 @@ def analyze_quality(
         complexity_hotspots=tuple(hotspots),
         duplicate_blocks=dups,
         dead_symbols=dead_symbols,
+        perf_hotspots=tuple(perf_hotspots),
     )
 
 
@@ -979,7 +1077,8 @@ def format_quality(report: QualityReport, fmt: str = "sexp") -> str:
             f"{len(report.complexity_hotspots)} complexity hotspots, "
             f"{len(report.boolean_hazards)} boolean hazards, "
             f"{len(report.duplicate_blocks)} duplicate blocks, "
-            f"{len(report.dead_symbols)} dead exports"
+            f"{len(report.dead_symbols)} dead exports, "
+            f"{len(report.perf_hotspots)} perf hotspots"
         ]
         if report.complexity_hotspots:
             lines.append("\nComplexity hotspots (COMP002):")
@@ -1002,6 +1101,10 @@ def format_quality(report: QualityReport, fmt: str = "sexp") -> str:
             lines.append("\nDead / unused exports (DEAD001):")
             for s in report.dead_symbols:
                 lines.append(f"  [{s.reason}] {s.file}:{s.line}  {s.kind} {s.symbol}")
+        if report.perf_hotspots:
+            lines.append("\nUI/Canvas performance hotspots (PERF001/PERF002):")
+            for p in report.perf_hotspots:
+                lines.append(f"  [{p.rule_id}:{p.kind}] {p.file}:{p.line}-{p.end_line}  {p.symbol}  {p.message}")
         return "\n".join(lines)
 
     lines = [
@@ -1009,7 +1112,8 @@ def format_quality(report: QualityReport, fmt: str = "sexp") -> str:
         f":complexity {len(report.complexity_hotspots)} "
         f":boolean-hazards {len(report.boolean_hazards)} "
         f":duplicates {len(report.duplicate_blocks)} "
-        f":dead {len(report.dead_symbols)}"
+        f":dead {len(report.dead_symbols)} "
+        f":perf {len(report.perf_hotspots)}"
     ]
     for h in report.complexity_hotspots:
         lines.append(
@@ -1030,6 +1134,11 @@ def format_quality(report: QualityReport, fmt: str = "sexp") -> str:
         lines.append(
             f" (dead-symbol {_sexp_str(s.qualified)} :file {_sexp_str(s.file)} "
             f":line {s.line} :kind {s.kind} :reason {s.reason})"
+        )
+    for p in report.perf_hotspots:
+        lines.append(
+            f" (perf-hotspot {p.rule_id} :kind {p.kind} :file {_sexp_str(p.file)} "
+            f":line {p.line} :end-line {p.end_line} :symbol {_sexp_str(p.symbol)})"
         )
     lines[-1] = lines[-1] + ")"
     return "\n".join(lines)

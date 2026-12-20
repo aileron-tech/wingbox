@@ -25,7 +25,7 @@ if __package__:
 else:
     import portable as _portable  # type: ignore[no-redef]
 
-GATE_CACHE_VERSION = 5
+GATE_CACHE_VERSION = 6
 GATE_CACHE_REL_PATH = os.path.join(".wingbox", "cache.gate.json")
 GATE_SNAPSHOT_REL_PATH = os.path.join(".wingbox", "cache.gate-snapshot.json")
 DEFAULT_MAX_WORKERS = 8
@@ -430,6 +430,16 @@ class GateCache:
         if sections.get(section_key) != value:
             sections[section_key] = value
             self._dirty = True
+
+    def merkle_prev_files(self) -> dict[str, tuple[str, int, int]]:
+        """Stat hints `rel -> (sha256, size, mtime_ns)` that let `build_merkle_tree` skip re-reading unchanged files."""
+        if not self.enabled:
+            return {}
+        return {
+            rel: (entry["sha256"], int(entry.get("size") or 0), int(entry.get("mtime_ns") or 0))
+            for rel, entry in self._entries.items()
+            if entry.get("mtime_ns")
+        }
 
     def seed_from_merkle(self, tree: "MerkleTree") -> None:
         """Pre-populate in-memory run SHA-256 and stat maps from an already-walked MerkleTree."""

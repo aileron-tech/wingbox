@@ -652,9 +652,8 @@ def _run_quality_gate(server: Server, arguments: dict[str, Any]) -> ToolAnswer:
         for item in raw_checks:
             token = item.strip().lower()
             if token == "all":
-                for fam in cli._GATE_ALLOWED_CHECKS:
-                    if fam not in checks:
-                        checks.append(fam)
+                if "all" not in checks:
+                    checks.append("all")   # the engine expands it: the default families, plus `types` when configured
             elif token in allowed:
                 if token not in checks:
                     checks.append(token)
@@ -1037,7 +1036,7 @@ TOOLS: tuple[Tool, ...] = (
         "diff or `files` for explicit paths, `checks` to select rule families, `from_reports` to include "
         "dynamic coverage files, `depth` for blast-radius hops, `strict` to fail on any finding, `fail_on` "
         "to fail by severity, `block_rules` to fail on specific rule codes, and `format` for the report format. "
-        "Read-only: it never executes project code or modifies files.",
+        "Read-only and offline; it never executes project code, except the opt-in `types` family (see `checks`).",
         {
             "diff_ref": _string("Git ref to diff against (for example HEAD or origin/main)."),
             "files": {
@@ -1048,7 +1047,7 @@ TOOLS: tuple[Tool, ...] = (
             "checks": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
-                "description": "Gate families to run: arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality.",
+                "description": "Gate families to run: arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality, types (opt-in: starts the machine's own type checker offline, never the repository's unless WINGBOX_TYPES_TRUST_PROJECT=1 is set in the server environment). `all` is the nine default families.",
             },
             "from_reports": {
                 "type": "array",

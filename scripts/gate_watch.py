@@ -45,7 +45,22 @@ _FULL_REBUILD_BASENAMES: frozenset[str] = frozenset({
     ".gitignore",
 })
 
+# Configuration of the native type checkers (`types` family): a change re-evaluates the whole repository.
+_FULL_REBUILD_BASENAMES = _FULL_REBUILD_BASENAMES | frozenset({
+    "pyrightconfig.json",
+    "mypy.ini",
+    ".mypy.ini",
+    "Cargo.lock",
+    "go.sum",
+    "go.work",
+})
+
 _MAX_INCREMENTAL_CHANGED_FILES = 25
+
+
+def _is_repo_wide_control_file(rel: str) -> bool:
+    base = os.path.basename(rel)
+    return base in _FULL_REBUILD_BASENAMES or (base.startswith("tsconfig") and base.endswith(".json"))
 
 
 @dataclass(frozen=True)
@@ -77,7 +92,7 @@ def _requires_full_reeval(diff: _gate_cache.MerkleDiff) -> bool:
     for rel in source_touched:
         if rel.startswith(".wingbox/") or rel == ".wingbox":
             return True
-        if os.path.basename(rel) in _FULL_REBUILD_BASENAMES:
+        if _is_repo_wide_control_file(rel):
             return True
     return False
 
@@ -101,7 +116,7 @@ def _rebuild_merged_result(
             deduped.setdefault(finding.fingerprint, finding)
 
     severity_rank = {"error": 0, "warning": 1, "info": 2}
-    family_rank = {fam: idx for idx, fam in enumerate(_gates.ALL_GATE_FAMILIES)}
+    family_rank = {fam: idx for idx, fam in enumerate(_gates.VALID_GATE_FAMILIES)}
     sorted_findings = tuple(sorted(
         deduped.values(),
         key=lambda f: (
@@ -311,6 +326,14 @@ class RealtimeGateSession:
                 else:
                     del self._findings_by_file[rel_k]
 
+    def _drop_family_findings(self, family: str) -> None:
+        for rel_k in list(self._findings_by_file.keys()):
+            kept = tuple(f for f in self._findings_by_file[rel_k] if f.family != family)
+            if kept:
+                self._findings_by_file[rel_k] = kept
+            else:
+                del self._findings_by_file[rel_k]
+
     def check_merkle(self) -> tuple[_gate_cache.MerkleTree, _gate_cache.MerkleDiff]:
         """Scan workspace Merkle tree against previous in-memory tree without running gates."""
         with self._lock:
@@ -349,7 +372,7 @@ class RealtimeGateSession:
     ) -> RealtimeUpdate:
         """Evaluate repository gates using Merkle diff + 1-hop incremental blast-radius merge."""
         t0 = time.perf_counter()
-        checks_norm, checks_err = _gates._normalize_checks(checks)
+        checks_norm, checks_err = _gates._normalize_checks(checks, self.abs_root)
         _, fail_on_err = _gates._normalize_fail_on(fail_on)
         _, block_rules_err = _gates._normalize_block_rules(block_rules)
         valid_policy = not (checks_err or fail_on_err or block_rules_err)
@@ -462,6 +485,8 @@ class RealtimeGateSession:
                 and not self._last_result.error
                 and bool(diff.added or diff.modified or diff.deleted)
                 and not _requires_full_reeval(diff)
+                # A deleted file breaks importers the 1-hop graph may no longer know: the checker re-judges everything.
+                and not ("types" in checks_norm and diff.deleted)
             )
 
             if can_incremental:
@@ -505,6 +530,8 @@ class RealtimeGateSession:
                             preloaded_graph=preloaded_graph,
                             preloaded_cache=gcache,
                             force_include_dead=include_quality,
+                            merkle_tree=next_tree,
+                            types_project_wide=True,
                         )
                     finally:
                         if gcache is not None:
@@ -518,6 +545,9 @@ class RealtimeGateSession:
                         self._prune_cross_file_dup_refs(impacted_set | deleted)
                         for rel in impacted_sorted:
                             self._findings_by_file.pop(rel, None)
+                        if "types" in checks_norm:
+                            # A checker judges the whole project: its answer replaces every earlier `types` finding.
+                            self._drop_family_findings("types")
 
                         delta_by_file: dict[str, list[_gates.QualityGateFinding]] = defaultdict(list)
                         for f in delta_res.findings:
@@ -529,7 +559,8 @@ class RealtimeGateSession:
                                 # Never overwrite unrelated files; only merge cross-file DUP001 referencing impacted files
                                 dup_additions = [
                                     f for f in bucket
-                                    if f.rule_id == "DUP001" and f.metadata.get("match_file") in impacted_set
+                                    if f.family == "types"
+                                    or (f.rule_id == "DUP001" and f.metadata.get("match_file") in impacted_set)
                                 ]
                                 if dup_additions:
                                     existing = list(self._findings_by_file.get(rel, ()))
@@ -613,6 +644,7 @@ class RealtimeGateSession:
                     use_cache=use_cache,
                     preloaded_graph=preloaded_graph,
                     preloaded_cache=gcache,
+                    merkle_tree=next_tree,
                 )
             finally:
                 if gcache is not None:

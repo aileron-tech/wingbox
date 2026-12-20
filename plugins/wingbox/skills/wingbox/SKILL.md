@@ -193,7 +193,7 @@ its command table also includes the MCP setup row.
 | `wingbox surfaces [PATH ...] [--files PATH ...] [--diff [REF]] [--strict] [--format sexp\|json\|human] [--no-refresh]` | 3-Surface Tracking System (`backend-api`, `frontend-api`, `data-access`) with per-service microservice scoping and deterministic drift checks: `SURF001` (orphan frontend API call), `SURF002` (cross-surface contract impact when editing routes/schemas), and `SURF003` (data-access capability leak and cross-service shared-DB leak). Pure static analysis across TypeScript/JS, Python, Go, Rust, SQL, Prisma, and OpenAPI. Exit 0 by default (1 with `--strict` when findings > 0) | `wingbox surfaces --diff --json`, `wingbox surfaces --files api/routes/orders.ts --human` |
 | `wingbox affected-tests [FILE ...] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp\|json\|human] [--no-refresh]` | Reverse-dependency BFS from edited source files (with C/C++ paired-header expansion and cycle safety) returning affected test files sorted deterministically into `direct` (distance 1) and `transitive` (distance >= 2). `--depth 0` (default) is unlimited; `--depth 1` returns direct tests only. Unresolved inputs appear in `missingFiles` / `:missing` with exit 0; exit 2 on invalid args or missing inputs, 3 on missing graph/error | `wingbox affected-tests src/sinks/ConsoleSink.ts`, `wingbox affected-tests --diff --depth 1 --json` |
 | `wingbox coverage for\|of\|gaps\|gate [...] [--from REPORT] [--diff [REF]] [--format sexp\|json\|human\|...] [--no-refresh]` | Bidirectional 100% read-only test coverage combining static code-graph edges with optional dynamic `--from` reports (LCOV, Cobertura XML, Go `cover.out`, Jest/Vitest JSON, Python `coverage.py` JSON with per-test `contexts`). `for <file\|file::symbol\|symbol>` ranks covering tests by specificity; `of <test_file>` lists covered production modules and symbols; `gaps [<file\|file::symbol\|symbol>] [--diff [REF]]` reports uncovered files or per-symbol `line..end_line` spans; `gate [--diff [REF]] [--from REPORT ...] [--depth N] [--strict] [--format FMT]` runs the `COV001..COV003` impact-surface coverage CI gate | `wingbox coverage for app/calc.py::add --from lcov.info`, `wingbox coverage gate --diff origin/main --format github` |
-| `wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--depth N] [--strict] [--format FMT] [--out PATH] [--no-refresh]` | Deterministic offline CI quality gate across 7 rule families (`arch`, `surfaces`, `coverage`, `wiring`, `risk`, `test-integrity`, `security`). Formats: `sexp` (default), `json`, `human`, `github`, `gitlab` (`gl-code-quality-report.json`), `azure` (`##vso[task.logissue]`), `sarif` (SARIF 2.1.0), and `markdown`. Exit 0 clean/warning-only, 1 `--strict` failure, 2 invalid args, 3 missing graph or unreadable coverage artifact | `wingbox gate --diff origin/main --checks arch,surfaces,coverage --format github --strict`, `wingbox gate --diff --format sarif --out wingbox.sarif` |
+| `wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--depth N] [--strict] [--format FMT] [--out PATH] [--no-refresh]` | Deterministic offline CI quality gate across 7 rule families (`arch`, `surfaces`, `coverage`, `wiring`, `risk`, `test-integrity`, `security`), plus the opt-in `types` family (`--checks types`: the diagnostics of the project's native type checker as `TYPE001`-`TYPE003`; see "Type checks" below). Formats: `sexp` (default), `json`, `human`, `github`, `gitlab` (`gl-code-quality-report.json`), `azure` (`##vso[task.logissue]`), `sarif` (SARIF 2.1.0), and `markdown`. Exit 0 clean/warning-only, 1 `--strict` failure, 2 invalid args, 3 missing graph or unreadable coverage artifact | `wingbox gate --diff origin/main --checks arch,surfaces,coverage --format github --strict`, `wingbox gate --diff --format sarif --out wingbox.sarif` |
 | `find_function <name>` | Find function/method definitions | `find_function createOrder` |
 | `find_type <name>` | Find type/class/module/interface/enum definitions | `find_type DriveDbCommitResponse` |
 | `find_callchain <src> <tgt> [depth]` | Trace call path between functions | `find_callchain createOrder processPayment` |
@@ -439,6 +439,21 @@ can run the build of the project and fetch its dependencies from a package
 registry, so use `--lsp` only when the user asks for it: it is the one build
 option under which the code of the project may run and the network may be
 reached.
+
+## Type Checks
+
+`wingbox gate --checks types` and `wingbox watch --checks types` add the
+diagnostics of the project's own type checker to the findings: `tsgo` or `tsc`
+(each `tsconfig.json`), `pyright` or `mypy`, `cargo check`, `go vet`.
+`TYPE001` is an error and `TYPE002` a warning, with the exact file, line,
+`metadata.column` and compiler `metadata.code`; `TYPE003` means a project could
+not be checked (no checker, not allowed, timeout): treat it as unknown, never as
+clean. The family is opt-in (it is not in `all`; `types: {enabled: true}` in
+`.wingbox/config.yaml` adds it), runs offline, writes nothing outside
+`.wingbox/`, and the checker comes from `PATH` only. Run it only when the user
+asks; a checker that can run the project's own code (a `node_modules/.bin`
+binary, `cargo check` build scripts, mypy `plugins`) is skipped unless the user
+sets `WINGBOX_TYPES_TRUST_PROJECT=1` in the environment.
 
 Use repeatable `--exclude-dir NAME` options for tracked snapshots, generated
 fixtures, or other source-shaped trees that are not part of the live product.

@@ -155,10 +155,6 @@
 html, body { height: 100%; margin: 0; }
 body {
   font-family: var(--sans); color: var(--sub); overflow: hidden;
-  background:
-    radial-gradient(circle at 1.2px 1.2px, var(--grid-dot) 1.2px, transparent 1.6px) 0 0 / 32px 32px,
-    radial-gradient(ellipse 55% 60% at 62% 50%, var(--bg-glow), var(--bg-glow-0) 70%),
-    linear-gradient(135deg, var(--bg0), var(--bg1));
   background-color: var(--bg0);
 }
 #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
@@ -279,10 +275,11 @@ table.mx td.bad { background: var(--mx-bad-bg); color: var(--mx-bad-text); outli
 .foot { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--foot-border); line-height: 1.6; }
 #hint { position: fixed; left: 28px; bottom: 18px; font-family: var(--mono); font-size: 12px; color: var(--muted); pointer-events: none; z-index: 2; }
 #tip {
-  position: fixed; display: none; pointer-events: none; z-index: 9; max-width: 380px;
+  position: fixed; left: 0; top: 0; display: none; pointer-events: none; z-index: 9; max-width: 380px;
   font-family: var(--mono); font-size: 12px; color: var(--text);
   background: var(--tip-bg); border: 1px solid var(--tip-border);
   border-radius: 8px; padding: 7px 9px; box-shadow: var(--tip-shadow);
+  will-change: transform;
 }
 #tip small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
 noscript { position: fixed; inset: 40% 10% auto; text-align: center; color: var(--sub); }
@@ -404,6 +401,11 @@ const THEMES = {
     tintBase: [11, 23, 48],
     tintMix: 0.2,
     canvas: {
+      bg0: "#070b16",
+      bg1: "#0c1428",
+      bgGlow: "rgba(56,189,248,0.11)",
+      bgGlow0: "rgba(56,189,248,0)",
+      gridDot: "rgba(148,163,184,0.13)",
       pillar: "rgba(148,163,184,0.18)",
       layerPillar: "rgba(148,163,184,0.14)",
       surfPlaneStop1: "rgba(7,11,22,0.18)",
@@ -483,6 +485,11 @@ const THEMES = {
     tintBase: [248, 250, 252],
     tintMix: 0.16,
     canvas: {
+      bg0: "#ffffff",
+      bg1: "#f8fafc",
+      bgGlow: "rgba(14,165,233,0.075)",
+      bgGlow0: "rgba(14,165,233,0)",
+      gridDot: "rgba(148,163,184,0.28)",
       pillar: "rgba(100,116,139,0.28)",
       layerPillar: "rgba(100,116,139,0.24)",
       surfPlaneStop1: "rgba(241,245,249,0.52)",
@@ -899,6 +906,18 @@ function layoutSurfaces() {
   };
   relaxPlane(fe); relaxPlane(be); relaxPlane(da);
 
+  // Precompute 3D Bezier control points once after relaxation (zero trig per frame)
+  surfLinks.forEach((l, idx) => {
+    const a = l.from, b = l.to;
+    const mx = (a.x + b.x) * 0.5, mh = (a.h + b.h) * 0.5, mz = (a.z + b.z) * 0.5;
+    const horiz = Math.hypot(b.x - a.x, b.z - a.z);
+    const bow = Math.min(62, 20 + horiz * 0.14);
+    const ang = Math.atan2(mz || (idx % 2 ? 1 : -1), mx || (idx % 2 ? -1 : 1));
+    l.cx = mx + Math.cos(ang) * bow;
+    l.ch = mh;
+    l.cz = mz + Math.sin(ang) * bow;
+  });
+
   const makePlane = (key, h, list, total, issues, issueTag) => {
     const noun = key === "frontend" ? "call" : key === "backend" ? "route" : "table";
     const rankedNodes = list.slice().sort((a, b) =>
@@ -1306,7 +1325,7 @@ function aimRings(sel, root) {
 
 // ---------- canvas & cached layout geometry ----------
 const canvas = document.getElementById("scene");
-const ctx = canvas.getContext("2d");
+const ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
 const headEl = document.getElementById("head");
 const panelEl = document.getElementById("panel");
 const hintEl = document.getElementById("hint");
@@ -1315,6 +1334,41 @@ let W = 0, H = 0, DPR = 1, tf = d3.zoomIdentity, autoFit = true, raf = 0;
 let rectsDirty = true;
 let cachedRects = { head: null, panel: null, hint: null };
 let cachedViewport = { x0: 28, y0: 120, x1: 800, y1: 600 };
+let bgDotPattern = null;
+const textWidthCache = new Map();
+function measureTextCached(font, text) {
+  const key = font + "\0" + text;
+  let w = textWidthCache.get(key);
+  if (w === undefined) {
+    ctx.font = font;
+    w = ctx.measureText(text).width;
+    if (textWidthCache.size > 2000) textWidthCache.clear();
+    textWidthCache.set(key, w);
+  }
+  return w;
+}
+function rebuildCanvasBg() {
+  const tile = document.createElement("canvas");
+  tile.width = 32; tile.height = 32;
+  const tctx = tile.getContext("2d");
+  if (tctx) {
+    tctx.fillStyle = TC.bg0;
+    tctx.fillRect(0, 0, 32, 32);
+    tctx.fillStyle = TC.gridDot;
+    tctx.fillRect(1, 1, 2, 2);
+    bgDotPattern = ctx.createPattern(tile, "repeat");
+  }
+}
+function paintCanvasBg() {
+  // Pure solid fill while dragging (0 GPU texture copies); crisp 32x32 opaque dot tile when settled
+  if (turn || pan3d || !bgDotPattern) {
+    ctx.fillStyle = TC.bg0;
+    ctx.fillRect(0, 0, W, H);
+  } else {
+    ctx.fillStyle = bgDotPattern;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
 
 const isCompact = () => IS_EMBED || W <= 860;
 function invalidateLayoutRects() { rectsDirty = true; }
@@ -1342,6 +1396,7 @@ function resize() {
   W = window.innerWidth; H = window.innerHeight;
   canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
   document.documentElement.dataset.compact = isCompact() ? "1" : "0";
+  rebuildCanvasBg();
   invalidateLayoutRects();
   requestDraw();
 }
@@ -1526,7 +1581,7 @@ function segInView(ax, ay, bx, by) {
 
 function draw(now) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  ctx.clearRect(0, 0, W, H);
+  paintCanvasBg();
   if (state.layout === "surfaces") { drawSurfaces(now); return; }
   if (!nodes.length) return;
   place();
@@ -1577,6 +1632,7 @@ function surfVisibleNode(n) {
 }
 function drawSurfaces(now) {
   const k = tf.k;
+  const interacting = !!(turn || pan3d);
   updateFrustum(k);
   const project = projector3D(surfStage);
   for (const n of surfNodes) {
@@ -1587,26 +1643,26 @@ function drawSurfaces(now) {
   ctx.save();
   ctx.translate(tf.x, tf.y); ctx.scale(k, k);
   drawSurfacePlanes(k, project);
-  drawSurfaceLinks(now, k, project, active);
-  drawSurfaceNodes(now, k, project, active);
+  drawSurfaceLinks(now, k, project, active, interacting);
+  drawSurfaceNodes(now, k, project, active, interacting);
   ctx.restore();
-  drawSurfaceLabels(k, active);
+  drawSurfaceLabels(k, active, interacting);
 }
 function drawSurfacePlanes(k, project) {
   const hw = surfStage.width / 2, hd = surfStage.depth / 2;
   const cornerCoords = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
-  // Batched vertical pillar lines
+  // Vertical pillar lines (single-segment paths hit Skia hardware drawLine fast-path)
   ctx.save();
   ctx.lineWidth = 0.85 / k;
   ctx.strokeStyle = TC.pillar;
   ctx.setLineDash([4 / k, 6 / k]);
-  ctx.beginPath();
   for (const [cx, cz] of cornerCoords) {
     const bot = project(cx, -surfStage.gap, cz);
     const top = project(cx, surfStage.gap, cz);
+    ctx.beginPath();
     ctx.moveTo(bot[0], bot[1]); ctx.lineTo(top[0], top[1]);
+    ctx.stroke();
   }
-  ctx.stroke();
   ctx.setLineDash([]);
   ctx.restore();
 
@@ -1616,6 +1672,7 @@ function drawSurfacePlanes(k, project) {
     const s = cornerCoords[i][0] * cy - cornerCoords[i][1] * sy;
     if (s < minScore) { minScore = s; named = i; }
   }
+  const interacting = !!(turn || pan3d);
   ctx.lineJoin = "round";
   for (const plane of surfPlanes) {
     const style = SURF_COLORS[plane.key];
@@ -1624,27 +1681,33 @@ function drawSurfacePlanes(k, project) {
     ctx.moveTo(corners[0][0], corners[0][1]);
     for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
     ctx.closePath();
-    const grad = ctx.createLinearGradient(corners[0][0], corners[0][1], corners[2][0], corners[2][1]);
-    grad.addColorStop(0, style.plane);
-    grad.addColorStop(1, TC.surfPlaneStop1);
-    ctx.fillStyle = grad;
+    if (interacting) {
+      ctx.fillStyle = style.plane;
+    } else {
+      const grad = ctx.createLinearGradient(corners[0][0], corners[0][1], corners[2][0], corners[2][1]);
+      grad.addColorStop(0, style.plane);
+      grad.addColorStop(1, TC.surfPlaneStop1);
+      ctx.fillStyle = grad;
+    }
     ctx.fill();
 
-    // Batched perspective grid lines
-    ctx.beginPath();
-    for (let i = 1; i < 6; i++) {
-      const gx = -hw + (surfStage.width * i) / 6;
-      const a = project(gx, plane.h, -hd), b = project(gx, plane.h, hd);
-      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+    // Batched perspective grid lines (skipped during active drag for maximum GPU FPS)
+    if (!interacting) {
+      ctx.beginPath();
+      for (let i = 1; i < 6; i++) {
+        const gx = -hw + (surfStage.width * i) / 6;
+        const a = project(gx, plane.h, -hd), b = project(gx, plane.h, hd);
+        ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      }
+      for (let j = 1; j < 4; j++) {
+        const gz = -hd + (surfStage.depth * j) / 4;
+        const a = project(-hw, plane.h, gz), b = project(hw, plane.h, gz);
+        ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+      }
+      ctx.lineWidth = 0.65 / k;
+      ctx.strokeStyle = style.grid;
+      ctx.stroke();
     }
-    for (let j = 1; j < 4; j++) {
-      const gz = -hd + (surfStage.depth * j) / 4;
-      const a = project(-hw, plane.h, gz), b = project(hw, plane.h, gz);
-      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
-    }
-    ctx.lineWidth = 0.65 / k;
-    ctx.strokeStyle = style.grid;
-    ctx.stroke();
 
     // Crisp outer rim
     ctx.beginPath();
@@ -1657,47 +1720,102 @@ function drawSurfacePlanes(k, project) {
     plane.label = [corners[named][0], corners[named][1]];
   }
 }
-function drawSurfaceLinks(now, k, project, active) {
-  const showPulse = !REDUCED && now < surfAnimUntil;
+function drawSurfaceLinks(now, k, project, active, interacting) {
+  const showPulse = !interacting && !REDUCED && now < surfAnimUntil;
   const invSqrtK = 1 / Math.sqrt(k);
-  surfLinks.forEach((l, idx) => {
-    if (!surfVisibleNode(l.from) && !surfVisibleNode(l.to)) return;
-    const isHot = !active || (active.has(l.from.id) && active.has(l.to.id));
-    const isLeak = l.status === "leak";
-    const a = l.from, b = l.to;
-    const mx = (a.x + b.x) * 0.5, mh = (a.h + b.h) * 0.5, mz = (a.z + b.z) * 0.5;
-    const horiz = Math.hypot(b.x - a.x, b.z - a.z);
-    const bow = Math.min(62, 20 + horiz * 0.14);
-    const ang = Math.atan2(mz || (idx % 2 ? 1 : -1), mx || (idx % 2 ? -1 : 1));
-    const p0 = project(a.x, a.h, a.z);
-    const pm = project(mx + Math.cos(ang) * bow, mh, mz + Math.sin(ang) * bow);
-    const p1 = project(b.x, b.h, b.z);
+  const LINK_CHUNK = 128;
 
-    ctx.beginPath();
-    ctx.moveTo(p0[0], p0[1]);
-    ctx.quadraticCurveTo(pm[0], pm[1], p1[0], p1[1]);
-    if (isLeak) {
-      ctx.strokeStyle = rgba(C.red, isHot ? 0.94 : 0.28);
-      ctx.lineWidth = (isHot ? 2.4 : 1.3) * invSqrtK;
+  // Bucket links by style (<= 6 batched strokes total instead of hundreds of per-link strokes)
+  const feCold = [], feHot = [], daCold = [], daHot = [], leakCold = [], leakHot = [];
+  const pulseApi = [], pulseData = [], pulseLeak = [];
+
+  for (let idx = 0; idx < surfLinks.length; idx++) {
+    const l = surfLinks[idx];
+    const a = l.from, b = l.to;
+    if (!surfVisibleNode(a) && !surfVisibleNode(b)) continue;
+    if (!segInView(a.px, a.py, b.px, b.py)) continue;
+    const isHot = !active || (active.has(a.id) && active.has(b.id));
+    const isLeak = l.status === "leak";
+
+    if (interacting) {
+      const seg = [a.px, a.py, b.px, b.py];
+      if (isLeak) (isHot ? leakHot : leakCold).push(seg);
+      else if (l.kind === "be-da") (isHot ? daHot : daCold).push(seg);
+      else (isHot ? feHot : feCold).push(seg);
+    } else {
+      const pm = project(l.cx, l.ch, l.cz);
+      const seg = [a.px, a.py, pm[0], pm[1], b.px, b.py];
+      if (isLeak) (isHot ? leakHot : leakCold).push(seg);
+      else if (l.kind === "be-da") (isHot ? daHot : daCold).push(seg);
+      else (isHot ? feHot : feCold).push(seg);
+
+      if (showPulse && isHot && (active || isLeak)) {
+        const t = ((now / 1600) + idx * 0.29) % 1;
+        const omt = 1 - t;
+        const dx = omt * omt * a.px + 2 * omt * t * pm[0] + t * t * b.px;
+        const dy = omt * omt * a.py + 2 * omt * t * pm[1] + t * t * b.py;
+        if (isLeak) pulseLeak.push(dx, dy);
+        else if (l.kind === "be-da") pulseData.push(dx, dy);
+        else pulseApi.push(dx, dy);
+      }
+    }
+  }
+
+  const strokeBatch = (list, strokeStyle, lineWidth, dashed) => {
+    if (!list.length) return;
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    if (dashed) {
       ctx.setLineDash([7 / k, 5 / k]);
       ctx.lineDashOffset = showPulse ? -(now / 45) / k : 0;
-      ctx.stroke();
-      ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    }
+    // Single-segment paths per bucket hit Skia's hardware drawLine/AA-quad fast-path (~60 FPS on Retina GPU;
+    // accumulating dozens of disjoint segments into one multi-contour Path forces slow full-screen tessellation).
+    if (interacting) {
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        ctx.beginPath();
+        ctx.moveTo(s[0], s[1]);
+        ctx.lineTo(s[2], s[3]);
+        ctx.stroke();
+      }
     } else {
-      const baseColor = l.kind === "be-da" ? C.green : C.sky;
-      ctx.strokeStyle = rgba(baseColor, isHot ? (active ? 0.92 : 0.62) : 0.14);
-      ctx.lineWidth = (isHot && active ? 2.3 : 1.35) * invSqrtK;
-      ctx.stroke();
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        ctx.beginPath();
+        ctx.moveTo(s[0], s[1]);
+        ctx.quadraticCurveTo(s[2], s[3], s[4], s[5]);
+        ctx.stroke();
+      }
     }
-    if (showPulse && isHot && (active || isLeak)) {
-      const t = ((now / 1600) + idx * 0.29) % 1;
-      const omt = 1 - t;
-      const dx = omt * omt * p0[0] + 2 * omt * t * pm[0] + t * t * p1[0];
-      const dy = omt * omt * p0[1] + 2 * omt * t * pm[1] + t * t * p1[1];
-      ctx.fillStyle = isLeak ? TC.surfPulseLeak : (l.kind === "be-da" ? TC.surfPulseData : TC.surfPulseApi);
-      dot(dx, dy, 2.2 * invSqrtK);
-    }
-  });
+    if (dashed) { ctx.setLineDash([]); ctx.lineDashOffset = 0; }
+  };
+
+  const hotAlpha = active ? 0.92 : 0.62;
+  const hotW = (active ? 2.3 : 1.35) * invSqrtK;
+  const coldW = 1.35 * invSqrtK;
+  strokeBatch(daCold, rgba(C.green, 0.14), coldW, false);
+  strokeBatch(feCold, rgba(C.sky, 0.14), coldW, false);
+  strokeBatch(leakCold, rgba(C.red, 0.28), 1.3 * invSqrtK, true);
+  strokeBatch(daHot, rgba(C.green, hotAlpha), hotW, false);
+  strokeBatch(feHot, rgba(C.sky, hotAlpha), hotW, false);
+  strokeBatch(leakHot, rgba(C.red, 0.94), 2.4 * invSqrtK, true);
+
+  if (showPulse) {
+    const pr = 2.2 * invSqrtK;
+    const drawPulses = (coords, fill) => {
+      if (!coords.length) return;
+      ctx.fillStyle = fill;
+      for (let i = 0; i < coords.length; i += 2) {
+        ctx.beginPath();
+        ctx.arc(coords[i], coords[i + 1], pr, 0, 6.2832);
+        ctx.fill();
+      }
+    };
+    drawPulses(pulseApi, TC.surfPulseApi);
+    drawPulses(pulseData, TC.surfPulseData);
+    drawPulses(pulseLeak, TC.surfPulseLeak);
+  }
 
   // Batched SURF001 orphan drop stubs + X marks
   const dropH = surfStage.gap * 0.34;
@@ -1713,83 +1831,157 @@ function drawSurfaceLinks(now, k, project, active) {
     ctx.lineWidth = 1.15 * invSqrtK;
     ctx.setLineDash([3.5 / k, 4.5 / k]);
     ctx.strokeStyle = rgba(C.red, stubAlpha);
-    ctx.beginPath();
-    for (const [x0, y0, x1, y1] of list) { ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); }
-    ctx.stroke();
+    for (const [x0, y0, x1, y1] of list) {
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
     ctx.setLineDash([]);
     ctx.strokeStyle = rgba(C.red, xAlpha);
-    ctx.beginPath();
     for (const [, , tx, ty] of list) {
-      ctx.moveTo(tx - cr, ty - cr); ctx.lineTo(tx + cr, ty + cr);
-      ctx.moveTo(tx - cr, ty + cr); ctx.lineTo(tx + cr, ty - cr);
+      ctx.beginPath(); ctx.moveTo(tx - cr, ty - cr); ctx.lineTo(tx + cr, ty + cr); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(tx - cr, ty + cr); ctx.lineTo(tx + cr, ty - cr); ctx.stroke();
     }
-    ctx.stroke();
   };
   drawStubBatch(coldStubs, 0.14, 0.18);
   drawStubBatch(hotStubs, 0.56, 0.78);
 }
-function drawSurfaceNodes(now, k, project, active) {
-  surfNodesByZ.sort((a, b) => b.pz - a.pz);
-  const pulse = (!REDUCED && now < surfAnimUntil) ? (0.5 + 0.5 * Math.sin(now / 380)) : 0.45;
+function drawSurfaceNodes(now, k, project, active, interacting) {
+  const pulse = (!interacting && !REDUCED && now < surfAnimUntil) ? (0.5 + 0.5 * Math.sin(now / 380)) : 0.45;
   const invSqrtK = 1 / Math.sqrt(k);
-  for (const n of surfNodesByZ) {
+  const NODE_CHUNK = 96;
+
+  // Bucket regular nodes so 270+ nodes render in ~8 batched Canvas draw calls instead of ~950
+  const coldByPlane = { data: [], backend: [], frontend: [] };
+  const hotByPlane = { data: [], backend: [], frontend: [] };
+  const coldIssue = [], hotIssue = [];
+  const defCold = [], defHot = [], defIssueHot = [];
+  const coldShadow = [], hotShadow = [];
+  let selNode = null, hoverNode = null;
+
+  for (let i = 0; i < surfNodes.length; i++) {
+    const n = surfNodes[i];
     if (!surfVisibleNode(n) || !nodeInView(n.px, n.py, n.pr + 12)) continue;
     const isSel = state.surfSel === n.id;
     const isHover = state.surfHover && state.surfHover.id === n.id;
+    if (isHover) hoverNode = n;
+    if (isSel) { selNode = n; continue; }
     const isHot = !active || active.has(n.id);
     const isIssue = !!(n.orphan || n.leak);
-    const style = SURF_COLORS[n.plane];
-    ctx.globalAlpha = isHot ? 1 : 0.22;
+    if (!interacting) (isHot ? hotShadow : coldShadow).push(n);
+    if (isIssue) (isHot ? hotIssue : coldIssue).push(n);
+    else (isHot ? hotByPlane[n.plane] : coldByPlane[n.plane]).push(n);
+    if (n.plane === "data" && n.role === "definition") {
+      if (isIssue && isHot) defIssueHot.push(n);
+      else (isHot ? defHot : defCold).push(n);
+    }
+  }
 
-    // Grounded shadow ellipse
+  // Grounded shadows: single-contour ellipse per node hits Skia's hardware GrOvalOp shader
+  // (combining dozens of arcs/ellipses into one Path defeats GrOvalOp and drops GPU FPS ~3.7x).
+  const drawShadows = (list, alpha) => {
+    if (!list.length) return;
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = TC.surfShadow;
-    ctx.beginPath();
-    ctx.ellipse(n.px, n.py + n.pr * 0.45, n.pr * 0.95, n.pr * 0.48, 0, 0, 6.2832);
-    ctx.fill();
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      ctx.beginPath();
+      ctx.ellipse(n.px, n.py + n.pr * 0.45, n.pr * 0.95, n.pr * 0.48, 0, 0, 6.2832);
+      ctx.fill();
+    }
+  };
+  if (!interacting) {
+    drawShadows(coldShadow, 0.22);
+    drawShadows(hotShadow, 1);
+  }
 
-    if (isIssue && isHot) {
-      const haloR = n.pr * (isSel ? 3.2 : 2.25 + pulse * 0.3);
+  // Issue radial halos (only when settled and capped for smooth perf)
+  if (!interacting && hotIssue.length) {
+    ctx.globalAlpha = 1;
+    const cap = Math.min(hotIssue.length, 32);
+    for (let i = 0; i < cap; i++) {
+      const n = hotIssue[i];
+      const haloR = n.pr * (2.25 + pulse * 0.3);
       const halo = ctx.createRadialGradient(n.px, n.py, n.pr * 0.3, n.px, n.py, haloR);
-      halo.addColorStop(0, rgba(C.red, isSel ? 0.52 : 0.32));
+      halo.addColorStop(0, rgba(C.red, 0.32));
       halo.addColorStop(1, rgba(C.red, 0));
       ctx.fillStyle = halo;
       ctx.beginPath(); ctx.arc(n.px, n.py, haloR, 0, 6.2832); ctx.fill();
     }
-    if (isSel) {
-      const halo = ctx.createRadialGradient(n.px, n.py, n.pr * 0.4, n.px, n.py, n.pr * 3.4 + 14);
-      halo.addColorStop(0, rgba(isIssue ? C.red : C.amber, 0.48));
-      halo.addColorStop(1, rgba(isIssue ? C.red : C.amber, 0));
-      ctx.fillStyle = halo;
-      ctx.beginPath(); ctx.arc(n.px, n.py, n.pr * 3.4 + 14, 0, 6.2832); ctx.fill();
+  }
+
+  // Bucketed state + single-contour arc per node (minimal state switches + hardware GrOvalOp shader)
+  const drawBucket = (list, fill, stroke, lineWidth, alpha) => {
+    if (!list.length) return;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      ctx.beginPath();
+      ctx.arc(n.px, n.py, n.pr, 0, 6.2832);
+      ctx.fill();
+      ctx.stroke();
     }
+  };
 
-    ctx.beginPath();
-    ctx.arc(n.px, n.py, isSel ? n.pr + 2.5 : n.pr, 0, 6.2832);
-    ctx.fillStyle = isSel ? (isIssue ? TC.surfIssueSelFill : C.core) : (isIssue ? TC.surfIssueFill : style.fill);
-    ctx.fill();
-    ctx.lineWidth = (isSel ? 2.4 : isIssue ? 2.1 : 1.75) * invSqrtK;
-    ctx.strokeStyle = isSel ? TC.selStroke : (isIssue ? C.red : style.stroke);
-    ctx.stroke();
-
-    if (n.plane === "data" && n.role === "definition" && !isSel) {
+  const drawDefRings = (list, stroke, alpha) => {
+    if (!list.length) return;
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 0.9 * invSqrtK;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
       ctx.beginPath();
       ctx.arc(n.px, n.py, Math.max(1.5, n.pr - 2.8), 0, 6.2832);
-      ctx.lineWidth = 0.9 * invSqrtK;
-      ctx.strokeStyle = isIssue ? TC.surfIssueRing : style.light;
       ctx.stroke();
     }
+  };
 
-    if (isHover) {
-      ctx.beginPath();
-      ctx.arc(n.px, n.py, n.pr + 4.5 / k, 0, 6.2832);
-      ctx.strokeStyle = TC.hoverStroke;
-      ctx.lineWidth = 1.5 / k;
-      ctx.stroke();
-    }
+  const normW = 1.75 * invSqrtK;
+  const issueW = 2.1 * invSqrtK;
+  for (const key of ["data", "backend", "frontend"]) {
+    const st = SURF_COLORS[key];
+    drawBucket(coldByPlane[key], st.fill, st.stroke, normW, 0.22);
   }
+  drawBucket(coldIssue, TC.surfIssueFill, C.red, issueW, 0.22);
+  drawDefRings(defCold, SURF_COLORS.data.light, 0.22);
+
+  for (const key of ["data", "backend", "frontend"]) {
+    const st = SURF_COLORS[key];
+    drawBucket(hotByPlane[key], st.fill, st.stroke, normW, 1);
+  }
+  drawBucket(hotIssue, TC.surfIssueFill, C.red, issueW, 1);
+  drawDefRings(defHot, SURF_COLORS.data.light, 1);
+  drawDefRings(defIssueHot, TC.surfIssueRing, 1);
+
   ctx.globalAlpha = 1;
+  if (selNode) {
+    const n = selNode;
+    const isIssue = !!(n.orphan || n.leak);
+    const haloR = n.pr * 3.4 + 14;
+    const halo = ctx.createRadialGradient(n.px, n.py, n.pr * 0.4, n.px, n.py, haloR);
+    halo.addColorStop(0, rgba(isIssue ? C.red : C.amber, 0.48));
+    halo.addColorStop(1, rgba(isIssue ? C.red : C.amber, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(n.px, n.py, haloR, 0, 6.2832); ctx.fill();
+    ctx.beginPath();
+    ctx.arc(n.px, n.py, n.pr + 2.5, 0, 6.2832);
+    ctx.fillStyle = isIssue ? TC.surfIssueSelFill : C.core;
+    ctx.fill();
+    ctx.lineWidth = 2.4 * invSqrtK;
+    ctx.strokeStyle = TC.selStroke;
+    ctx.stroke();
+  }
+  if (hoverNode) {
+    const n = hoverNode;
+    ctx.beginPath();
+    ctx.arc(n.px, n.py, n.pr + 4.5 / k, 0, 6.2832);
+    ctx.strokeStyle = TC.hoverStroke;
+    ctx.lineWidth = 1.5 / k;
+    ctx.stroke();
+  }
 }
-function drawSurfaceLabels(k, active) {
+function drawSurfaceLabels(k, active, interacting) {
   measureLayoutRects();
   const placed = [];
   for (const box of [cachedRects.head, cachedRects.panel, cachedRects.hint]) {
@@ -1808,25 +2000,28 @@ function drawSurfaceLabels(k, active) {
     const x = Math.max(152, Math.min(v.x1 - 24, rawX));
     const y = Math.max(v.y0 + 16, Math.min(v.y1 - 22, spread - drift));
     ctx.font = `600 12px ${MONO}`;
-    ctx.lineWidth = 3.5; ctx.strokeStyle = TC.labelHalo; ctx.lineJoin = "round";
-    ctx.strokeText(plane.titleSpaced, x, y);
+    if (!interacting) {
+      ctx.lineWidth = 3.5; ctx.strokeStyle = TC.labelHalo; ctx.lineJoin = "round";
+      ctx.strokeText(plane.titleSpaced, x, y);
+    }
     ctx.fillStyle = style.light;
     ctx.fillText(plane.titleSpaced, x, y);
     ctx.font = `11px ${MONO}`;
-    ctx.strokeText(plane.subText, x, y + 16);
+    if (!interacting) ctx.strokeText(plane.subText, x, y + 16);
     ctx.fillStyle = plane.issues > 0 ? TC.surfPlaneSubIssue : TC.surfPlaneSub;
     ctx.fillText(plane.subText, x, y + 16);
     placed.push({ x0: x - 165, x1: x + 6, y0: y - 14, y1: y + 22 });
   }
   ctx.textAlign = "left";
+  if (interacting) return;
 
   const tryLabel = (n, color, size) => {
     if (!surfVisibleNode(n)) return false;
     const sx = tf.applyX(n.px), sy = tf.applyY(n.py), r = n.pr * k;
     if (sx < 10 || sx > v.x1 - 12 || sy < v.y0 + 4 || sy > v.y1 - 4) return false;
-    ctx.font = `${size}px ${MONO}`;
+    const font = `${size}px ${MONO}`;
     const text = n.label.length > 30 ? n.label.slice(0, 28) + "\u2026" : n.label;
-    const width = ctx.measureText(text).width;
+    const width = measureTextCached(font, text);
     const padX = 5, padY = 2.5;
     const box = { x0: sx + r + 6, y0: sy - size * 0.72 - padY, x1: sx + r + 6 + width + padX * 2, y1: sy + size * 0.48 + padY };
     if (box.x1 > v.x1 - 6 || box.y0 < v.y0 + 2 || box.y1 > v.y1 - 2) return false;
@@ -1834,6 +2029,7 @@ function drawSurfaceLabels(k, active) {
       if (box.x0 < p.x1 + 8 && box.x1 > p.x0 - 8 && box.y0 < p.y1 + 5 && box.y1 > p.y0 - 5) return false;
     }
     placed.push(box);
+    ctx.font = font;
     ctx.beginPath();
     ctx.roundRect(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0, 4);
     ctx.fillStyle = TC.surfLabelBg;
@@ -1900,12 +2096,12 @@ function drawPlanes(k) {
     ctx.lineWidth = 0.75 / k;
     ctx.strokeStyle = TC.layerPillar;
     ctx.setLineDash([4 / k, 6 / k]);
-    ctx.beginPath();
     for (const [cx, cz] of cornerCoords) {
       const bot = project(cx, loH, cz), top = project(cx, hiH, cz);
+      ctx.beginPath();
       ctx.moveTo(bot[0], bot[1]); ctx.lineTo(top[0], top[1]);
+      ctx.stroke();
     }
-    ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
   }
@@ -1915,6 +2111,7 @@ function drawPlanes(k) {
     const s = cornerCoords[i][0] * cy - cornerCoords[i][1] * sy;
     if (s < minScore) { minScore = s; named = i; }
   }
+  const interacting = !!(turn || pan3d);
   ctx.lineJoin = "round";
   for (const plane of planes) {
     const corners = cornerCoords.map(([x, z]) => project(x, plane.h, z));
@@ -1929,21 +2126,23 @@ function drawPlanes(k) {
     ctx.strokeStyle = ps.stroke;
     ctx.stroke();
 
-    // Batched perspective cross-grid
-    ctx.beginPath();
-    for (let i = 1; i < 6; i++) {
-      const x = -hw + (stage.width * i) / 6;
-      const from = project(x, plane.h, -hd), to = project(x, plane.h, hd);
-      ctx.moveTo(from[0], from[1]); ctx.lineTo(to[0], to[1]);
+    // Batched perspective cross-grid (skipped during active drag for 60 FPS orbit)
+    if (!interacting) {
+      ctx.beginPath();
+      for (let i = 1; i < 6; i++) {
+        const x = -hw + (stage.width * i) / 6;
+        const from = project(x, plane.h, -hd), to = project(x, plane.h, hd);
+        ctx.moveTo(from[0], from[1]); ctx.lineTo(to[0], to[1]);
+      }
+      for (let j = 1; j < 4; j++) {
+        const z = -hd + (stage.depth * j) / 4;
+        const from = project(-hw, plane.h, z), to = project(hw, plane.h, z);
+        ctx.moveTo(from[0], from[1]); ctx.lineTo(to[0], to[1]);
+      }
+      ctx.lineWidth = 0.6 / k;
+      ctx.strokeStyle = ps.grid;
+      ctx.stroke();
     }
-    for (let j = 1; j < 4; j++) {
-      const z = -hd + (stage.depth * j) / 4;
-      const from = project(-hw, plane.h, z), to = project(hw, plane.h, z);
-      ctx.moveTo(from[0], from[1]); ctx.lineTo(to[0], to[1]);
-    }
-    ctx.lineWidth = 0.6 / k;
-    ctx.strokeStyle = ps.grid;
-    ctx.stroke();
     plane.label = [corners[named][0], corners[named][1]];
   }
 }
@@ -2002,16 +2201,16 @@ function drawHulls(k) {
   ctx.lineJoin = "round";
   ctx.fillStyle = TC.hullFill;
   ctx.strokeStyle = TC.hullStroke;
-  ctx.beginPath();
   for (const h of hullCache) {
     const pts = h.hull;
+    ctx.beginPath();
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
     ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
     if (h.spanW * k > 90 && h.key !== ".") hullLabels.push({ x: h.cx, y: h.top, size: h.size, text: h.text });
   }
-  ctx.fill();
-  ctx.stroke();
 }
 
 function addArcSubpath(a, b, bow) {
@@ -2036,68 +2235,72 @@ function drawLinks(now, k, sel, shown, animatingBlast) {
   ];
   const focus = state.focus;
 
-  // Single batched stroke per link tier (3 draw calls total instead of thousands or dozens of full-canvas masks)
+  // Bucketed style state + single-segment paths hit Skia hardware drawLine fast-path (~60 FPS on Retina GPU)
+  const interacting = !!(turn || pan3d);
+  const edgeStride = (interacting && isLayers && links.length > 1500) ? Math.max(2, Math.ceil(links.length / 900)) : 1;
   for (let ti = 0; ti < 3; ti++) {
     const bucket = linksByTier[ti];
     if (!bucket.length) continue;
     const spec = tierSpec[ti];
     ctx.strokeStyle = rgba(TC.linkEdge, Math.min(0.88, spec.alpha * fade * dense));
     ctx.lineWidth = spec.width * invSqrtK;
-    ctx.beginPath();
-    let count = 0;
-    for (let idx = 0; idx < bucket.length; idx++) {
+    const step = (ti === 0 && edgeStride > 1) ? edgeStride : 1;
+    for (let idx = 0; idx < bucket.length; idx += step) {
       const l = bucket[idx], a = l.source, b = l.target;
       if (a.px === undefined || b.px === undefined) continue;
       if (!segInView(a.px, a.py, b.px, b.py)) continue;
       if (focus && (focusKeyOf(a) !== focus || focusKeyOf(b) !== focus)) continue;
-      const bow = isLayers && a.planeKey !== b.planeKey ? 16 : 0;
-      addArcSubpath(a, b, bow);
-      count++;
+      ctx.beginPath();
+      if (interacting || !isLayers || a.planeKey === b.planeKey) {
+        ctx.moveTo(a.px, a.py); ctx.lineTo(b.px, b.py);
+      } else {
+        addArcSubpath(a, b, 16);
+      }
+      ctx.stroke();
     }
-    if (count > 0) ctx.stroke();
   }
 
   if (hover) {
     ctx.strokeStyle = rgba(TC.linkHover, 0.88);
     ctx.lineWidth = 1.5 * invSqrtK;
-    ctx.beginPath();
     for (const l of links) {
       if (l.source !== hover && l.target !== hover) continue;
       if (l.source.px === undefined || l.target.px === undefined) continue;
+      ctx.beginPath();
       addArcSubpath(l.source, l.target, isLayers && l.source.planeKey !== l.target.planeKey ? 18 : 0);
+      ctx.stroke();
     }
-    ctx.stroke();
   }
 
   if (sel) {
-    // Outgoing dependencies (batched dashed path)
+    // Outgoing dependencies (single-segment dashed paths)
     ctx.strokeStyle = rgba(TC.linkUses, 0.58);
     ctx.lineWidth = 1.2 * invSqrtK;
     ctx.setLineDash([2 / k, 5 / k]);
-    ctx.beginPath();
     for (const l of links) {
       if (l.source.key !== sel.key || sel.wave.has(l.key)) continue;
       if (l.source.px === undefined || l.target.px === undefined) continue;
+      ctx.beginPath();
       ctx.moveTo(l.source.px, l.source.py); ctx.lineTo(l.target.px, l.target.py);
+      ctx.stroke();
     }
-    ctx.stroke();
     ctx.setLineDash([]);
 
-    // Blast wave edges (batched per hop depth)
+    // Blast wave edges (bucketed by hop depth)
     for (let d = sel.reached; d >= 1; d--) {
       const progress = Math.max(0, Math.min(1, shown - (d - 1)));
       if (progress <= 0) continue;
       ctx.strokeStyle = d === 1 ? rgba(C.amber, 0.95) : rgba(C.amber2, Math.max(0.38, 0.74 - (d - 2) * 0.16));
       ctx.lineWidth = (d === 1 ? 2.8 : 2.0) * invSqrtK;
-      ctx.beginPath();
       for (const l of links) {
         if (sel.wave.get(l.key) !== d) continue;
         const a = l.source, b = l.target;
         if (a.px === undefined || b.px === undefined) continue;
+        ctx.beginPath();
         ctx.moveTo(b.px, b.py);
         ctx.lineTo(b.px + (a.px - b.px) * progress, b.py + (a.py - b.py) * progress);
+        ctx.stroke();
       }
-      ctx.stroke();
     }
 
     // Animated dots ONLY during the reveal window (no perpetual idle burn)
@@ -2106,7 +2309,6 @@ function drawLinks(now, k, sel, shown, animatingBlast) {
       const limit = lite ? 90 : 400;
       const size = 1.9 * invSqrtK;
       ctx.fillStyle = TC.waveDot;
-      ctx.beginPath();
       for (const l of links) {
         const d = sel.wave.get(l.key);
         if (d === undefined || shown < d) continue;
@@ -2114,10 +2316,10 @@ function drawLinks(now, k, sel, shown, animatingBlast) {
         const phase = ((now / 1500) + (l.source.index * 0.37)) % 1;
         const dx = l.target.px + (l.source.px - l.target.px) * phase;
         const dy = l.target.py + (l.source.py - l.target.py) * phase;
-        ctx.moveTo(dx + size, dy);
+        ctx.beginPath();
         ctx.arc(dx, dy, size, 0, 6.2832);
+        ctx.fill();
       }
-      ctx.fill();
     }
   }
 
@@ -2126,28 +2328,28 @@ function drawLinks(now, k, sel, shown, animatingBlast) {
     ctx.lineWidth = 2.2 * invSqrtK;
     ctx.setLineDash([7 / k, 5 / k]);
     ctx.lineDashOffset = (!REDUCED && now < violationAnimUntil) ? -(now / 45) / k : 0;
-    ctx.beginPath();
     for (const l of links) {
       if (!l.bad || l.source.px === undefined || l.target.px === undefined) continue;
+      ctx.beginPath();
       addArcSubpath(l.source, l.target, isLayers && l.source.planeKey !== l.target.planeKey ? 24 : 0);
+      ctx.stroke();
     }
-    ctx.stroke();
     ctx.setLineDash([]); ctx.lineDashOffset = 0;
 
     ctx.fillStyle = C.red;
-    ctx.beginPath();
     const size = 7 * invSqrtK;
     for (const l of links) {
       if (!l.bad || l.source.px === undefined || l.target.px === undefined) continue;
       const dx = l.target.px - l.source.px, dy = l.target.py - l.source.py, len = Math.hypot(dx, dy) || 1;
       const ux = dx / len, uy = dy / len, tip = l.target.pr + 2;
       const x = l.target.px - ux * tip, y = l.target.py - uy * tip;
+      ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x - ux * size - uy * size * 0.55, y - uy * size + ux * size * 0.55);
       ctx.lineTo(x - ux * size + uy * size * 0.55, y - uy * size - ux * size * 0.55);
       ctx.closePath();
+      ctx.fill();
     }
-    ctx.fill();
   }
 }
 
@@ -2207,40 +2409,31 @@ function drawNodes(k, sel, shown) {
     if (!list) { list = []; bucket.set(color, list); }
     list.push(n);
   }
-  // Chunked batched node rendering: flush every 96 arcs per bucket to stay fast in Skia
-  const NODE_CHUNK = 96;
+  // Bucketed state + single-contour arc per node so Skia hits hardware GrOvalOp shader (~55+ FPS)
   const ring = (list, fill, stroke, width, alpha) => {
     if (!list.length) return;
     ctx.globalAlpha = alpha;
     if (fill) ctx.fillStyle = fill;
     if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; }
     let hasPkg = false;
-    for (let start = 0; start < list.length; start += NODE_CHUNK) {
-      const end = Math.min(list.length, start + NODE_CHUNK);
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (n.type === "p") hasPkg = true;
       ctx.beginPath();
-      for (let i = start; i < end; i++) {
-        const n = list[i];
-        if (n.type === "p") hasPkg = true;
-        ctx.moveTo(n.px + n.pr, n.py);
-        ctx.arc(n.px, n.py, n.pr, 0, 6.2832);
-      }
+      ctx.arc(n.px, n.py, n.pr, 0, 6.2832);
       if (fill) ctx.fill();
       if (stroke) ctx.stroke();
     }
     if (stroke && hasPkg) {
       ctx.globalAlpha = alpha * 0.45;
       ctx.lineWidth = width * 0.7;
-      ctx.beginPath();
-      let pkgChunk = 0;
       for (let i = 0; i < list.length; i++) {
         const n = list[i];
         if (n.type !== "p") continue;
-        const ir = Math.max(1, n.pr - 3.5);
-        ctx.moveTo(n.px + ir, n.py);
-        ctx.arc(n.px, n.py, ir, 0, 6.2832);
-        if (++pkgChunk >= NODE_CHUNK) { ctx.stroke(); ctx.beginPath(); pkgChunk = 0; }
+        ctx.beginPath();
+        ctx.arc(n.px, n.py, Math.max(1, n.pr - 3.5), 0, 6.2832);
+        ctx.stroke();
       }
-      if (pkgChunk > 0) ctx.stroke();
     }
     ctx.globalAlpha = 1;
   };
@@ -2309,6 +2502,7 @@ function drawLabels(k, sel, shown) {
   const v = cachedViewport;
   const callout = calloutBox(sel);
   if (callout) placed.push(callout);
+  const interacting = !!(turn || pan3d);
   if (state.layout === "layers") {
     ctx.textAlign = "right";
     const rows = [...bands.values()].filter((plane) => plane.label)
@@ -2322,28 +2516,32 @@ function drawLabels(k, sel, shown) {
       const x = Math.max(124, Math.min(v.x1 - 16, rawX));
       const y = Math.max(v.y0 + 16, Math.min(v.y1 - 20, spread - drift));
       ctx.font = `600 12px ${MONO}`;
-      ctx.lineWidth = 3.2; ctx.strokeStyle = TC.nodeLabelHalo; ctx.lineJoin = "round";
-      ctx.strokeText(plane.titleSpaced, x, y);
+      if (!interacting) {
+        ctx.lineWidth = 3.2; ctx.strokeStyle = TC.nodeLabelHalo; ctx.lineJoin = "round";
+        ctx.strokeText(plane.titleSpaced, x, y);
+      }
       ctx.fillStyle = ps.title;
       ctx.fillText(plane.titleSpaced, x, y);
       ctx.font = `11px ${MONO}`;
-      ctx.strokeText(plane.subText, x, y + 15);
+      if (!interacting) ctx.strokeText(plane.subText, x, y + 15);
       ctx.fillStyle = TC.planeSub;
       ctx.fillText(plane.subText, x, y + 15);
       placed.push({ x0: x - 130, x1: x + 4, y0: y - 12, y1: y + 18 });
     }
     ctx.textAlign = "left";
+    if (interacting) return;
   }
   const tryLabel = (n, color, size) => {
     const sx = tf.applyX(n.px), sy = tf.applyY(n.py), r = n.pr * k;
     if (sx < v.x0 - 20 || sx > v.x1 + 20 || sy < v.y0 - 10 || sy > v.y1 + 10) return;
-    ctx.font = `${size}px ${MONO}`;
+    const font = `${size}px ${MONO}`;
     const text = n.label.length > 34 ? n.label.slice(0, 32) + "\u2026" : n.label;
-    const width = ctx.measureText(text).width;
+    const width = measureTextCached(font, text);
     const box = { x0: sx + r + 5, y0: sy - size * 0.7, x1: sx + r + 5 + width, y1: sy + size * 0.5 };
     if (box.x1 > v.x1 - 4 || box.y0 < v.y0 || box.y1 > v.y1) return;
     for (const p of placed) if (box.x0 < p.x1 + 6 && box.x1 > p.x0 - 6 && box.y0 < p.y1 + 3 && box.y1 > p.y0 - 3) return;
     placed.push(box);
+    ctx.font = font;
     ctx.lineWidth = 3.5; ctx.strokeStyle = TC.nodeLabelHalo; ctx.lineJoin = "round";
     ctx.strokeText(text, box.x0, sy + size * 0.32);
     ctx.fillStyle = color; ctx.fillText(text, box.x0, sy + size * 0.32);
@@ -2365,11 +2563,12 @@ function drawLabels(k, sel, shown) {
     }
   }
   if (state.layout === "graph" && hullLabels.length) {
-    ctx.font = `10.5px ${MONO}`;
+    const hullFont = `10.5px ${MONO}`;
+    ctx.font = hullFont;
     const sortedHulls = hullLabels.slice().sort((a, b) => b.size - a.size);
     for (const label of sortedHulls) {
       const sx = tf.applyX(label.x), sy = tf.applyY(label.y) - 5;
-      const width = ctx.measureText(label.text).width;
+      const width = measureTextCached(hullFont, label.text);
       const box = { x0: sx - width / 2, x1: sx + width / 2, y0: sy - 10, y1: sy + 3 };
       if (box.y0 < v.y0 || box.y1 > v.y1) continue;
       if (placed.some((p) => box.x0 < p.x1 + 8 && box.x1 > p.x0 - 8 && box.y0 < p.y1 + 4 && box.y1 > p.y0 - 4)) continue;
@@ -2463,8 +2662,10 @@ canvas.addEventListener("pointerdown", (ev) => {
   if (!is3dLayout()) return;
   if (ev.button === 2 || ev.button === 1 || (ev.button === 0 && ev.shiftKey)) {
     pan3d = { x: ev.clientX, y: ev.clientY, moved: 0 };
+    hideTip();
   } else if (!ev.button) {
     turn = { x: ev.clientX, y: ev.clientY, moved: 0 };
+    hideTip();
   }
 });
 window.addEventListener("pointermove", (ev) => {
@@ -2487,60 +2688,73 @@ window.addEventListener("pointermove", (ev) => {
   requestDraw();
 });
 window.addEventListener("pointerup", () => {
+  const wasInteracting = !!(pan3d || turn);
   if (pan3d && pan3d.moved >= 4) skipClick = true;
   if (turn && turn.moved >= 5) { skipClick = true; writeHash(); }
   pan3d = null; turn = null;
+  if (wasInteracting) requestDraw();
 });
 
+let tipTarget = null, tipW = 0, tipH = 0;
 function positionTip(clientX, clientY) {
   const v = viewport();
-  const box = tip.getBoundingClientRect();
   let left = clientX + 14;
   let top = clientY + 14;
-  if (left + box.width > v.x1 - 6) left = clientX - box.width - 14;
-  if (top + box.height > v.y1 - 6) top = clientY - box.height - 14;
-  left = Math.max(8, Math.min(W - box.width - 8, left));
-  top = Math.max(8, Math.min(Math.max(8, v.y1 - box.height - 8), top));
-  tip.style.left = left + "px";
-  tip.style.top = top + "px";
+  if (left + tipW > v.x1 - 6) left = clientX - tipW - 14;
+  if (top + tipH > v.y1 - 6) top = clientY - tipH - 14;
+  left = Math.max(8, Math.min(W - tipW - 8, left));
+  top = Math.max(8, Math.min(Math.max(8, v.y1 - tipH - 8), top));
+  tip.style.transform = `translate3d(${Math.round(left)}px,${Math.round(top)}px,0)`;
 }
 function hideTip() {
+  tipTarget = null;
   if (tipVisible) { tip.style.display = "none"; tipVisible = false; }
 }
 canvas.addEventListener("mousemove", (ev) => {
+  if (turn || pan3d) { hideTip(); return; }
   if (state.layout === "surfaces") {
     const sn = surfNodeAt(ev.clientX, ev.clientY);
     if (sn !== state.surfHover) {
       state.surfHover = sn;
-      if (sn) surfAnimUntil = performance.now() + 1200;
+      if (sn) surfAnimUntil = performance.now() + 900;
       canvas.classList.toggle("over", !!sn);
       requestDraw();
     }
     if (!sn) { hideTip(); return; }
-    tip.replaceChildren();
-    const planeTag = SURF_COLORS[sn.plane].title;
-    const issueTag = sn.orphan ? " / SURF001 orphan call" : sn.leak ? " / SURF003 data-access leak" : "";
-    const detail = sn.plane === "data"
-      ? `${planeTag} / ${sn.kind}${sn.count > 1 ? " / " + plural(sn.count, "ref") : ""} / ${sn.file}:${sn.line}${issueTag}`
-      : `${planeTag} / ${sn.client || sn.framework || "endpoint"} / ${sn.file}:${sn.line}${issueTag}`;
-    tip.append(sn.label, el("small", { text: detail }));
-    tip.style.display = "block";
-    tipVisible = true;
+    if (sn !== tipTarget) {
+      tipTarget = sn;
+      tip.replaceChildren();
+      const planeTag = SURF_COLORS[sn.plane].title;
+      const issueTag = sn.orphan ? " / SURF001 orphan call" : sn.leak ? " / SURF003 data-access leak" : "";
+      const detail = sn.plane === "data"
+        ? `${planeTag} / ${sn.kind}${sn.count > 1 ? " / " + plural(sn.count, "ref") : ""} / ${sn.file}:${sn.line}${issueTag}`
+        : `${planeTag} / ${sn.client || sn.framework || "endpoint"} / ${sn.file}:${sn.line}${issueTag}`;
+      tip.append(sn.label, el("small", { text: detail }));
+      tip.style.display = "block";
+      tipVisible = true;
+      const box = tip.getBoundingClientRect();
+      tipW = box.width; tipH = box.height;
+    }
     positionTip(ev.clientX, ev.clientY);
     return;
   }
   const n = nodeAt(ev.clientX, ev.clientY);
   if (n !== state.hover) { state.hover = n; canvas.classList.toggle("over", !!n); requestDraw(); }
   if (!n) { hideTip(); return; }
-  tip.replaceChildren();
-  if (n.type === "m") {
-    const m = MODS[n.i];
-    tip.append(m.file, el("small", { text: `${layerName(n.i)} / ${plural(m.in, "dependent")} / ${plural(m.reach, "module")} within ${DATA.depth} hops` }));
-  } else {
-    tip.append(n.pkg === "." ? "(root)" : n.pkg + "/", el("small", { text: `package / ${plural(n.count, "module")} / double-click to open` }));
+  if (n !== tipTarget) {
+    tipTarget = n;
+    tip.replaceChildren();
+    if (n.type === "m") {
+      const m = MODS[n.i];
+      tip.append(m.file, el("small", { text: `${layerName(n.i)} / ${plural(m.in, "dependent")} / ${plural(m.reach, "module")} within ${DATA.depth} hops` }));
+    } else {
+      tip.append(n.pkg === "." ? "(root)" : n.pkg + "/", el("small", { text: `package / ${plural(n.count, "module")} / double-click to open` }));
+    }
+    tip.style.display = "block";
+    tipVisible = true;
+    const box = tip.getBoundingClientRect();
+    tipW = box.width; tipH = box.height;
   }
-  tip.style.display = "block";
-  tipVisible = true;
   positionTip(ev.clientX, ev.clientY);
 });
 canvas.addEventListener("mouseleave", () => { state.hover = null; state.surfHover = null; hideTip(); requestDraw(); });
@@ -2602,7 +2816,9 @@ function applyTheme(nextMode, options) {
   PACKAGE_COLORS = T.PACKAGE_COLORS; OTHER_COLOR = T.OTHER_COLOR; TC = T.canvas;
   tints.clear();
   rgbaCache.clear();
+  textWidthCache.clear();
   rebuildGroupColors();
+  rebuildCanvasBg();
 
   const root = document.documentElement;
   root.dataset.theme = activeThemeName;

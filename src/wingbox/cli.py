@@ -56,7 +56,7 @@
     wingbox coverage for|of|gaps|gate [...] [--from REPORT] [--diff [REF]] [--root DIR] [--format ...] [--no-refresh]
                                             Bidirectional static + dynamic test coverage: source->tests, test->sources, gaps, and CI coverage gate
     wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--format FMT] [--out PATH] [--root DIR]
-                                            Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality)
+                                            Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality; opt-in: types)
     wingbox watch [DIR] [--checks LIST] [--interval MS] [--format ndjson|json|human|sexp] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--jobs N] [--once] [--no-refresh]
                                             Merkle-backed realtime watcher for IDEs (streams `ready`/`update` events on file edits with 1-hop incremental re-evaluation)
     wingbox callers <TARGET> [--depth N] [--root DIR] [--format sexp|json|human] [--no-refresh]
@@ -2373,13 +2373,19 @@ GATE_USAGE = """usage: wingbox gate [FILE ...] [--files FILE ...] [--diff [REF]]
                     [--strict] [--fail-on error|warning] [--block-rules LIST]
                     [--jobs N] [--no-cache] [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
 
-Run deterministic graph-native quality gates across 9 rule families (100% read-only, offline).
+Run deterministic graph-native quality gates across 9 rule families (100% read-only, offline), plus the opt-in
+`types` family: the diagnostics of the project's own native type checker (tsgo/tsc, pyright/mypy, cargo check,
+go vet) as TYPE001-TYPE003 findings. `types` starts that checker on the machine (offline, nothing written outside
+.wingbox/, killed after types.timeout), so it runs only when named in --checks or enabled by `types.enabled` in
+.wingbox/config.yaml; `all` does not include it. A checker that can run the project's own code (node_modules/.bin,
+cargo build scripts, mypy plugins) runs only with WINGBOX_TYPES_TRUST_PROJECT=1 in the environment.
 
 Options:
   FILE / --files FILE ...        Scope checks to specific file paths
   --diff [REF]                   Evaluate files changed against git REF (default HEAD)
   --checks LIST                  Comma-separated check families (repeatable):
-                                 arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality, all
+                                 arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality, types, all
+                                 (`all` = the nine default families; `types` is opt-in and must be named)
   --from REPORT                  Dynamic coverage report (repeatable: LCOV, Cobertura, Go cover.out, Jest JSON, coverage.py JSON)
   --depth N                      Blast-radius hop depth for impact coverage (default 2)
   --include-surfaces             Include 3-surface API/frontend/DB consumers in impact coverage (default)
@@ -2415,6 +2421,7 @@ _GATE_ALLOWED_CHECKS = (
     "security",
     "infra",
     "quality",
+    "types",
 )
 _GATE_ALLOWED_FAIL_ON = ("error", "warning")
 _GATE_ALLOWED_RULES = (
@@ -2426,7 +2433,8 @@ _GATE_ALLOWED_RULES = (
     "TEST001", "TEST002", "TEST003",
     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", "SEC007",
     "INFRA001", "INFRA002", "INFRA003", "INFRA004",
-    "COMP001", "COMP002", "DUP001", "DEAD001",
+    "COMP001", "COMP002", "DUP001", "DEAD001", "PERF001", "PERF002",
+    "TYPE001", "TYPE002", "TYPE003",
 )
 _GATE_ALLOWED_FORMATS = (
     "json",
@@ -2527,9 +2535,8 @@ def _run_gate_cli(
                 if not item:
                     continue
                 if item == "all":
-                    for fam in _GATE_ALLOWED_CHECKS:
-                        if fam not in checks:
-                            checks.append(fam)
+                    if "all" not in checks:
+                        checks.append("all")   # the engine expands it: the default families, plus `types` when configured
                     continue
                 if item not in _GATE_ALLOWED_CHECKS:
                     print(
@@ -3295,7 +3302,9 @@ WATCH_USAGE = """usage: wingbox watch [DIR] [--root DIR] [--checks LIST] [--dept
 
 Watch the workspace Merkle tree and stream realtime Quality Gate updates (`ready`, `update`).
 Small edits re-evaluate only changed files and their 1-hop reverse-import dependents in memory;
-`--format ndjson` emits one JSON object per line for IDE integrations such as Aileron IDE."""
+`--format ndjson` emits one JSON object per line for IDE integrations such as Aileron IDE.
+`--checks types` adds the project's native type checker (tsgo/tsc, pyright/mypy, cargo check, go vet): the whole
+project is re-checked when a source file changes (served from the Merkle-keyed cache while it does not)."""
 
 
 def _watch_command(rest: list[str], cwd: str) -> int:
@@ -3341,9 +3350,8 @@ def _watch_command(rest: list[str], cwd: str) -> int:
                 checks = []
             for item in raw_list:
                 if item == "all":
-                    for fam in _GATE_ALLOWED_CHECKS:
-                        if fam not in checks:
-                            checks.append(fam)
+                    if "all" not in checks:
+                        checks.append("all")
                 elif item in _GATE_ALLOWED_CHECKS:
                     if item not in checks:
                         checks.append(item)

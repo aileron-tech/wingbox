@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.28.0 - 2026-12-20
+
+### Features
+
+- **Native type checking in the gate and the watcher (`scripts/type_gates.py`, opt-in family `types`, `TYPE001`-`TYPE003`):** `wingbox gate --checks types`, `wingbox watch --checks types` and the MCP `quality_gate` tool run the checker the project already uses (`tsgo` before `tsc` per `tsconfig.json`, `pyright` before `mypy`, `cargo check --message-format=json`, `go vet`) and report its errors and warnings as ordinary findings with the exact file, line, column and compiler code (for example `TS2345` for `string | undefined` under `noUncheckedIndexedAccess`). Offline and read-only (`--noEmit --composite false --incremental false`, caches below `.wingbox/cache.types/`, `cargo --offline --locked`, `GOPROXY=off`), with a strict time limit that kills the whole process group (`types.timeout`, default 180 s) and a `TYPE003` finding instead of a silent pass when a project could not be checked. The checker is found on `PATH` only; a checker that can run code of the repository (`node_modules/.bin`, cargo build scripts, mypy plugins) needs `WINGBOX_TYPES_TRUST_PROJECT=1` in the environment. The family is not part of `all`; `types: {enabled: true}` in `.wingbox/config.yaml` adds it to the default set. Results are cached per language in `.wingbox/cache.gate.json` under the content hashes of its files, scoped runs keep the diagnostics of the scoped files and their importers, and `wingbox watch` replaces the whole family on each source change.
+- **Gate output carries the column:** `:col` in S-expressions, `file:line:col` in the human report, `col=` in GitHub annotations and `startColumn` in SARIF, for findings that have one.
+- **Offline UI & Canvas 2D Performance Gate Rules (`scripts/perf_checks.py`, `PERF001`-`PERF002`):** `wingbox gate --checks quality` and `wingbox quality` now detect forced synchronous layout / DOM thrashing inside high-frequency pointer/scroll handlers (`mousemove`, `pointermove`, `scroll`, `wheel`, `touchmove`) and loops (`PERF001`), plus Canvas 2D GPU/CPU bottlenecks (`PERF002`: multi-contour `beginPath()` loops that defeat Skia `drawLine`/`GrOvalOp` shaders, uncached `measureText()` in loops, and per-item gradient allocations), across JS/TS/JSX/TSX modules and inline `<script>` blocks in HTML templates. Bumps `GATE_CACHE_VERSION` to `6`.
+
+### Fixes
+
+- **50-55 FPS 3D Surfaces & 48+ FPS 3D Layers GPU Rendering (`src/wingbox/assets/map_template.html`):** eliminated Skia multi-contour `beginPath()` path tessellation bottlenecks across `drawSurfaceLinks`, `drawSurfaceNodes`, `drawLinks`, `drawNodes`, `drawPlanes`, and `drawHulls` so every primitive hits hardware `drawLine`/`GrOvalOp` shaders while grouping style state per bucket; eliminated `mousemove` DOM rebuild and `getBoundingClientRect()` reflow storms during 3D orbit/pan via target-change memoization and `translate3d` positioning; switched to opaque Canvas 2D (`alpha: false`) with cached `measureText` widths, precomputed 3D Bezier control points, and drag-time LOD edge/grid simplification (verified via Chrome CDP Performance on `hyper-code2`: `3D Surfaces` 20.5 -> 55.5 FPS, `3D Layers` 7.7 -> 48.9 FPS, up to 26x fewer reflows).
+
 ## 0.27.1 - 2026-12-20
 
 ### Features

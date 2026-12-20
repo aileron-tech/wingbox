@@ -2868,3 +2868,33 @@ The new test had no graph node before creation. Graph review confirms it imports
 the real query and MCP helpers; the subprocess receipt proves the MCP path ran.
 README, skill, changelog and generated requirement/plugin documents are not
 source graph nodes. The requirement index and plugin copy were regenerated.
+
+## 2026-12-20 - Native type checking in the gate and the watcher (`types` family)
+
+The maintainer asked for type errors (for example TS2345 `string | undefined` under
+`noUncheckedIndexedAccess`) to appear in the same findings stream as the other gate rules, instead
+of waiting for a separate `tsc --noEmit`, `pyright` or `cargo check` step in CI.
+
+### What changed and why
+
+- New `scripts/type_gates.py` and the opt-in family `types` (`TYPE001` error, `TYPE002` warning,
+  `TYPE003` project not checked). It runs `tsgo`/`tsc`, `pyright`/`mypy`, `cargo check` and `go vet`,
+  parses their output into findings with file, line, column and compiler code, and is wired into
+  `wingbox gate`, `wingbox watch` and the MCP `quality_gate` tool.
+- The family is opt-in and not part of `all`, because it starts a program: like `build --lsp`, it is a
+  documented exception to "your code is read, never run". The guarantees stay as tight as the tool
+  allows: offline flags and variables, no write outside `.wingbox/` (TypeScript runs with `--noEmit
+  --composite false --incremental false --emitDeclarationOnly false`; mypy and cargo use folders below
+  `.wingbox/cache.types/`; cargo runs with `--locked`), a hard time limit that kills the process group,
+  and the checker is found on `PATH` only, with relative and in-project entries dropped.
+- A checker that can run code of the repository (a `node_modules/.bin` binary, cargo build scripts and
+  procedural macros, mypy `plugins`) is skipped unless `WINGBOX_TYPES_TRUST_PROJECT=1` is set in the
+  environment. The variable is not read from `.wingbox/config.yaml`: a repository must not be able to
+  allow that for itself.
+- A checker judges a whole project, so a run is cached per language under the content hashes of that
+  language's files (the Merkle tree), the checker program and its arguments, in `.wingbox/cache.gate.json`.
+  The watch session replaces every `types` finding after a source change instead of merging by file,
+  because a change in one file can break another. A failed or timed-out run is never cached, and a
+  full-repository snapshot that holds one is not kept.
+- A scoped run keeps the diagnostics of the scoped files and of the files that import them.
+

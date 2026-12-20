@@ -38,7 +38,7 @@ this file applies to you.
   carries `/* REQ-<PREFIX>-<n>: <behaviour> */`; take the next free number of
   the prefix (`CS` search commands, `CLI` the `wingbox` command, `INSTALL`
   install, uninstall and the search hook, `UPDATE`, `MCP` the MCP server,
-  `HTTP` its HTTP transport in `packages/wingbox-http`,
+  `HTTP` its HTTP transport in `packages/wingbox-http`, `TYPES` the `types` gate family,
   `PLUGIN` the plugins and their tools, `OUT` the report and the map page,
   `BENCH` the benchmarks, `SEC` the local-only guarantees, `REL` the release
   files (pinned workflow actions, checksums, SBOM, reproducible build),

@@ -20,6 +20,10 @@ Python coverage.py JSON):
                     production files.
 7. `security`       (`SEC001`-`SEC002`): sibling route auth/guard parity and new
                     transitive edges from auth/secret/PII modules to unapproved sinks.
+
+Plus the opt-in `types` family (`TYPE001`-`TYPE003`, see `type_gates.py`): the diagnostics of the
+project's own native checker (tsgo/tsc, pyright/mypy, cargo check, go vet). It is not part of the default
+set or of `all`: it starts a program, so it runs only when named in `--checks` or enabled by `types.enabled`.
 """
 from __future__ import annotations
 
@@ -52,6 +56,7 @@ if __package__:
     from . import manifest_deps as _manifest_deps
     from . import quality_metrics as _quality_metrics
     from . import security_graph_gates as _security_graph_gates
+    from . import type_gates as _type_gates
     from .architecture import arch_engine as _arch_engine
     from .architecture import capabilities as _capabilities
     from .architecture import config as _arch_config
@@ -68,6 +73,7 @@ else:
     import manifest_deps as _manifest_deps  # type: ignore[no-redef]
     import quality_metrics as _quality_metrics  # type: ignore[no-redef]
     import security_graph_gates as _security_graph_gates  # type: ignore[no-redef]
+    import type_gates as _type_gates  # type: ignore[no-redef]
     from architecture import arch_engine as _arch_engine  # type: ignore[no-redef]
     from architecture import capabilities as _capabilities  # type: ignore[no-redef]
     from architecture import config as _arch_config  # type: ignore[no-redef]
@@ -93,7 +99,12 @@ ALL_GATE_FAMILIES: tuple[str, ...] = (
     "quality",
 )
 
-_FAMILY_SET: frozenset[str] = frozenset(ALL_GATE_FAMILIES)
+# Families that start a program of the machine run only when asked for (`--checks types`, or `types.enabled: true`
+# in `.wingbox/config.yaml`); `all` and the default set never contain them.
+OPT_IN_GATE_FAMILIES: tuple[str, ...] = (_type_gates.TYPES_FAMILY,)
+VALID_GATE_FAMILIES: tuple[str, ...] = ALL_GATE_FAMILIES + OPT_IN_GATE_FAMILIES
+
+_FAMILY_SET: frozenset[str] = frozenset(VALID_GATE_FAMILIES)
 
 RULE_CATALOG: dict[str, dict[str, str]] = {
     "ARCH001": {
@@ -327,7 +338,20 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "title": "Unreferenced dead export",
         "description": "Exported symbol has zero callers across the repository and zero internal references.",
     },
+    "PERF001": {
+        "family": "quality",
+        "severity": "warning",
+        "title": "Forced synchronous layout or DOM thrashing in hot handler/loop",
+        "description": "High-frequency pointer/scroll handler or loop pairs unguarded DOM writes with synchronous layout reads (getBoundingClientRect/offset*/client*/scroll*/getComputedStyle).",
+    },
+    "PERF002": {
+        "family": "quality",
+        "severity": "warning",
+        "title": "Unbatched or uncached Canvas 2D rendering inside loop",
+        "description": "Collection loop performs per-item Canvas 2D beginPath()+stroke()/fill(), uncached measureText(), or per-node gradient allocations.",
+    },
     **_infra_gates.INFRA_RULE_CATALOG,
+    **_type_gates.TYPE_RULE_CATALOG,
 }
 
 
@@ -5873,14 +5897,14 @@ def _parse_raw_config_dict(cfg_text: str) -> dict[str, Any]:
 
 
 def _strip_non_arch_yaml_sections(cfg_text: str) -> str:
-    """Remove top-level `security:` / `infra:` blocks so `arch_config.parse_config` can validate `parts`/`arch`."""
+    """Remove top-level `security:` / `infra:` / `types:` blocks so `arch_config.parse_config` can validate `parts`/`arch`."""
     out_lines: list[str] = []
     skipping = False
     for line in cfg_text.splitlines(keepends=True):
         stripped = line.lstrip(" \t")
         if stripped and not stripped.startswith("#") and line[0] not in (" ", "\t"):
             key = stripped.split(":", 1)[0].strip()
-            skipping = key in ("security", "infra")
+            skipping = key in ("security", "infra", "types")
         if not skipping:
             out_lines.append(line)
     return "".join(out_lines)
@@ -5907,6 +5931,115 @@ def _parse_raw_isolated_modules(cfg_text: str) -> set[str]:
         if isinstance(mod, dict) and mod.get("safety_isolated") is True and isinstance(mod.get("id"), str):
             out.add(mod["id"])
     return out
+
+
+_TYPES_GENERIC_HINT = (
+    "Fix the error the native checker reports; Wingbox runs it read-only and offline, so this replaces a separate "
+    "type-check step."
+)
+
+
+def _types_incomplete_finding(result: _type_gates.UnitResult) -> QualityGateFinding:
+    unit = result.unit
+    where = f"{unit.language} project '{unit.directory or '.'}'"
+    severity = "info" if result.status in ("unavailable", "untrusted") else "warning"
+    if result.status == "timeout":
+        hint = "Raise `types.timeout` in .wingbox/config.yaml, or run the checker on its own to see why it is slow."
+    elif result.status == "untrusted":
+        hint = f"Set {_type_gates.TRUST_ENV}=1 in the environment that starts Wingbox to allow it."
+    elif result.status == "unavailable":
+        hint = "Install the checker on PATH, or name another one in the `types:` section of .wingbox/config.yaml."
+    else:
+        hint = f"Run `{result.command}` in '{unit.directory or '.'}' to see the full output."
+    return QualityGateFinding(
+        rule_id="TYPE003",
+        family="types",
+        severity=severity,
+        file=unit.marker,
+        line=1,
+        end_line=1,
+        symbol="",
+        message=f"Type check of {where} did not run to completion ({result.status}): {result.note}".rstrip(": "),
+        hint=hint,
+        fingerprint=make_fingerprint("TYPE003", "types", unit.marker, "", f"{unit.unit_id}|{result.status}"),
+        metadata={"status": result.status, "checker": result.checker, "project": unit.unit_id},
+    )
+
+
+def _evaluate_types_family(
+    abs_root: str,
+    raw_cfg: Mapping[str, Any],
+    tree_files: Mapping[str, tuple[str, int, int]],
+    scoped_set: Optional[set[str]],
+    rev_adj: Mapping[str, set[str]],
+    gcache: _gate_cache.GateCache,
+    *,
+    project_wide: bool,
+) -> list[QualityGateFinding]:
+    """`TYPE001`-`TYPE003`: the diagnostics of the project's native checkers as findings.
+
+    A checker judges a whole project, so it runs once per project (and is served from the Merkle-keyed cache while the
+    sources are unchanged). A scoped run (`--files`, `--diff`) then keeps the diagnostics of the scoped files and of
+    their direct importers (a changed signature breaks the callers, not the file that changed); `project_wide`
+    (the watch session) keeps them all, because it replaces the whole family on every change.
+    """
+    config = _type_gates.parse_types_config(raw_cfg.get("types") if raw_cfg else None)
+    results = _type_gates.run_types_check(
+        abs_root, tree_files, config, cache_get=gcache.get_meta, cache_put=gcache.put_meta,
+    )
+    diagnostics = _type_gates.unique_diagnostics(results)
+    if scoped_set is not None and not project_wide:
+        in_scope = set(scoped_set)
+        for rel in scoped_set:
+            in_scope.update(rev_adj.get(rel, ()))
+        diagnostics = [d for d in diagnostics if d.file in in_scope]
+    diagnostics.sort(key=lambda d: (d.severity != "error", d.file, d.line, d.column, d.code))
+    omitted = max(0, len(diagnostics) - config.max_findings)
+    diagnostics = diagnostics[: config.max_findings]
+
+    commands = {r.checker: r.command for r in results if r.command}
+    seen: dict[tuple[str, str, str], int] = defaultdict(int)
+    findings: list[QualityGateFinding] = []
+    for d in diagnostics:
+        digest = hashlib.sha256(d.message.encode("utf-8")).hexdigest()[:12]
+        occurrence = seen[(d.file, d.code, digest)]
+        seen[(d.file, d.code, digest)] = occurrence + 1
+        rule_id = "TYPE001" if d.severity == "error" else "TYPE002"
+        reproduce = commands.get(d.checker, "")
+        findings.append(QualityGateFinding(
+            rule_id=rule_id,
+            family="types",
+            severity="error" if d.severity == "error" else "warning",
+            file=d.file,
+            line=d.line,
+            end_line=max(d.end_line, d.line),
+            symbol="",
+            message=f"{d.code}: {d.message}",
+            hint=f"{_TYPES_GENERIC_HINT} Reproduce: `{reproduce}`." if reproduce else _TYPES_GENERIC_HINT,
+            fingerprint=make_fingerprint(rule_id, "types", d.file, "", f"{d.checker}|{d.code}|{digest}|{occurrence}"),
+            metadata={
+                "checker": d.checker, "code": d.code, "column": d.column,
+                **({"end_column": d.end_column} if d.end_column > 0 else {}),
+            },
+        ))
+    findings.extend(_types_incomplete_finding(r) for r in results if r.status != "ok")
+    for problem in config.problems:
+        findings.append(QualityGateFinding(
+            rule_id="TYPE003", family="types", severity="info", file=_arch_config.CONFIG_FILE, line=1, end_line=1,
+            symbol="", message=f"Ignored entry in the `types:` section of the config: {problem}.",
+            hint="Name one of the listed checkers per language, a list for a fallback order, or `off`.",
+            fingerprint=make_fingerprint("TYPE003", "types", _arch_config.CONFIG_FILE, "", f"config|{problem}"),
+            metadata={"status": "config"},
+        ))
+    if omitted:
+        findings.append(QualityGateFinding(
+            rule_id="TYPE003", family="types", severity="info", file="", line=1, end_line=1, symbol="",
+            message=f"{omitted} more type diagnostic(s) omitted (types.max_findings = {config.max_findings}).",
+            hint="Raise `types.max_findings` in .wingbox/config.yaml or run the checker on its own.",
+            fingerprint=make_fingerprint("TYPE003", "types", "", "", f"omitted|{config.max_findings}"),
+            metadata={"status": "truncated", "omitted": omitted},
+        ))
+    return findings
 
 
 def _error_result(
@@ -5938,21 +6071,41 @@ def _error_result(
     )
 
 
-def _normalize_checks(checks: Optional[Sequence[str]]) -> tuple[tuple[str, ...], str]:
+def _read_types_config(abs_root: str) -> _type_gates.TypesConfig:
+    """The `types:` section of `.wingbox/config.yaml` (defaults when the file or the section is missing)."""
+    try:
+        text = Path(os.path.join(abs_root, _arch_config.CONFIG_FILE)).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return _type_gates.TypesConfig()
+    return _type_gates.parse_types_config(_parse_raw_config_dict(text).get("types"))
+
+
+def _default_families(abs_root: Optional[str]) -> tuple[str, ...]:
+    """Every default family, plus `types` when the repository's config switches it on."""
+    if abs_root is not None and _read_types_config(abs_root).enabled:
+        return ALL_GATE_FAMILIES + OPT_IN_GATE_FAMILIES
+    return ALL_GATE_FAMILIES
+
+
+def _normalize_checks(checks: Optional[Sequence[str]], abs_root: Optional[str] = None) -> tuple[tuple[str, ...], str]:
     if checks is None:
-        return ALL_GATE_FAMILIES, ""
+        return _default_families(abs_root), ""
     raw_items: list[str] = []
     for item in checks:
         for part in str(item).split(","):
             tok = part.strip().lower()
             if tok:
                 raw_items.append(tok)
-    if not raw_items or "all" in raw_items:
-        return ALL_GATE_FAMILIES, ""
+    if not raw_items:
+        return _default_families(abs_root), ""
+    if "all" in raw_items:
+        # `all` is the default set; an opt-in family named next to it (`all,types`) is added to it.
+        named = set(raw_items) | set(_default_families(abs_root))
+        return tuple(fam for fam in VALID_GATE_FAMILIES if fam in named), ""
     unknown = [c for c in raw_items if c not in _FAMILY_SET]
     if unknown:
-        return (), f"unknown check family(ies): {', '.join(unknown)} (valid: {', '.join(ALL_GATE_FAMILIES)})"
-    ordered = tuple(fam for fam in ALL_GATE_FAMILIES if fam in set(raw_items))
+        return (), f"unknown check family(ies): {', '.join(unknown)} (valid: {', '.join(VALID_GATE_FAMILIES)})"
+    ordered = tuple(fam for fam in VALID_GATE_FAMILIES if fam in set(raw_items))
     return ordered, ""
 
 
@@ -6064,6 +6217,8 @@ def run_quality_gates(
     preloaded_graph: Any = None,
     preloaded_cache: Any = None,
     force_include_dead: bool = False,
+    merkle_tree: Optional[_gate_cache.MerkleTree] = None,
+    types_project_wide: bool = False,
 ) -> QualityGateResult:
     """Run deterministic graph-native Quality Gates on `root`.
 
@@ -6075,7 +6230,7 @@ def run_quality_gates(
     effective_jobs = _gate_cache.resolve_jobs(jobs)
 
     # 1. Validate arguments
-    checks_run, checks_err = _normalize_checks(checks)
+    checks_run, checks_err = _normalize_checks(checks, abs_root)
     if checks_err:
         return _error_result(abs_root, diff_ref, (), 2, checks_err, t0)
     norm_fail_on, fail_on_err = _normalize_fail_on(fail_on)
@@ -6108,6 +6263,12 @@ def run_quality_gates(
             "max_blast_radius": max_blast_radius,
             "today": datetime.date.today().isoformat(),
             "tool_version": _get_tool_version(),
+            "types_environment": (
+                _type_gates.environment_digest(
+                    abs_root, _read_types_config(abs_root), trusted=_type_gates.project_code_trusted(),
+                )
+                if "types" in checks_run else ""
+            ),
         })
         cached_snap, current_merkle = _gate_cache.load_verified_snapshot(abs_root, full_snap_opts_key)
         if cached_snap is not None:
@@ -6289,7 +6450,7 @@ def run_quality_gates(
         extra_isolated_mods = _parse_raw_isolated_modules(cfg_raw)
         library = _arch_library.load_library()
         parsed_cfg = _arch_config.parse_config(cfg_raw, library)
-        if not isinstance(parsed_cfg, _arch_config.ConfigOk) and any(k in raw_cfg_dict for k in ("security", "infra")):
+        if not isinstance(parsed_cfg, _arch_config.ConfigOk) and any(k in raw_cfg_dict for k in ("security", "infra", "types")):
             cleaned_cfg_raw = _strip_non_arch_yaml_sections(cfg_raw)
             if cleaned_cfg_raw.strip():
                 parsed_cfg = _arch_config.parse_config(cleaned_cfg_raw, library)
@@ -6465,7 +6626,11 @@ def run_quality_gates(
                 for inf in infra_raw:
                     all_findings.append(_coerce_finding(inf))
 
-        if "quality" in checks_run and changed_prod_files:
+        quality_html_scoped = [
+            p for p in (scoped_list or ())
+            if os.path.splitext(p)[1].lower() in (".html", ".htm")
+        ]
+        if "quality" in checks_run and (changed_prod_files or quality_html_scoped):
             q_cfg = raw_cfg_dict.get("quality", {}) if isinstance(raw_cfg_dict.get("quality"), dict) else {}
             max_cc = int(q_cfg.get("max_complexity", _quality_metrics.DEFAULT_MAX_COMPLEXITY))
             max_nest = int(q_cfg.get("max_nesting", _quality_metrics.DEFAULT_MAX_NESTING))
@@ -6473,10 +6638,13 @@ def run_quality_gates(
             min_dup_lines = int(q_cfg.get("min_duplicate_lines", _quality_metrics.DEFAULT_MIN_DUP_LINES))
             min_dup_tokens = int(q_cfg.get("min_duplicate_tokens", _quality_metrics.DEFAULT_MIN_DUP_TOKENS))
 
+            quality_files = list(changed_prod_files) + [
+                p for p in quality_html_scoped if p not in set(changed_prod_files)
+            ]
             q_report = _quality_metrics.analyze_quality(
                 graph,
                 abs_root,
-                files=changed_prod_files,
+                files=quality_files,
                 max_complexity=max_cc,
                 max_nesting=max_nest,
                 max_mixed_bool_ops=max_bool,
@@ -6566,6 +6734,24 @@ def run_quality_gates(
                         },
                     )
                 )
+            for ph in q_report.perf_hotspots:
+                all_findings.append(
+                    QualityGateFinding(
+                        rule_id=ph.rule_id,
+                        family="quality",
+                        severity="warning",
+                        file=ph.file,
+                        line=ph.line,
+                        end_line=ph.end_line,
+                        symbol=ph.symbol,
+                        message=ph.message,
+                        hint=ph.hint,
+                        fingerprint=make_fingerprint(
+                            ph.rule_id, "quality", ph.file, ph.symbol, f"{ph.kind}:{ph.line}"
+                        ),
+                        metadata={"kind": ph.kind},
+                    )
+                )
             insp2_syms = {(f.file, f.symbol) for f in all_findings if f.rule_id == "INSP002"}
             for ds in q_report.dead_symbols:
                 if ds.reason != "unreferenced" or (ds.file, ds.symbol) in insp2_syms:
@@ -6590,6 +6776,14 @@ def run_quality_gates(
                         metadata={"kind": ds.kind, "reason": ds.reason},
                     )
                 )
+        if "types" in checks_run:
+            types_tree = merkle_tree or current_merkle
+            if types_tree is None:
+                types_tree = _gate_cache.build_merkle_tree(abs_root, prev_files=gcache.merkle_prev_files())
+            all_findings.extend(_evaluate_types_family(
+                abs_root, raw_cfg_dict, types_tree.files, scoped_set, rev_adj, gcache,
+                project_wide=types_project_wide,
+            ))
     finally:
         # Shut down shared worker pool when owned by this call (never leak on exceptions)
         if preloaded_cache is None:
@@ -6605,7 +6799,7 @@ def run_quality_gates(
     for finding in all_findings:
         deduped_map.setdefault(finding.fingerprint, finding)
     severity_rank = {"error": 0, "warning": 1, "info": 2}
-    family_rank = {fam: idx for idx, fam in enumerate(ALL_GATE_FAMILIES)}
+    family_rank = {fam: idx for idx, fam in enumerate(VALID_GATE_FAMILIES)}
     sorted_findings = tuple(sorted(
         deduped_map.values(),
         key=lambda f: (
@@ -6634,7 +6828,11 @@ def run_quality_gates(
         norm_fail_on=norm_fail_on,
         norm_block_rules=norm_block_rules,
     )
-    if full_snap_opts_key is not None:
+    # A types run that failed or timed out is "unknown": the next run asks the checker again.
+    types_unknown = any(
+        f.rule_id == "TYPE003" and f.metadata.get("status") in ("failed", "timeout") for f in sorted_findings
+    )
+    if full_snap_opts_key is not None and not types_unknown:
         _gate_cache.save_verified_snapshot(
             abs_root,
             full_snap_opts_key,
@@ -6682,6 +6880,8 @@ def run_quality_gates(
 
 __all__ = [
     "ALL_GATE_FAMILIES",
+    "OPT_IN_GATE_FAMILIES",
+    "VALID_GATE_FAMILIES",
     "RULE_CATALOG",
     "QualityGateFinding",
     "QualityGateMetrics",

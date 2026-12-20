@@ -1,0 +1,8 @@
+# Wingbox v0.28.0
+
+## Highlights
+
+- **Native Type Checking in Quality Gates & Watch (`TYPE001`-`TYPE003`):** opt-in `types` family (`wingbox gate --checks types`, `wingbox watch --checks types`, MCP `quality_gate`, or `types: {enabled: true}` in `.wingbox/config.yaml`) runs the repository's native checker offline and read-only (`tsgo` before `tsc`, `pyright` before `mypy`, `cargo check --message-format=json`, `go vet`), reporting exact file, line, column, and compiler diagnostic codes with content-hash caching under `.wingbox/cache.gate.json` and strict process-group timeouts.
+- **Column-Precise Gate Output:** S-expression (`:col`), human (`file:line:col`), GitHub annotations (`col=`), and SARIF (`startColumn`) outputs now include diagnostic column numbers whenever available.
+- **Offline UI & Canvas 2D Performance Gate Rules (`PERF001`-`PERF002`):** `wingbox gate --checks quality` and `wingbox quality` now catch forced synchronous layout / DOM thrashing in hot pointer/scroll handlers and loops (`PERF001`), plus Canvas 2D Skia GPU multi-contour path traps, uncached `measureText()` loops, and per-item gradient allocations (`PERF002`) across JS/TS/JSX/TSX and inline HTML `<script>` blocks.
+- **50-55 FPS 3D Surfaces & 48+ FPS 3D Layers Rendering (`map.html`):** eliminated Skia multi-contour `beginPath()` tessellation bottlenecks, `mousemove` forced-reflow storms during 3D orbit/pan, and redundant Canvas text/gradient work. Verified via Chrome CDP Performance on `hyper-code2` (Retina 2x): `3D Surfaces` 20.5 -> 55.5 FPS (+2.7x), `3D Surfaces` embedded iframe 22.6 -> 50.1 FPS (+2.2x), `3D Layers` (3,722 modules / 8,297 edges) 7.7 -> 48.9 FPS (+6.35x), with up to 26x fewer layout reflows and 0 console errors.

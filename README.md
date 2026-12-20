@@ -119,7 +119,7 @@ Wingbox is safe to run on code that must not leave the company:
   repository. Every `git` call on a repository switches off the programs
   that its own Git configuration can name (`core.fsmonitor`, hooks,
   filter, diff and signature programs, Git inside a submodule, a fetch of
-  missing objects). One option is the exception:
+  missing objects). One build option is the exception:
   `wingbox build --lsp`, off by default, starts the language servers that are
   installed on the machine (`rust-analyzer`, `gopls`, `jdtls`, `csharp-ls`,
   `typescript-language-server`, `pyright-langserver`, `clangd`, `ruby-lsp`,
@@ -127,7 +127,16 @@ Wingbox is safe to run on code that must not leave the company:
   own: it can run the build of the project (Cargo build scripts and
   procedural macros, a Gradle or Maven import) and fetch dependencies from a
   package registry. Leave `--lsp` off for code you do not trust and where
-  nothing may leave the machine.
+  nothing may leave the machine. The gate family `types` (`wingbox gate
+  --checks types`, `wingbox watch --checks types`, off by default and not part
+  of `all`) also starts a program: the type checker installed on the machine
+  (`tsgo`, `tsc`, `pyright`, `mypy`, `cargo check`, `go vet`). It runs with the
+  network switched off, writes nothing outside `.wingbox/`, is killed at
+  `types.timeout`, and is found on `PATH` only, never in the repository. A
+  checker that can run code of the repository (a `node_modules/.bin` binary,
+  the build scripts and procedural macros of `cargo check`, mypy with
+  `plugins`) runs only when the environment that starts Wingbox sets
+  `WINGBOX_TYPES_TRUST_PROJECT=1`; `.wingbox/config.yaml` cannot set it.
 - **The results stay in one folder of the repository, `.wingbox/`:** the
   graph `index.sexp`, `REPORT.md` and `map.html`. The map is one HTML file
   that loads nothing from outside and opens offline.
@@ -763,6 +772,7 @@ code or calling external models.
 | `risk` | `RISK001`–`RISK003` | High-blast-radius hub changes (`--max-blast-radius`, default `20`), disconnected scope-creep edits outside the primary cluster, and new third-party dependencies in restricted core/safety layers |
 | `test-integrity` | `TEST001`–`TEST003` | Deleted or skipped tests (`.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `#[ignore]`), `.wingbox/` policy/baseline or strictness config tampering, and mock-only new tests covering zero changed production files |
 | `security` | `SEC001`–`SEC002` | New backend routes missing sibling auth/guard middleware parity and newly introduced transitive flows from auth/secret/PII modules to unapproved external sinks |
+| `types` (opt-in) | `TYPE001`–`TYPE003` | The diagnostics of the project's own native type checker, in the same findings stream, so no separate `tsc --noEmit`, `pyright` or `cargo check` step is needed: `tsgo`/`tsc` for every `tsconfig.json`, `pyright`/`mypy` for Python, `cargo check` for Rust, `go vet` for Go. `TYPE001` error and `TYPE002` warning carry the exact `file`, `line`, `column` (metadata) and compiler `code` (`TS2345`, `E0308`, `reportArgumentType`); `TYPE003` says that a project could not be checked (no checker installed or allowed, timeout, failure): never a silent pass |
 
 ```bash
 wingbox gate --diff origin/main --format human
@@ -771,6 +781,22 @@ wingbox gate --diff --format sarif --out wingbox.sarif
 wingbox coverage gate --diff --from lcov.info --min-diff-coverage 0.8 --strict --format markdown
 ```
 
+- **Native type checking (`types`, opt-in):** `wingbox gate --checks types`
+  and `wingbox watch --checks types` run the checker the project already uses,
+  offline and read-only (`--noEmit --composite false --incremental false` for
+  TypeScript, mypy's cache and cargo's target folder below
+  `.wingbox/cache.types/`, `cargo check --offline --locked`, `go vet` with
+  `GOPROXY=off`). A scoped run (`FILE`, `--diff`) keeps the diagnostics of the
+  scoped files and of the files that import them. The result of a checker run
+  is cached in `.wingbox/cache.gate.json` under the content hashes of the
+  language's files, so an unchanged repository does not start the checker again
+  and `wingbox watch` replaces the whole family on each source change. `all`
+  never includes `types`; `types: {enabled: true}` in `.wingbox/config.yaml`
+  adds it to the default set. Other keys of that section: `timeout` (seconds
+  for the whole family, default 180), `max_findings` (500), `max_projects` (8
+  TypeScript projects) and the order per language, for example
+  `typescript: [tsc]` or `python: off`. Add `--fail-on error` or
+  `--block-rules TYPE001` to fail the exit code.
 - **8 CI and machine output formats:** `--format json|sexp|human|github|gitlab|azure|sarif|markdown`
   (`sexp` is default; `--out PATH` writes the formatted report to disk), with
   deterministic 32-character SHA-256 fingerprints across runs.
