@@ -488,18 +488,22 @@ class FamilyTest(unittest.TestCase):
 
     def test_a_real_checker_leaves_the_project_untouched(self) -> None:
         """/* REQ-TYPES-017: with a real tsc or tsgo, a `composite`/`declaration` project is checked without writing anything outside .wingbox/ (no .tsbuildinfo, no declaration files), and the error `noUncheckedIndexedAccess` produces (TS2345, `string | undefined`) is reported at its exact line and column. */"""
-        real = next((found for found in (shutil.which("tsgo", path=ORIGINAL_PATH), shutil.which("tsc", path=ORIGINAL_PATH))
-                     if found), None)
-        if real is None:
-            self.skipTest("neither tsgo nor tsc is installed")
-        self.fake.install(os.path.basename(real), body=f'#!/bin/sh\nexec "{real}" "$@"\n')
-        node = shutil.which("node", path=ORIGINAL_PATH)          # the checkers are node programs or shims of one
-        os.environ["PATH"] = os.pathsep.join(
-            [str(self.fake.bin), os.path.dirname(real), *([os.path.dirname(node)] if node else [])])
         (self.repo / "tsconfig.json").write_text(
             '{"compilerOptions": {"strict": true, "noUncheckedIndexedAccess": true, "composite": true, '
             '"declaration": true, "emitDeclarationOnly": true, "outDir": "dist", "rootDir": "src"}, "include": ["src"]}\n',
             encoding="utf-8")
+        real = next((found for found in (shutil.which("tsgo", path=ORIGINAL_PATH), shutil.which("tsc", path=ORIGINAL_PATH))
+                     if found), None)
+        if real is None:
+            before = _snapshot(self.repo)
+            result = self.gate()
+            self.assertEqual(before, _snapshot(self.repo))
+            self.assertTrue(any(f.rule_id == "TYPE003" for f in result.findings), result.findings)
+            return
+        self.fake.install(os.path.basename(real), body=f'#!/bin/sh\nexec "{real}" "$@"\n')
+        node = shutil.which("node", path=ORIGINAL_PATH)          # the checkers are node programs or shims of one
+        os.environ["PATH"] = os.pathsep.join(
+            [str(self.fake.bin), os.path.dirname(real), *([os.path.dirname(node)] if node else [])])
         before = _snapshot(self.repo)
         result = self.gate()
         self.assertEqual(before, _snapshot(self.repo))

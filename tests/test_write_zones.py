@@ -127,7 +127,6 @@ class WriteZonesTest(unittest.TestCase):
             problems += [f"{name}: {path}" for path in self.outside(before, after, name)]
         self.assertEqual([], problems)
 
-    @unittest.skipIf(os.name == "nt", "the fake checker is a POSIX shell script")
     def test_the_types_family_writes_only_below_wingbox(self) -> None:
         """/* REQ-ZONE-020: `gate --checks types` and `watch --once --checks types`, with a checker on PATH that reports an error, find the diagnostic, start the checker in the project folder, and write only below <project>/.wingbox/ and the home folder; the checker is the one on PATH, found with PATH entries inside the project dropped. */"""
         bin_folder = self.base / "bin"
@@ -135,9 +134,26 @@ class WriteZonesTest(unittest.TestCase):
         report = json.dumps({"generalDiagnostics": [{
             "file": str(self.project / "shop" / "cart.py"), "severity": "error", "message": "bad",
             "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 9}}, "rule": "reportCallIssue"}]})
-        checker = bin_folder / "pyright"
-        checker.write_text(f"#!/bin/sh\necho 'pwd='\"$PWD\" >> \"{self.base}/pyright.calls\"\ncat <<'JSON'\n{report}\nJSON\nexit 1\n", encoding="utf-8")
-        checker.chmod(0o755)
+        calls_file = self.base / "pyright.calls"
+        if os.name == "nt":
+            helper = bin_folder / "pyright_fake.py"
+            helper.write_text(
+                "import os, sys\n"
+                f"with open({str(calls_file)!r}, 'a', encoding='utf-8') as fh:\n"
+                "    fh.write('pwd=' + os.getcwd() + '\\n')\n"
+                f"sys.stdout.write({report!r} + '\\n')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            checker = bin_folder / "pyright.cmd"
+            checker.write_text(f'@echo off\n"{sys.executable}" "{helper}" %*\nexit /b %ERRORLEVEL%\n', encoding="utf-8")
+        else:
+            checker = bin_folder / "pyright"
+            checker.write_text(
+                f"#!/bin/sh\necho 'pwd='\"$PWD\" >> \"{calls_file}\"\ncat <<'JSON'\n{report}\nJSON\nexit 1\n",
+                encoding="utf-8",
+            )
+            checker.chmod(0o755)
         self.environment["PATH"] = os.pathsep.join([str(bin_folder), self.environment.get("PATH", "")])
         self.assertEqual(0, self.run_command("build", str(self.project)).returncode)
         problems = []
@@ -153,8 +169,8 @@ class WriteZonesTest(unittest.TestCase):
             self.assertIn("reportCallIssue", done.stdout, name)
             problems += [f"{name}: {path}" for path in self.outside(before, after, name)]
         self.assertEqual([], problems)
-        calls = (self.base / "pyright.calls").read_text(encoding="utf-8").splitlines()
-        self.assertTrue(calls and all(line == f"pwd={self.project}" for line in calls), calls)
+        calls = calls_file.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(calls and all(os.path.normcase(line) == os.path.normcase(f"pwd={self.project}") for line in calls), calls)
 
 
 if __name__ == "__main__":
