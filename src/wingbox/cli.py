@@ -56,7 +56,15 @@
     wingbox coverage for|of|gaps|gate [...] [--from REPORT] [--diff [REF]] [--root DIR] [--format ...] [--no-refresh]
                                             Bidirectional static + dynamic test coverage: source->tests, test->sources, gaps, and CI coverage gate
     wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--format FMT] [--out PATH] [--root DIR]
-                                            Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security)
+                                            Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality)
+    wingbox callers <TARGET> [--depth N] [--root DIR] [--format sexp|json|human] [--no-refresh]
+                                            Zero-LSP static function-to-function callers with exact file:line:col sites
+    wingbox slice <TARGET> [--depth N] [--no-source] [--root DIR] [--format sexp|json|human] [--no-refresh]
+                                            Minimal self-contained dependency slice (source span, callers, callees, deps)
+    wingbox dead [PATH ...] [--kind K] [--include-barrels] [--strict] [--root DIR] [--format sexp|json|human] [--no-refresh]
+                                            Graph-backed dead code and unused exports across all languages
+    wingbox quality [PATH ...] [--max-complexity N] [--max-nesting N] [--min-dup-lines N] [--no-dead] [--root DIR] [--format sexp|json|human] [--no-refresh]
+                                            Unified complexity hotspots (COMP001/COMP002), structural duplicates (DUP001), and dead exports (DEAD001)
     wingbox hook pre-search                 The Claude Code PreToolUse hook (reads the hook input on stdin)
     wingbox hook dirty                      The Claude Code PostToolUse hook on Edit and Write: marks the
                                             changed file so the graph is refreshed before its next use
@@ -2260,7 +2268,7 @@ Options:
   FILE / --files FILE ...        Scope checks to specific file paths
   --diff [REF]                   Evaluate files changed against git REF (default HEAD)
   --checks LIST                  Comma-separated check families (repeatable):
-                                 arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, all
+                                 arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality, all
   --from REPORT                  Dynamic coverage report (repeatable: LCOV, Cobertura, Go cover.out, Jest JSON, coverage.py JSON)
   --depth N                      Blast-radius hop depth for impact coverage (default 2)
   --include-surfaces             Include 3-surface API/frontend/DB consumers in impact coverage (default)
@@ -2293,6 +2301,7 @@ _GATE_ALLOWED_CHECKS = (
     "test-integrity",
     "security",
     "infra",
+    "quality",
 )
 _GATE_ALLOWED_FAIL_ON = ("error", "warning")
 _GATE_ALLOWED_RULES = (
@@ -3121,6 +3130,368 @@ def _coverage_command(rest: list[str], cwd: str) -> int:
     return res.exit_code
 
 
+CALLERS_USAGE = """usage: wingbox callers <TARGET> [--depth N] [--root DIR] [--format sexp|json|human] [--json|--human|--sexp] [--no-refresh]
+
+Find function-level callers of TARGET (`symbol`, `module::symbol`, or `file::symbol`) with exact
+file:line:col call sites without requiring an LSP server."""
+
+SLICE_USAGE = """usage: wingbox slice <TARGET> [--depth N] [--no-source] [--root DIR] [--format sexp|json|human] [--json|--human|--sexp] [--no-refresh]
+
+Extract the minimal self-contained dependency slice of TARGET (definition span, callers, callees, dependencies)."""
+
+DEAD_USAGE = """usage: wingbox dead [PATH ...] [--kind fn|cls|typ|ifc|enm] [--include-barrels] [--unreferenced-only] [--strict] [--root DIR] [--format sexp|json|human] [--json|--human|--sexp] [--no-refresh]
+
+List exported/public symbols with zero external usages across the code graph (respecting entrypoints, tests, and dispatch_roots)."""
+
+QUALITY_USAGE = """usage: wingbox quality [PATH ...] [--max-complexity N] [--max-nesting N] [--min-dup-lines N] [--min-dup-tokens N] [--no-dead] [--strict] [--root DIR] [--format sexp|json|human] [--json|--human|--sexp] [--no-refresh]
+
+Run offline polyglot complexity (COMP001/COMP002), token-normalized duplicate detection (DUP001), and dead-export analysis (DEAD001)."""
+
+
+def _load_graph_or_error(root: str, cmd_name: str):
+    """Load `<root>/.wingbox/index.sexp` into a CodeGraph or print an actionable error."""
+    map_path = os.path.join(root, ".wingbox", "index.sexp")
+    if not os.path.isfile(map_path):
+        print(
+            f"[wingbox {cmd_name}] ERROR: code graph not found at {map_path}. Run `wingbox build` first.",
+            file=sys.stderr,
+        )
+        return None
+    cgs = load_script("code_graph_search")
+    graph = cgs.CodeGraph()
+    loaded = graph.load(map_path, root=root)
+    if isinstance(loaded, cgs.MapLoadErr):
+        print(f"[wingbox {cmd_name}] ERROR: {loaded.error}", file=sys.stderr)
+        return None
+    return graph
+
+
+def _callers_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox callers <target>`."""
+    if not rest or any(a in ("-h", "--help", "help") for a in rest):
+        print(CALLERS_USAGE)
+        return 0 if rest else 2
+
+    fmt, fmt_err = _parse_output_format(rest, "wingbox callers")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    max_depth = 1
+    no_refresh = False
+    positionals: list[str] = []
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox callers] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--depth":
+            if idx + 1 >= len(rest):
+                print("[wingbox callers] ERROR: --depth requires an integer >= 1", file=sys.stderr)
+                return 2
+            try:
+                max_depth = int(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox callers] ERROR: invalid --depth {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox callers] ERROR: unknown option {tok!r}\n{CALLERS_USAGE}", file=sys.stderr)
+            return 2
+        positionals.append(tok)
+        idx += 1
+
+    if not positionals:
+        print(f"[wingbox callers] ERROR: missing target symbol\n{CALLERS_USAGE}", file=sys.stderr)
+        return 2
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["callers", "--root", root], cwd)
+
+    graph = _load_graph_or_error(root, "callers")
+    if graph is None:
+        return 3
+
+    sc = load_script("static_calls")
+    res = sc.find_static_callers(graph, root, positionals[0], max_depth=max_depth)
+    print(sc.format_callers(res, fmt=fmt or "sexp"))
+    return 0
+
+
+def _slice_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox slice <target>`."""
+    if not rest or any(a in ("-h", "--help", "help") for a in rest):
+        print(SLICE_USAGE)
+        return 0 if rest else 2
+
+    fmt, fmt_err = _parse_output_format(rest, "wingbox slice")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    max_depth = 1
+    with_source = True
+    no_refresh = False
+    positionals: list[str] = []
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox slice] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--no-source":
+            with_source = False
+            idx += 1
+            continue
+        if tok == "--depth":
+            if idx + 1 >= len(rest):
+                print("[wingbox slice] ERROR: --depth requires an integer >= 1", file=sys.stderr)
+                return 2
+            try:
+                max_depth = int(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox slice] ERROR: invalid --depth {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox slice] ERROR: unknown option {tok!r}\n{SLICE_USAGE}", file=sys.stderr)
+            return 2
+        positionals.append(tok)
+        idx += 1
+
+    if not positionals:
+        print(f"[wingbox slice] ERROR: missing target symbol\n{SLICE_USAGE}", file=sys.stderr)
+        return 2
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["slice", "--root", root], cwd)
+
+    graph = _load_graph_or_error(root, "slice")
+    if graph is None:
+        return 3
+
+    sc = load_script("static_calls")
+    res = sc.extract_symbol_slice(graph, root, positionals[0], depth=max_depth, with_source=with_source)
+    print(sc.format_slice(res, fmt=fmt or "sexp"))
+    return 0
+
+
+def _dead_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox dead [PATH ...]`."""
+    if any(a in ("-h", "--help", "help") for a in rest):
+        print(DEAD_USAGE)
+        return 0
+
+    fmt, fmt_err = _parse_output_format(rest, "wingbox dead")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    kinds: list[str] = []
+    include_barrels = False
+    include_internal_only = True
+    strict = False
+    no_refresh = False
+    paths: list[str] = []
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox dead] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--include-barrels":
+            include_barrels = True
+            idx += 1
+            continue
+        if tok == "--unreferenced-only":
+            include_internal_only = False
+            idx += 1
+            continue
+        if tok == "--strict":
+            strict = True
+            idx += 1
+            continue
+        if tok == "--kind":
+            if idx + 1 >= len(rest):
+                print("[wingbox dead] ERROR: --kind requires a value (e.g. fn,cls,typ)", file=sys.stderr)
+                return 2
+            kinds.extend(p.strip() for p in rest[idx + 1].split(",") if p.strip())
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox dead] ERROR: unknown option {tok!r}\n{DEAD_USAGE}", file=sys.stderr)
+            return 2
+        paths.append(tok)
+        idx += 1
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["dead", "--root", root], cwd)
+
+    graph = _load_graph_or_error(root, "dead")
+    if graph is None:
+        return 3
+
+    dc = load_script("dead_code")
+    res = dc.find_dead_code(
+        graph,
+        root,
+        paths=paths or None,
+        kinds=kinds or None,
+        include_barrels=include_barrels,
+        include_internal_only=include_internal_only,
+    )
+    print(dc.format_dead_code(res, fmt=fmt or "sexp"))
+    return 1 if (strict and res.dead_symbols) else 0
+
+
+def _quality_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox quality [PATH ...]`."""
+    if any(a in ("-h", "--help", "help") for a in rest):
+        print(QUALITY_USAGE)
+        return 0
+
+    fmt, fmt_err = _parse_output_format(rest, "wingbox quality")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    max_complexity = 15
+    max_nesting = 5
+    min_dup_lines = 10
+    min_dup_tokens = 45
+    include_dead = True
+    strict = False
+    no_refresh = False
+    paths: list[str] = []
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(rest):
+                print("[wingbox quality] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--no-refresh":
+            no_refresh = True
+            idx += 1
+            continue
+        if tok == "--no-dead":
+            include_dead = False
+            idx += 1
+            continue
+        if tok == "--strict":
+            strict = True
+            idx += 1
+            continue
+        if tok in ("--max-complexity", "--max-nesting", "--min-dup-lines", "--min-dup-tokens"):
+            if idx + 1 >= len(rest):
+                print(f"[wingbox quality] ERROR: {tok} requires an integer", file=sys.stderr)
+                return 2
+            try:
+                val = int(rest[idx + 1])
+            except ValueError:
+                print(f"[wingbox quality] ERROR: invalid {tok} {rest[idx + 1]!r}", file=sys.stderr)
+                return 2
+            if tok == "--max-complexity":
+                max_complexity = val
+            elif tok == "--max-nesting":
+                max_nesting = val
+            elif tok == "--min-dup-lines":
+                min_dup_lines = val
+            else:
+                min_dup_tokens = val
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox quality] ERROR: unknown option {tok!r}\n{QUALITY_USAGE}", file=sys.stderr)
+            return 2
+        paths.append(tok)
+        idx += 1
+
+    root = root_arg or _find_root(cwd) or cwd
+    if not no_refresh:
+        _refresh_before_query(["quality", "--root", root], cwd)
+
+    graph = _load_graph_or_error(root, "quality")
+    if graph is None:
+        return 3
+
+    qm = load_script("quality_metrics")
+    rep = qm.analyze_quality(
+        graph,
+        root,
+        files=paths or None,
+        max_complexity=max_complexity,
+        max_nesting=max_nesting,
+        min_dup_lines=min_dup_lines,
+        min_dup_tokens=min_dup_tokens,
+        include_dead=include_dead,
+    )
+    print(qm.format_quality(rep, fmt=fmt or "sexp"))
+    has_issues = bool(rep.boolean_hazards or rep.complexity_hotspots or rep.duplicate_blocks or rep.dead_symbols)
+    return 1 if (strict and has_issues) else 0
+
+
 def _run(argv: Optional[list[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -3167,6 +3538,14 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _coverage_command(rest, cwd)
     if command == "gate":
         return _gate_command(rest, cwd)
+    if command == "callers":
+        return _callers_command(rest, cwd)
+    if command == "slice":
+        return _slice_command(rest, cwd)
+    if command == "dead":
+        return _dead_command(rest, cwd)
+    if command == "quality":
+        return _quality_command(rest, cwd)
     if command in _ARCHITECTURE_COMMANDS:
         # They read the graph like the query commands: bring it up to date first, or say it is stale.
         _refresh_before_query([command, *rest], cwd)

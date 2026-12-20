@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.26.0 - 2026-12-20
+
+### Features
+
+- **Zero-LSP Function-to-Function Call Graph & Dependency Slice (`wingbox callers`, `wingbox slice`, `scripts/static_calls.py`):** resolve multi-hop function-level callers (`caller_mod::caller_fn @ file:line:col`) and minimal self-contained dependency slices (full function body span, callers, callees, module dependencies) offline across all supported languages without requiring an LSP server, including anonymous `export default [async] function (...)` handlers with multi-line TypeScript parameter and `Promise<{...}>` return-type annotations.
+- **2-Level Namespaced `dispatch_roots` Resolution (`scripts/dispatch_roots.py`):** a single `dispatch_roots: ["ctx.fns"]` entry now resolves both 1-level (`ctx.fns.foo()`) and 2-level namespaced (`ctx.fns.session.appendMessage()`, `ctx.fns.agent.run()`) calls against named exports and default-exported file-stem handlers (`<ns>/<fn>.ts`), using the namespace segment to disambiguate colliding symbol names.
+- **Graph-Backed Polyglot Dead Code Detector (`wingbox dead`, `DEAD001`, `scripts/dead_code.py`):** identifies exported/public symbols with zero external callers across all supported languages while respecting `dispatch_roots` callers, named/wildcard imports, tests, barrels, framework decorators, and `package.json` entrypoints; distinguishes `unreferenced` vs `export-only-internal` with O(1) cached identifier counts.
+- **9th Quality Gate Family (`--checks quality`, `wingbox quality`, `COMP001`, `COMP002`, `DUP001`, `DEAD001`, `scripts/quality_metrics.py`):**
+  - `COMP001`: mixed `&&`/`||` (and Python `and`/`or`) boolean precedence hazards (`>= 4` mixed operators).
+  - `COMP002`: high cyclomatic complexity (`>= 15`) or deep nesting (`>= 5`) per function/method across all languages.
+  - `DUP001`: token-normalized structural duplicate code block detection (catches copy-paste clones with renamed variables and literals, with maximal-interval merging).
+  - `DEAD001`: unreferenced dead exports, with collapsible `<details>` Markdown fix examples for all 4 rules in `--format markdown`.
+
+### Fixes
+
+- **Partial-clone safety for `RISK004`/`RISK005` (`scripts/git_risk_gates.py`):** pass `--no-renames` to `git log --name-only` so git-history coupling and churn analysis runs in <50ms without triggering promisor blob fetches on `--filter=blob:none` or shallow CI clones.
+- **Config parser (`scripts/architecture/config.py`):** allow top-level `quality:` threshold overrides alongside `arch:`, `security:`, `infra:`, and `dispatch_roots:`.
+
 ## 0.25.0 - 2026-12-19
 
 ### Features

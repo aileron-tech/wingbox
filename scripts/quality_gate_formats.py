@@ -41,6 +41,7 @@ CANONICAL_FAMILIES: tuple[str, ...] = (
     "test-integrity",
     "security",
     "infra",
+    "quality",
 )
 
 SARIF_SCHEMA_URI = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -72,6 +73,10 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "RISK003": ("New third-party dependency in restricted layer", "risk", "error"),
     "RISK004": ("Missing historically co-changed companion file", "risk", "warning"),
     "RISK005": ("High-churn hotspot with elevated blast radius", "risk", "warning"),
+    "COMP001": ("Complex mixed boolean precedence expression", "quality", "warning"),
+    "COMP002": ("High cyclomatic complexity or deep nesting", "quality", "warning"),
+    "DUP001": ("Structural duplicate code block", "quality", "warning"),
+    "DEAD001": ("Unreferenced dead export", "quality", "warning"),
     "TEST001": ("Deleted or skipped test on impact surface", "test-integrity", "error"),
     "TEST002": ("Quality gate or strictness config tampering", "test-integrity", "error"),
     "TEST003": ("New test covers zero changed production files", "test-integrity", "warning"),
@@ -636,7 +641,7 @@ def _sarif_level(severity: str) -> str:
 def format_gate_sarif(
     result: Any,
     *,
-    tool_version: str = "0.25.0",
+    tool_version: str = "0.26.0",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Valid SARIF 2.1.0 JSON report."""
@@ -1063,6 +1068,42 @@ def _markdown_fix_example(
             f"wingbox impact {fpath}\n",
         )
 
+    if rid == "COMP001":
+        return (
+            "ts",
+            "// Decompose mixed && / || conditions with explicit guard clauses:\n"
+            "if (!outerGuard) return false;\n"
+            "const hasTrigger = condA || condB;\n"
+            "return hasTrigger;\n",
+        )
+
+    if rid == "COMP002":
+        fn = sym or "complexFunction"
+        return (
+            "ts",
+            f"// Flatten nesting and extract cohesive helpers from {fn}():\n"
+            "if (!isValid(input)) return err('invalid');\n"
+            "const normalized = normalizeInput(input);\n"
+            "return applyRule(normalized);\n",
+        )
+
+    if rid == "DUP001":
+        return (
+            "ts",
+            "// Extract the duplicated block into a single shared helper:\n"
+            "export function sharedHelper(params: SharedParams): Result {\n"
+            "  // unified implementation\n"
+            "}\n",
+        )
+
+    if rid == "DEAD001":
+        target = sym or "unusedSymbol"
+        return (
+            "bash",
+            f"# Verify zero callers across the code graph before deleting '{target}':\n"
+            f"wingbox callers {target}\n",
+        )
+
     if rid.startswith("ARCH"):
         return (
             "ts",
@@ -1204,7 +1245,7 @@ def format_gate_result(
     strict: bool = False,
     fail_on: Optional[str] = None,
     block_rules: Optional[Sequence[str]] = None,
-    tool_version: str = "0.25.0",
+    tool_version: str = "0.26.0",
     rule_catalog: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Dispatch to the requested Quality Gate output formatter."""

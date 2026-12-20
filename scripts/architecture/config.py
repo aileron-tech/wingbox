@@ -298,7 +298,7 @@ def parse_config(text: str, library: Library) -> ConfigResult:
     data = {} if data is None else data
     if not isinstance(data, dict):
         return ConfigErr(f"{CONFIG_FILE} line 1: expected a mapping with `parts`")
-    allowed_file_keys = set(FILE_KEYS) | {"version", "arch", "security", "infra", "dispatch_roots"}
+    allowed_file_keys = set(FILE_KEYS) | {"version", "arch", "security", "infra", "dispatch_roots", "quality"}
     extra = [key for key in data if key not in allowed_file_keys]
     if extra:
         return ConfigErr(f"{CONFIG_FILE} line {lines.get((str(extra[0]),), 1)}: unknown key {extra[0]!r}; "

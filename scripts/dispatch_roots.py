@@ -143,22 +143,31 @@ def _strip_comments_and_strings(content: str, language: str = "") -> str:
 
 
 def _compile_dispatch_pattern(roots: Sequence[str]) -> re.Pattern[str]:
-    """Compile a combined dot + bracket dispatch matcher for the given roots."""
+    """Compile a combined 1-level and 2-level dot + bracket dispatch matcher for the given roots.
+
+    Matches both `<root>.<sym>(...)` and namespaced `<root>.<ns>.<sym>(...)` (including optional
+    chaining `?.` and bracket access `['sym']`).
+    """
     # Sort longest-first so `ctx.fns.extra` matches before `ctx.fns`.
     escaped_roots = "|".join(
         r"\s*\.\s*".join(re.escape(seg) for seg in root.split("."))
         for root in sorted(set(roots), key=len, reverse=True)
     )
-    pattern = (
-        r"(?<![A-Za-z0-9_$.])"
-        rf"(?:{escaped_roots})"
+    seg1 = (
         r"(?:"
         r"\s*(?:\?\.|\.)\s*(?P<dot_sym>[A-Za-z_$][A-Za-z0-9_$]*)"
         r"|"
         r"\s*(?:\?\.)?\[\s*(?P<quote>['\"])(?P<br_sym>[A-Za-z_$][A-Za-z0-9_$]*)(?P=quote)\s*\]"
         r")"
-        r"\s*(?P<paren>\(?)?"
     )
+    seg2 = (
+        r"(?:"
+        r"\s*(?:\?\.|\.)\s*(?P<sub_sym>[A-Za-z_$][A-Za-z0-9_$]*)"
+        r"|"
+        r"\s*(?:\?\.)?\[\s*(?P<sub_quote>['\"])(?P<sub_br_sym>[A-Za-z_$][A-Za-z0-9_$]*)(?P=sub_quote)\s*\]"
+        r")?"
+    )
+    pattern = rf"(?<![A-Za-z0-9_$.])(?:{escaped_roots}){seg1}{seg2}\s*(?P<paren>\(?)?"
     return re.compile(pattern)
 
 
@@ -190,10 +199,11 @@ def scan_dispatch_sites(
     language: str = "",
     pattern: Optional[re.Pattern[str]] = None,
 ) -> list[tuple[int, int, str, str]]:
-    """Return `(line, col, symbol_name, kind)` for every `<root>.<sym>` / `<root>['<sym>']` site.
+    """Return `(line, col, symbol_name, kind)` for every `<root>.<sym>` / `<root>.<ns>.<sym>` site.
 
-    `line` and `col` are 1-based pointing at the start of `<sym>`. `kind` is `"call"` when followed
-    by `(` and `"reference"` otherwise.
+    For 2-level namespaced calls like `ctx.fns.session.appendMessage(...)`, `symbol_name` is
+    encoded as `"session.appendMessage"` and `(line, col)` points at `appendMessage`.
+    For 1-level calls like `ctx.fns.appendMessage(...)`, `symbol_name` is `"appendMessage"`.
     """
     if not roots or not content:
         return []
@@ -207,25 +217,38 @@ def scan_dispatch_sites(
     starts = _line_starts(scrubbed)
     sites: list[tuple[int, int, str, str]] = []
     for match in compiled.finditer(scrubbed):
-        sym = match.group("dot_sym") or match.group("br_sym")
-        if not sym:
+        sym1 = match.group("dot_sym") or match.group("br_sym")
+        if not sym1:
             continue
-        sym_start = match.start("dot_sym") if match.group("dot_sym") else match.start("br_sym")
+        sym2 = match.group("sub_sym") or match.group("sub_br_sym")
+        if sym2:
+            sym_start = match.start("sub_sym") if match.group("sub_sym") else match.start("sub_br_sym")
+            sym_key = f"{sym1}.{sym2}"
+        else:
+            sym_start = match.start("dot_sym") if match.group("dot_sym") else match.start("br_sym")
+            sym_key = sym1
         line, col = _offset_to_line_col(starts, sym_start)
         kind = "call" if match.group("paren") == "(" else "reference"
-        sites.append((line, col, sym, kind))
+        sites.append((line, col, sym_key, kind))
     return sites
 
 
-def build_symbol_index(
+def _build_full_symbol_tables(
     id_to_result: Mapping[str, Any],
-    max_ambiguous_defs: int = MAX_AMBIGUOUS_DEFS,
-) -> dict[str, tuple[str, ...]]:
-    """Map exported/top-level symbol name -> defining module IDs (filtered by ambiguity cap)."""
+) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, str]]:
+    """Return `(all_defs_by_sym, stem_to_nodes, node_to_norm_id)` without ambiguity truncation."""
     exported_defs: dict[str, set[str]] = {}
     fallback_defs: dict[str, set[str]] = {}
+    stem_to_nodes: dict[str, set[str]] = {}
+    node_to_norm: dict[str, str] = {}
 
     for node_id, result in id_to_result.items():
+        norm_id = node_id.replace("\\", "/")
+        node_to_norm[node_id] = norm_id
+        stem = norm_id.rsplit("/", 1)[-1]
+        if stem:
+            stem_to_nodes.setdefault(stem, set()).add(node_id)
+
         exp_names = getattr(result, "exported_names", None) or ()
         entities = getattr(result, "entities", None) or ()
         entity_names = {
@@ -244,11 +267,59 @@ def build_symbol_index(
             if not name.startswith("_"):
                 fallback_defs.setdefault(name, set()).add(node_id)
 
+    all_defs: dict[str, set[str]] = {}
+    for name in set(exported_defs) | set(fallback_defs):
+        all_defs[name] = exported_defs.get(name) or fallback_defs.get(name) or set()
+    return all_defs, stem_to_nodes, node_to_norm
+
+
+def _resolve_namespaced_targets(
+    ns: str,
+    sym: str,
+    all_defs: Mapping[str, set[str]],
+    stem_to_nodes: Mapping[str, set[str]],
+    node_to_norm: Mapping[str, str],
+    max_ambiguous_defs: int = MAX_AMBIGUOUS_DEFS,
+) -> tuple[str, ...]:
+    """Resolve `ns.sym` (e.g. `session.appendMessage` or `agent.run`) using module path disambiguation."""
+    ns_low = ns.lower()
+    sym_low = sym.lower()
+
+    def _matches_ns(nid: str) -> bool:
+        parts = [p.lower() for p in node_to_norm.get(nid, nid).split("/")]
+        return ns_low in parts[:-1] or (len(parts) >= 2 and parts[-2] == ns_low)
+
+    # Priority 1: exact `<...>/<ns>/<sym>` module stem match (handles `export default` handlers like Hyper!)
+    stem_candidates = [nid for nid in stem_to_nodes.get(sym, ()) if _matches_ns(nid)]
+    if not stem_candidates:
+        # Case-insensitive stem fallback within matching namespace
+        for stem_name, nids in stem_to_nodes.items():
+            if stem_name.lower() == sym_low:
+                stem_candidates.extend(nid for nid in nids if _matches_ns(nid))
+    if 1 <= len(stem_candidates) <= max_ambiguous_defs:
+        return tuple(sorted(set(stem_candidates)))
+
+    # Priority 2: exported/defined symbol `sym` inside a module whose path includes namespace `ns`
+    sym_candidates = [nid for nid in all_defs.get(sym, ()) if _matches_ns(nid)]
+    if 1 <= len(sym_candidates) <= max_ambiguous_defs:
+        return tuple(sorted(set(sym_candidates)))
+
+    # Priority 3: unambiguous symbol anywhere in the repo (handles aliases where ns != folder name)
+    bare_defs = all_defs.get(sym, set())
+    if 1 <= len(bare_defs) <= max_ambiguous_defs:
+        return tuple(sorted(bare_defs))
+
+    return ()
+
+
+def build_symbol_index(
+    id_to_result: Mapping[str, Any],
+    max_ambiguous_defs: int = MAX_AMBIGUOUS_DEFS,
+) -> dict[str, tuple[str, ...]]:
+    """Map exported/top-level symbol name -> defining module IDs (filtered by ambiguity cap)."""
+    all_defs, _stems, _norm = _build_full_symbol_tables(id_to_result)
     index: dict[str, tuple[str, ...]] = {}
-    all_names = set(exported_defs) | set(fallback_defs)
-    for name in all_names:
-        # Prefer explicit exports when available; fall back to top-level entities (e.g. Python/Go).
-        defs = exported_defs.get(name) or fallback_defs.get(name) or set()
+    for name, defs in all_defs.items():
         if 1 <= len(defs) <= max_ambiguous_defs:
             index[name] = tuple(sorted(defs))
     return index
@@ -264,8 +335,13 @@ def dispatch_uses_for_modules(
     roots = tuple(dispatch_roots) if dispatch_roots is not None else load_dispatch_roots(root)
     if not roots:
         return {}
-    sym_index = build_symbol_index(id_to_result)
-    if not sym_index:
+    all_defs, stem_to_nodes, node_to_norm = _build_full_symbol_tables(id_to_result)
+    sym_index = {
+        name: tuple(sorted(defs))
+        for name, defs in all_defs.items()
+        if 1 <= len(defs) <= MAX_AMBIGUOUS_DEFS
+    }
+    if not all_defs and not stem_to_nodes:
         return {}
     pattern = _compile_dispatch_pattern(roots)
     chosen = list(target_node_ids) if target_node_ids is not None else list(id_to_result.keys())
@@ -284,14 +360,22 @@ def dispatch_uses_for_modules(
         if not sites:
             continue
         caller_uses: list[tuple[int, int, str, str, str]] = []
-        for line, col, sym, kind in sites:
-            targets = sym_index.get(sym)
+        for line, col, raw_sym, kind in sites:
+            if "." in raw_sym:
+                ns, _, leaf_sym = raw_sym.partition(".")
+                targets = _resolve_namespaced_targets(
+                    ns, leaf_sym, all_defs, stem_to_nodes, node_to_norm
+                )
+                sym_name = leaf_sym
+            else:
+                targets = sym_index.get(raw_sym, ())
+                sym_name = raw_sym
             if not targets:
                 continue
             for def_id in targets:
                 if def_id == caller_id:
                     continue
-                caller_uses.append((line, col, def_id, sym, kind))
+                caller_uses.append((line, col, def_id, sym_name, kind))
         if caller_uses:
             out[caller_id] = caller_uses
     return out

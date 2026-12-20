@@ -141,6 +141,7 @@ def collect_git_history_stats(
                 "-n",
                 str(max_commits),
                 "--no-merges",
+                "--no-renames",
                 "--name-only",
                 "--pretty=format:---WINGBOX-COMMIT---",
             ],
@@ -150,7 +151,7 @@ def collect_git_history_stats(
         )
     except (OSError, Exception):
         return empty
-    if proc.returncode != 0 or not proc.stdout:
+    if not proc.stdout:
         return empty
     commits = parse_git_log_commits(proc.stdout, max_files_per_commit=max_files_per_commit)
     if len(commits) < MIN_HISTORY_COMMITS:

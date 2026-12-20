@@ -44,6 +44,7 @@ if __package__:
     from . import coverage as _coverage
     from . import git_risk_gates as _git_risk_gates
     from . import infra_gates as _infra_gates
+    from . import quality_metrics as _quality_metrics
     from . import security_graph_gates as _security_graph_gates
     from .architecture import arch_engine as _arch_engine
     from .architecture import capabilities as _capabilities
@@ -57,6 +58,7 @@ else:
     import coverage as _coverage  # type: ignore[no-redef]
     import git_risk_gates as _git_risk_gates  # type: ignore[no-redef]
     import infra_gates as _infra_gates  # type: ignore[no-redef]
+    import quality_metrics as _quality_metrics  # type: ignore[no-redef]
     import security_graph_gates as _security_graph_gates  # type: ignore[no-redef]
     from architecture import arch_engine as _arch_engine  # type: ignore[no-redef]
     from architecture import capabilities as _capabilities  # type: ignore[no-redef]
@@ -80,6 +82,7 @@ ALL_GATE_FAMILIES: tuple[str, ...] = (
     "test-integrity",
     "security",
     "infra",
+    "quality",
 )
 
 _FAMILY_SET: frozenset[str] = frozenset(ALL_GATE_FAMILIES)
@@ -285,6 +288,30 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "severity": "error",
         "title": "Agent tool missing boundary guard or effects entry",
         "description": "Registered agent tool omits a required sandbox/boundary wrapper or lacks an entry in the effects table.",
+    },
+    "COMP001": {
+        "family": "quality",
+        "severity": "warning",
+        "title": "Complex mixed boolean precedence expression",
+        "description": "Expression mixes && and || (or Python and/or) with 4+ operators without explicit grouping.",
+    },
+    "COMP002": {
+        "family": "quality",
+        "severity": "warning",
+        "title": "High cyclomatic complexity or deep nesting",
+        "description": "Function exceeds cyclomatic complexity or nesting depth thresholds.",
+    },
+    "DUP001": {
+        "family": "quality",
+        "severity": "warning",
+        "title": "Structural duplicate code block",
+        "description": "Token-normalized code block is duplicated across files or functions.",
+    },
+    "DEAD001": {
+        "family": "quality",
+        "severity": "warning",
+        "title": "Unreferenced dead export",
+        "description": "Exported symbol has zero callers across the repository and zero internal references.",
     },
     **_infra_gates.INFRA_RULE_CATALOG,
 }
@@ -5713,6 +5740,128 @@ def run_quality_gates(
             )
             for inf in infra_raw:
                 all_findings.append(_coerce_finding(inf))
+
+    if "quality" in checks_run and changed_prod_files:
+        q_cfg = raw_cfg_dict.get("quality", {}) if isinstance(raw_cfg_dict.get("quality"), dict) else {}
+        max_cc = int(q_cfg.get("max_complexity", _quality_metrics.DEFAULT_MAX_COMPLEXITY))
+        max_nest = int(q_cfg.get("max_nesting", _quality_metrics.DEFAULT_MAX_NESTING))
+        max_bool = int(q_cfg.get("max_mixed_bool_ops", _quality_metrics.DEFAULT_MAX_MIXED_BOOL_OPS))
+        min_dup_lines = int(q_cfg.get("min_duplicate_lines", _quality_metrics.DEFAULT_MIN_DUP_LINES))
+        min_dup_tokens = int(q_cfg.get("min_duplicate_tokens", _quality_metrics.DEFAULT_MIN_DUP_TOKENS))
+
+        q_report = _quality_metrics.analyze_quality(
+            graph,
+            abs_root,
+            files=changed_prod_files,
+            max_complexity=max_cc,
+            max_nesting=max_nest,
+            max_mixed_bool_ops=max_bool,
+            min_dup_lines=min_dup_lines,
+            min_dup_tokens=min_dup_tokens,
+            include_dead=(scoped_list is None),
+        )
+        for bh in q_report.boolean_hazards:
+            all_findings.append(
+                QualityGateFinding(
+                    rule_id="COMP001",
+                    family="quality",
+                    severity="warning",
+                    file=bh.file,
+                    line=bh.line,
+                    end_line=bh.end_line,
+                    symbol="",
+                    message=(
+                        f"Mixed boolean expression in '{bh.file}' has {bh.operator_count} mixed "
+                        f"&&/|| operators (limit {max_bool}); check short-circuit precedence."
+                    ),
+                    hint=(
+                        "Extract named predicates or early-return guards (`if (!outerGuard) return false;`) "
+                        "and wrap inner || branches in explicit parentheses."
+                    ),
+                    fingerprint=make_fingerprint("COMP001", "quality", bh.file, "", str(bh.line)),
+                    metadata={"operator_count": bh.operator_count, "snippet": bh.snippet},
+                )
+            )
+        for hs in q_report.complexity_hotspots:
+            all_findings.append(
+                QualityGateFinding(
+                    rule_id="COMP002",
+                    family="quality",
+                    severity="warning",
+                    file=hs.file,
+                    line=hs.line,
+                    end_line=hs.end_line,
+                    symbol=hs.symbol,
+                    message=(
+                        f"Function '{hs.symbol}' in '{hs.file}' has high complexity "
+                        f"(cyclomatic={hs.complexity}, max_nesting={hs.max_nesting}, loc={hs.loc})."
+                    ),
+                    hint=(
+                        f"Split '{hs.symbol}' into smaller cohesive helpers with early returns "
+                        f"(target cyclomatic < {max_cc}, nesting < {max_nest})."
+                    ),
+                    fingerprint=make_fingerprint("COMP002", "quality", hs.file, hs.symbol),
+                    metadata={
+                        "complexity": hs.complexity,
+                        "max_nesting": hs.max_nesting,
+                        "loc": hs.loc,
+                    },
+                )
+            )
+        for dup in q_report.duplicate_blocks:
+            all_findings.append(
+                QualityGateFinding(
+                    rule_id="DUP001",
+                    family="quality",
+                    severity="warning",
+                    file=dup.file_a,
+                    line=dup.start_a,
+                    end_line=dup.end_a,
+                    symbol="",
+                    message=(
+                        f"Structural duplicate ({dup.lines} lines, {dup.tokens} tokens) between "
+                        f"'{dup.file_a}:{dup.start_a}-{dup.end_a}' and '{dup.file_b}:{dup.start_b}-{dup.end_b}'."
+                    ),
+                    hint=(
+                        f"Extract shared logic from '{dup.file_a}:{dup.start_a}-{dup.end_a}' and "
+                        f"'{dup.file_b}:{dup.start_b}-{dup.end_b}' into a single parameterized helper."
+                    ),
+                    fingerprint=make_fingerprint(
+                        "DUP001", "quality", dup.file_a, "", f"{dup.start_a}:{dup.file_b}:{dup.start_b}"
+                    ),
+                    metadata={
+                        "match_file": dup.file_b,
+                        "match_start": dup.start_b,
+                        "match_end": dup.end_b,
+                        "lines": dup.lines,
+                        "tokens": dup.tokens,
+                    },
+                )
+            )
+        insp2_syms = {(f.file, f.symbol) for f in all_findings if f.rule_id == "INSP002"}
+        for ds in q_report.dead_symbols:
+            if ds.reason != "unreferenced" or (ds.file, ds.symbol) in insp2_syms:
+                continue
+            all_findings.append(
+                QualityGateFinding(
+                    rule_id="DEAD001",
+                    family="quality",
+                    severity="warning",
+                    file=ds.file,
+                    line=ds.line,
+                    end_line=ds.line,
+                    symbol=ds.symbol,
+                    message=(
+                        f"Exported {ds.kind} '{ds.symbol}' in '{ds.file}' has 0 callers "
+                        f"across the repository and 0 internal references."
+                    ),
+                    hint=(
+                        f"Remove unused export '{ds.symbol}' or wire it into an active caller / barrel."
+                    ),
+                    fingerprint=make_fingerprint("DEAD001", "quality", ds.file, ds.symbol),
+                    metadata={"kind": ds.kind, "reason": ds.reason},
+                )
+            )
 
     # 11. Deduplicate by fingerprint & sort deterministically
     deduped_map: dict[str, QualityGateFinding] = {}

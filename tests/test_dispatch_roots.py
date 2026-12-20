@@ -149,3 +149,58 @@ def test_dispatch_roots_omitted_is_noop(tmp_path: Path) -> None:
     impact = _run_wingbox(tmp_path, "impact", "src/fns/appendMessage.ts")
     assert impact.returncode == 0, impact.stdout + impact.stderr
     assert "src/handlers/alpha.ts" not in impact.stdout
+
+
+def test_two_level_namespaced_dispatch_roots_disambiguates_and_matches_default_exports(tmp_path: Path) -> None:
+    """/* REQ-DR-002: 2-level namespaced dispatch calls (`ctx.fns.<ns>.<fn>(...)`) resolve both named
+    exports and default-exported file-stem handlers (`<ns>/<fn>.ts`), using `<ns>` to disambiguate
+    identical symbol names across namespaces. */"""
+    (tmp_path / ".wingbox").mkdir()
+    (tmp_path / ".wingbox" / "config.yaml").write_text(
+        "version: 2\ndispatch_roots:\n  - ctx.fns\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "session").mkdir()
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "worker").mkdir()
+    (tmp_path / "ui").mkdir()
+
+    # Hyper-style default export file-stem handler (`session/appendMessage.ts`)
+    (tmp_path / "session" / "appendMessage.ts").write_text(
+        "export default function appendMessage(ctx: any, msg: string) { return msg; }\n",
+        encoding="utf-8",
+    )
+    # Two colliding `run` handlers in distinct namespaces (`agent/run.ts` vs `worker/run.ts`)
+    (tmp_path / "agent" / "run.ts").write_text(
+        "export function run(ctx: any) { return ctx.fns.session.appendMessage(ctx, 'hi'); }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "worker" / "run.ts").write_text(
+        "export function run(ctx: any) { return 'worker'; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ui" / "chat.ts").write_text(
+        "export function sendChat(ctx: any) {\n"
+        "  ctx.fns.agent.run(ctx);\n"
+        "  return ctx.fns.session.appendMessage(ctx, 'ui');\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    build = _run_wingbox(tmp_path, "build", ".")
+    assert build.returncode == 0, build.stdout + build.stderr
+    assert "+3 call edges" in build.stdout
+
+    # `session/appendMessage.ts` sees BOTH `agent/run.ts` and `ui/chat.ts`
+    impact_msg = _run_wingbox(tmp_path, "impact", "session/appendMessage.ts")
+    assert impact_msg.returncode == 0, impact_msg.stdout + impact_msg.stderr
+    assert "agent/run.ts" in impact_msg.stdout
+    assert "ui/chat.ts" in impact_msg.stdout
+    assert "worker/run.ts" not in impact_msg.stdout
+
+    # `agent/run.ts` sees `ui/chat.ts`, while `worker/run.ts` does NOT!
+    impact_agent = _run_wingbox(tmp_path, "impact", "agent/run.ts")
+    assert "ui/chat.ts" in impact_agent.stdout
+    impact_worker = _run_wingbox(tmp_path, "impact", "worker/run.ts")
+    assert "ui/chat.ts" not in impact_worker.stdout
+
