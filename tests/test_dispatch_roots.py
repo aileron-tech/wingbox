@@ -19,6 +19,9 @@ from scripts.architecture.library import load_library  # noqa: E402
 
 def _run_wingbox(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
+    src_path = str(REPO_ROOT / "src")
+    prev_py = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_path}{os.pathsep}{prev_py}" if prev_py else src_path
     env["WINGBOX_JOBS"] = "1"
     env["WINGBOX_POSITIONS_FILL"] = "0"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
