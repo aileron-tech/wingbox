@@ -494,16 +494,11 @@ class FamilyTest(unittest.TestCase):
             encoding="utf-8")
         real = next((found for found in (shutil.which("tsgo", path=ORIGINAL_PATH), shutil.which("tsc", path=ORIGINAL_PATH))
                      if found), None)
-        if real is None:
-            before = _snapshot(self.repo)
-            result = self.gate()
-            self.assertEqual(before, _snapshot(self.repo))
-            self.assertTrue(any(f.rule_id == "TYPE003" for f in result.findings), result.findings)
-            return
-        self.fake.install(os.path.basename(real), body=f'#!/bin/sh\nexec "{real}" "$@"\n')
-        node = shutil.which("node", path=ORIGINAL_PATH)          # the checkers are node programs or shims of one
-        os.environ["PATH"] = os.pathsep.join(
-            [str(self.fake.bin), os.path.dirname(real), *([os.path.dirname(node)] if node else [])])
+        if real is not None:
+            self.fake.install(os.path.basename(real), body=f'#!/bin/sh\nexec "{real}" "$@"\n')
+            node = shutil.which("node", path=ORIGINAL_PATH)          # the checkers are node programs or shims of one
+            os.environ["PATH"] = os.pathsep.join(
+                [str(self.fake.bin), os.path.dirname(real), *([os.path.dirname(node)] if node else [])])
         before = _snapshot(self.repo)
         result = self.gate()
         self.assertEqual(before, _snapshot(self.repo))
