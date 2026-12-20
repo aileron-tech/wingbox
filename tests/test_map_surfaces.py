@@ -253,6 +253,52 @@ class MapSurfacesPayloadTest(unittest.TestCase):
             self.assertIn("fe-be", link_kinds)
             self.assertIn("be-da", link_kinds)
 
+    def test_map_template_supports_light_dark_theme_tokens_and_live_host_sync(self) -> None:
+        """/* REQ-MAP-006: map_template.html provides complete light and dark CSS/Canvas theme palettes, resolves ?theme=light|dark|auto with localStorage and prefers-color-scheme fallbacks, switches live on wingbox:theme postMessage events with tint cache invalidation, removes panel backdrop-filter blur, and loads zero external assets. */"""
+        page = map_page.render_map(_sample_overview(), "2026-12-20", "0.27.1", map_page.read_assets())
+        self.assertIn('<meta name="color-scheme" content="light dark">', page)
+        self.assertIn(':root[data-theme="light"]', page)
+        self.assertIn(':root[data-theme="dark"]', page)
+        self.assertIn("const THEMES = {", page)
+        self.assertIn("tintBase: [248, 250, 252]", page)
+        self.assertIn("tintBase: [11, 23, 48]", page)
+        self.assertIn('params.get("theme")', page)
+        self.assertIn('msg.type !== "wingbox:theme"', page)
+        self.assertIn('id: "theme-toggle"', page)
+        self.assertIn("tints.clear();", page)
+        self.assertNotIn("backdrop-filter", page)
+
+    def test_map_template_supports_compact_embed_drawer_and_deduped_surface_rows(self) -> None:
+        """/* REQ-MAP-007: map_template.html supports compact and ?embed=1 iframe layouts with a collapsible bottom inspector drawer, single-row header, clamped callouts/tooltips, merged issue filter pill, and deduplicated surface inspector rows. */"""
+        page = map_page.render_map(_sample_overview(), "2026-12-20", "0.27.1", map_page.read_assets())
+        self.assertIn('params.get("embed") === "1"', page)
+        self.assertIn(':root[data-compact="1"]', page)
+        self.assertIn('id="drawer-bar"', page)
+        self.assertIn('id="drawer-toggle"', page)
+        self.assertIn("function setDrawerExpanded(", page)
+        self.assertIn("if (v.y1 - v.y0 < 220) return null;", page)
+        self.assertIn("function positionTip(", page)
+        self.assertIn("function groupSurfaceNodes(", page)
+        self.assertIn("function renderGroupedSurfaceRows(", page)
+        self.assertNotIn("Math.max(top + 160, panel.top - 12)", page)
+
+    def test_map_template_groups_undetermined_3d_layers_by_package_with_tests_at_bottom(self) -> None:
+        """/* REQ-MAP-008: map_template.html groups 3D Layers planes by top-level package with a 'grouped by package' badge when architecture layers are undetermined, always places test planes at the bottom, settles large layer views incrementally within a per-frame time budget, batches Canvas 2D draw calls with frustum culling, and stops idle rAF loops when settled or hidden. */"""
+        page = map_page.render_map(_sample_overview(), "2026-12-20", "0.27.1", map_page.read_assets())
+        self.assertIn("function computeLayerPlanes(", page)
+        self.assertIn("grouped by package", page)
+        self.assertIn('if (a === "test" && b !== "test") return 1;', page)
+        self.assertIn('planeOrderRank.set("test", primaryOrdered.length + 2);', page)
+        self.assertIn("function seedLayerGrid(", page)
+        self.assertIn("const NF = new Intl.NumberFormat(", page)
+        self.assertIn("function nodeInView(", page)
+        self.assertIn("function segInView(", page)
+        self.assertIn("visibilitychange", page)
+        self.assertIn("function blastRevealMs(", page)
+        # Ensure the redundant 40-tick sync freeze in selectModule is gone
+        sel_mod = page[page.index("function selectModule("):page.index("function setLayout(")]
+        self.assertNotIn("sim.tick()", sel_mod)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -675,5 +675,275 @@ class SurfacesEndToEndTest(unittest.TestCase):
             self.assertIn("Cross-service data-access leak", out_h)
 
 
+class SurfacesSemanticFixesTest(unittest.TestCase):
+    def test_procedural_file_based_route_convention(self) -> None:
+        """/* REQ-SURF-001: Procedural file-based `$route_*_<METHOD>.{ts,js,mts,tsx}` files under `src/<mod>/` and `plugins/<pkg>/src/<mod>/` emit normalized backend routes (`_` -> `/`, `$param` -> `{param}`, root/empty pathParts -> module root) that match frontend calls and report SURF002 impacts. */"""
+        files = {
+            "src/$route_GET.ts": "export default async function() { return 'home'; }\n",
+            "src/dock/$route__GET.ts": "export default async function() { return {}; }\n",
+            "src/canvas/$route_$id_POST.ts": "export default async function() { return {}; }\n",
+            "src/canvas/$id/state/$route__GET.ts": "export default async function() { return {}; }\n",
+            "src/agent/$route_$id_queue_$itemId_edit_POST.ts": "export default async function() { return {}; }\n",
+            "src/ui/$route_control.js_GET.ts": "export default async function() { return ''; }\n",
+            "plugins/google/src/gcal/$route_api_events_GET.ts": "export default async function() { return []; }\n",
+            "plugins/demo/src/items/$route_$slug_DELETE.mts": "export default async function() { return {}; }\n",
+            "plugins/demo/src/items/$route_bad_INVALID.ts": "export default async function() { return {}; }\n",
+            "src/agent/$route_$id_POST.test.ts": "export default async function() { return {}; }\n",
+            "src/web/client.ts": (
+                "export const loadDock = () => fetch('/dock');\n"
+                "export const updateCanvas = (id: string) => fetch(`/canvas/${id}`, { method: 'POST' });\n"
+                "export const canvasState = (id: string) => fetch(`/canvas/${id}/state`);\n"
+                "export const editQueue = (a: string, q: string) => {\n"
+                "  const base = '/agent/' + encodeURIComponent(a) + '/queue/' + encodeURIComponent(q);\n"
+                "  return fetch(base + '/edit', { method: 'POST' });\n"
+                "};\n"
+                "export const gcalEvents = () => fetch('/gcal/api/events');\n"
+                "export const delItem = (s: string) => fetch(`/items/${s}`, { method: 'DELETE' });\n"
+            ),
+        }
+        inv, caps = extract_surfaces(list(files), files.get)
+        routes = {(r.method, r.path, r.framework) for r in inv.backend_api}
+        self.assertIn(("GET", "/", "file-route"), routes)
+        self.assertIn(("GET", "/dock", "file-route"), routes)
+        self.assertIn(("POST", "/canvas/{param}", "file-route"), routes)
+        self.assertIn(("GET", "/canvas/{param}/state", "file-route"), routes)
+        self.assertIn(("POST", "/agent/{param}/queue/{param}/edit", "file-route"), routes)
+        self.assertIn(("GET", "/ui/control.js", "file-route"), routes)
+        self.assertIn(("GET", "/gcal/api/events", "file-route"), routes)
+        self.assertIn(("DELETE", "/items/{param}", "file-route"), routes)
+        # Invalid method and .test.ts must not produce backend routes
+        self.assertFalse(any(r.file.endswith("INVALID.ts") or r.file.endswith(".test.ts") for r in inv.backend_api))
+        # All 6 frontend calls match cleanly -> 0 SURF001
+        self.assertEqual(len(inv.frontend_api), 6)
+        findings = inspect_surfaces(inv, caps)
+        self.assertEqual([f for f in findings if f.code == "SURF001"], [])
+        # Editing a procedural route file reports SURF002 referencing src/web/client.ts
+        imp = inspect_surfaces(inv, caps, target_files=["plugins/google/src/gcal/$route_api_events_GET.ts"])
+        surf002 = [f for f in imp if f.code == "SURF002"]
+        self.assertEqual(len(surf002), 1)
+        self.assertEqual(surf002[0].dependents, ("src/web/client.ts",))
+
+    def test_frontend_call_extractor_masks_string_and_template_literals(self) -> None:
+        """/* REQ-SURF-002: Frontend call scanning masks string, template-text, and regex literals so `fetch(...)`/`axios(...)` embedded inside evaluated strings (e.g. `browser.evaluate`) produce zero false calls, while real calls with template-literal URLs or `${...}` interpolations still extract cleanly. */"""
+        files = {
+            "src/canvas/$route_$id_POST.ts": "export default async function() { return {}; }\n",
+            "src/users/$route_$id_GET.ts": "export default async function() { return {}; }\n",
+            "plugins/substack/src/substack/archive.ts": (
+                "export async function read(ctx: any, offset: number) {\n"
+                "  return ctx.fns.browser.evaluate({\n"
+                "    expression: `fetch('/api/v1/archive?offset=${offset}&limit=12', { headers: { accept: 'application/json' } }).then(r => r.json())`,\n"
+                "  });\n"
+                "}\n"
+            ),
+            "plugins/substack/src/substack/post.ts": (
+                "export async function post(ctx: any, slug: string) {\n"
+                "  const s1 = \"fetch('/api/v1/posts/123')\";\n"
+                "  const s2 = 'axios.get(\"/api/v1/subscriptions\")';\n"
+                "  return ctx.fns.browser.evaluate({ expression: `fetch('/api/v1/posts/${encodeURIComponent(slug)}')`, s1, s2 });\n"
+                "}\n"
+            ),
+            "src/agent/$route_$id_queue_$itemId_edit_POST.ts": "export default async function() { return {}; }\n",
+            "src/agent/$route_$id_queue_GET.ts": "export default async function() { return {}; }\n",
+            "src/ui/realClient.ts": (
+                "const rx = /don't break string scanning/;\n"
+                "export async function run(id: string) {\n"
+                "  const a = await fetch(`/canvas/${id}`, { method: 'POST' });\n"
+                "  const b = `prefix ${await fetch(`/users/${id}`)} suffix`;\n"
+                "  return [rx, a, b];\n"
+                "}\n"
+                "export async function editItem(agentId: string, itemId: string) {\n"
+                "  const base = '/agent/' + encodeURIComponent(agentId) + '/queue/' + encodeURIComponent(itemId);\n"
+                "  return fetch(base + '/edit', { method: 'POST' });\n"
+                "}\n"
+                "export async function listQueue(agentId: string) {\n"
+                "  const base = '/agent/' + encodeURIComponent(agentId) + '/queue';\n"
+                "  return fetch(base);\n"
+                "}\n"
+            ),
+        }
+        inv, caps = extract_surfaces(list(files), files.get)
+        calls = [(c.method, c.path, c.file) for c in inv.frontend_api]
+        self.assertEqual(
+            calls,
+            [
+                ("POST", "/canvas/{param}", "src/ui/realClient.ts"),
+                ("GET", "/users/{param}", "src/ui/realClient.ts"),
+                ("POST", "/agent/{param}/queue/{param}/edit", "src/ui/realClient.ts"),
+                ("GET", "/agent/{param}/queue", "src/ui/realClient.ts"),
+            ],
+        )
+        findings = inspect_surfaces(inv, caps)
+        self.assertEqual([f for f in findings if f.code == "SURF001"], [])
+
+    def test_sql_extractor_eliminates_locking_distinct_srf_cte_catalog_and_entry_false_positives(self) -> None:
+        """/* REQ-SURF-003: SQL table extraction ignores `FOR UPDATE [OF ...] [SKIP LOCKED]`, `IS [NOT] DISTINCT FROM`, set-returning functions (`func(...)`), file-scoped CTE names (`WITH [RECURSIVE] ... AS [MATERIALIZED] (...)`), system catalog schemas/tables (`information_schema.*`, `pg_catalog.*`, `pg_*`), and `*.entry.ts` harness files while preserving real table references including `INSERT INTO tbl(...)`. */"""
+        files = {
+            "src/agent/claim.ts": (
+                "export async function claim(db: any, now: number) {\n"
+                "  await db.select({ sql: \"SELECT id FROM agents a WHERE next_run_at <= ? ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED\", params: [now] });\n"
+                "  await db.select({ sql: \"SELECT a.id FROM agents a LIMIT 1 FOR UPDATE OF a SKIP LOCKED\" });\n"
+                "  await db.execute({ sql: \"INSERT INTO jobs(id, status) VALUES (?, ?)\", params: [1, 'queued'] });\n"
+                "}\n"
+            ),
+            "src/canvas/tidy.ts": (
+                "export async function tidy(db: any) {\n"
+                "  return db.select({\n"
+                "    sql: `SELECT c.id FROM canvas_items c LEFT JOIN canvas_state s ON s.agent_id = c.agent_id\n"
+                "          WHERE c.id IS DISTINCT FROM s.active_item_id AND c.id IS NOT DISTINCT FROM s.pinned_item_id`,\n"
+                "  });\n"
+                "}\n"
+            ),
+            "src/issues/select.ts": (
+                "export async function list(db: any) {\n"
+                "  return db.select({\n"
+                "    sql: `SELECT s->>'name' FROM jsonb_array_elements(p.statuses) s JOIN issues.issue i ON i.id = 1`,\n"
+                "  });\n"
+                "}\n"
+            ),
+            "src/knowledge/backlinks.ts": (
+                "export async function load(db: any) {\n"
+                "  return db.select({\n"
+                "    sql: 'SELECT s.agent FROM jsonb_to_recordset(?::jsonb) AS s(agent text) LEFT JOIN messages m ON m.id = 1',\n"
+                "  });\n"
+                "}\n"
+            ),
+            "src/llmUsage/report.ts": (
+                "export async function report(db: any) {\n"
+                "  return db.select({ sql: `\n"
+                "    WITH base AS MATERIALIZED (SELECT * FROM llm_usage_calls),\n"
+                "    ma AS MATERIALIZED (SELECT a.* FROM llm_usage_attempts a JOIN base c ON c.id = a.call_id),\n"
+                "    calls AS (SELECT * FROM base WHERE EXISTS (SELECT 1 FROM ma))\n"
+                "    SELECT * FROM calls JOIN ma ON ma.call_id = calls.id` });\n"
+                "}\n"
+            ),
+            "src/issues/cycle.ts": (
+                "export async function checkCycle(db: any) {\n"
+                "  return db.select({\n"
+                "    sql: `WITH RECURSIVE up(id, parent_id) AS (SELECT id, parent_id FROM issues.issue WHERE id = ?\n"
+                "          UNION SELECT i.id, i.parent_id FROM issues.issue i JOIN up ON i.id = up.parent_id)\n"
+                "          SELECT 1 FROM up WHERE id = ?`,\n"
+                "  });\n"
+                "}\n"
+            ),
+            "src/admin/introspect.ts": (
+                "export async function inspectSchema(db: any) {\n"
+                "  await db.select({ sql: 'SELECT column_name FROM information_schema.columns WHERE table_name = ?' });\n"
+                "  await db.select({ sql: 'SELECT relname FROM pg_catalog.pg_class' });\n"
+                "  await db.select({ sql: 'SELECT datname FROM pg_database' });\n"
+                "  await db.select({ sql: 'SELECT * FROM pg_stat_activity' });\n"
+                "  await db.select({ sql: 'SELECT * FROM pg_namespace JOIN pg_extension ON true' });\n"
+                "}\n"
+            ),
+            "src/_testDb.entry.ts": (
+                "export async function reset(db: any) {\n"
+                "  await db.select({ sql: 'SELECT * FROM scratch_harness_table' });\n"
+                "}\n"
+            ),
+        }
+        inv, _ = extract_surfaces(list(files), files.get)
+        targets = {d.target for d in inv.data_access}
+        # Real tables MUST be present
+        for real_tbl in ("agent", "job", "canvas_item", "canvas_state", "issue", "message", "llm_usage_call", "llm_usage_attempt"):
+            self.assertIn(real_tbl, targets)
+        # All 7 false-positive categories MUST be absent
+        for fp in (
+            "skip", "of", "locked",
+            "active_item_id", "pinned_item_id",
+            "jsonb_array_element", "jsonb_array_elements", "jsonb_to_recordset",
+            "base", "ma", "call", "up",
+            "column", "columns", "pg_class", "pg_database", "pg_stat_activity", "pg_namespace", "pg_extension",
+            "scratch_harness_table",
+        ):
+            self.assertNotIn(fp, targets, f"Unexpected false-positive table target: {fp}")
+
+    def test_inline_sql_ddl_in_code_migrations_registers_definitions_and_surf002(self) -> None:
+        """/* REQ-SURF-004: `CREATE TABLE` and `ALTER TABLE` statements inside `.ts`/`.py`/`.go`/`.rs` migration and query files register `role="definition"` (`source="sql-migration"`) and trigger SURF002 impact on dependent query files. */"""
+        files = {
+            "plugins/svg/src/svg/$migration_20260216_icon_cache.ts": (
+                "export default {\n"
+                "  async up(ctx: any) {\n"
+                "    await ctx.fns.procs.db.exec({\n"
+                "      sql: `create table if not exists svg_icons (\n"
+                "        set_name text not null,\n"
+                "        name text not null\n"
+                "      )`,\n"
+                "    });\n"
+                "  },\n"
+                "};\n"
+            ),
+            "plugins/svg/src/svg/lookup.ts": (
+                "export async function getIcon(db: any) {\n"
+                "  return db.select({ sql: 'SELECT body FROM svg_icons WHERE name = ?' });\n"
+                "}\n"
+            ),
+            "migrations/002_notes.py": (
+                "def upgrade(cursor):\n"
+                "    cursor.execute('CREATE TABLE IF NOT EXISTS notes (id INT PRIMARY KEY)')\n"
+                "    cursor.execute('ALTER TABLE notes ADD COLUMN body TEXT')\n"
+            ),
+            "repositories/notes_repo.py": (
+                "def list_notes(cursor):\n"
+                "    cursor.execute('SELECT id, body FROM notes')\n"
+            ),
+        }
+        inv, caps = extract_surfaces(list(files), files.get)
+        defs = {(d.target, d.file, d.role, d.source) for d in inv.data_access if d.role == "definition"}
+        self.assertIn(("svg_icon", "plugins/svg/src/svg/$migration_20260216_icon_cache.ts", "definition", "sql-migration"), defs)
+        self.assertIn(("note", "migrations/002_notes.py", "definition", "sql-migration"), defs)
+
+        # SURF002 fires when editing the TS migration file
+        imp = inspect_surfaces(inv, caps, target_files=["plugins/svg/src/svg/$migration_20260216_icon_cache.ts"])
+        surf002 = [f for f in imp if f.code == "SURF002"]
+        self.assertEqual(len(surf002), 1)
+        self.assertEqual(surf002[0].dependents, ("plugins/svg/src/svg/lookup.ts",))
+
+    def test_canonical_table_key_aliases_and_cache_version_bump(self) -> None:
+        """/* REQ-SURF-005: `canonical_table_key` normalizes `aliases` -> `alias` (and `entity_aliases`, `canvases`, `statuses`) without mangling `-se` stems (`databases`, `leases`, `responses`), and bumped `surf_meta_v2`/`surf_p3_v2` cache keys ignore stale v1 cache entries. */"""
+        self.assertEqual(canonical_table_key("aliases"), "alias")
+        self.assertEqual(canonical_table_key("entity_aliases"), "entity_alias")
+        self.assertEqual(canonical_table_key("canvases"), "canvas")
+        self.assertEqual(canonical_table_key("statuses"), "status")
+        # Must NOT over-strip -se stems
+        self.assertEqual(canonical_table_key("databases"), "database")
+        self.assertEqual(canonical_table_key("leases"), "lease")
+        self.assertEqual(canonical_table_key("responses"), "response")
+        self.assertEqual(canonical_table_key("releases"), "release")
+        self.assertEqual(canonical_table_key("cases"), "case")
+
+        # Verify bumped cache section keys ignore stale v0.27.0 (`surf_p3:...`) entries
+        import gate_cache  # noqa: E402
+
+        with tempfile.TemporaryDirectory(prefix="wb-surf-cache-") as tmp:
+            root = Path(os.path.realpath(tmp))
+            (root / ".wingbox").mkdir()
+            rel = "src/agent/claim.ts"
+            src_path = root / rel
+            src_path.parent.mkdir(parents=True, exist_ok=True)
+            content = (
+                "export const claim = (db: any) => "
+                "db.select({ sql: 'SELECT id FROM agents FOR UPDATE SKIP LOCKED' });\n"
+            )
+            src_path.write_text(content, encoding="utf-8")
+
+            gc = gate_cache.GateCache.load(str(root))
+            sha = gc.file_sha256(rel)
+            # Seed a stale v1 cache entry containing the old `skip` false positive
+            gc.put_section(
+                rel,
+                sha,
+                "surf_p3:0:",
+                {
+                    "b": [],
+                    "f": [],
+                    "d": [["query-table", "skip", "SKIP", rel, 1, "query", "sql-query"]],
+                    "c": [],
+                },
+            )
+            inv, _ = extract_surfaces([rel], lambda p: content if p == rel else None, gate_cache=gc, abs_root=str(root))
+            targets = {d.target for d in inv.data_access}
+            self.assertIn("agent", targets)
+            self.assertNotIn("skip", targets)
+
+
 if __name__ == "__main__":
     unittest.main()

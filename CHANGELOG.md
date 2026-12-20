@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.27.1 - 2026-12-20
+
+### Features
+
+- **Light & Dark Theme Support for `.wingbox/map.html` (`src/wingbox/assets/map_template.html`):** added complete offline `THEMES.light` and `THEMES.dark` CSS and Canvas 2D palettes with URL query param (`?theme=light|dark|auto`), `prefers-color-scheme` fallback, live host sync via `window.postMessage({ type: "wingbox:theme", theme })`, header theme toggle with `localStorage` persistence, and automatic tint cache invalidation on switch (`REQ-SEC-002`).
+- **60 FPS Canvas Batching, Incremental Settling & Zero Idle CPU Burn (`src/wingbox/assets/map_template.html`):** eliminated multi-second main-thread `settle()` freezes in `3D Layers` via deterministic grid seeding and budgeted `<= 7.5ms/frame` rAF settling, removed the redundant synchronous tick loop in `selectModule()`, batched Canvas 2D link/node draw calls with frustum culling and cached convex hulls, removed `#panel` `backdrop-filter: blur(8px)`, and halted idle `requestAnimationFrame` loops once reveal animations complete or when hidden.
+- **Compact Embedded Iframe Layout (`src/wingbox/assets/map_template.html`):** added `?embed=1` and `<= 860px` compact mode with a single-row header, collapsible bottom inspector drawer (42px collapsed summary bar, up to `34vh` expanded), viewport-clamped callouts and tooltips, merged issue filter pill, and deduplicated surface inspector rows.
+- **Package-Grouped `3D Layers` Fallback (`src/wingbox/assets/map_template.html`):** when a repository has undetermined architecture layers, `3D Layers` automatically groups production planes by top-level package/domain with a `grouped by package` badge and always places `test` at the bottom.
+- **File-Based Procedural `$route_*_<METHOD>` Extraction (`scripts/architecture/surfaces.py`):** recognizes file-based procedural route handlers (`$route_*_<METHOD>.{ts,js,...}` with `$param` path segments and module directory prefixes) as `backend_api` routes (`source="file-route"`), matching frontend calls and emitting `SURF002` route-change impact.
+
+### Fixes
+
+- **JS/TS String & Template Literal Masking and Scoped Constant Resolution (`scripts/architecture/surfaces.py`):** masks quoted, template-text, and regex literal bodies before scanning `fetch(...)`/`axios(...)` so string-embedded calls (such as `browser.evaluate` expressions) produce zero false frontend calls, while resolving concatenated URL constants with offset-aware scoping when multiple functions declare the same local `const` name.
+- **SQL Table Extraction & Inline DDL Accuracy (`scripts/architecture/surfaces.py`):** filters `FOR [NO KEY] UPDATE [OF ...] [SKIP LOCKED|NOWAIT]`, `IS [NOT] DISTINCT FROM`, set-returning function calls (`func(...)`), file-scoped CTE names (`WITH [RECURSIVE] ... AS [MATERIALIZED] (...)`), system catalogs (`information_schema.*`, `pg_catalog.*`, `pg_*`, `sqlite_*`), and `*.entry.*` test harnesses; extracts `CREATE TABLE`/`ALTER TABLE` inside `.ts`/`.js`/`.py`/`.go`/`.rs` migrations as `role="definition"`; fixes `canonical_table_key` for `-ases`/`-uses` (`aliases` -> `alias`, `canvases` -> `canvas`, `statuses` -> `status`); and bumps surface cache keys to `surf_meta_v2`/`surf_p3_v2`.
+
 ## 0.27.0 - 2026-12-20
 
 ### Features

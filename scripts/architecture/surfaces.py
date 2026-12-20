@@ -42,7 +42,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import AbstractSet, Any, Callable, Mapping, Optional, Sequence
 
 from .arch_engine import (
     _git_diff_files,
@@ -122,9 +122,18 @@ _TEST_STEM_SUFFIXES: tuple[str, ...] = (
     "-test", "-tests", "-spec", "-specs",
     ".e2e-spec", ".e2e-test",
     ".mock", ".mocks", ".fixture", ".fixtures", ".stories", ".story",
+    ".entry",
 )
 _TEST_STEM_PREFIXES: tuple[str, ...] = ("test_", "tests_", "spec_", "test-", "spec-")
 _CAMEL_TEST_SUFFIX_RE = re.compile(r"[a-z0-9](?:Test|Tests|Spec|Specs)$")
+
+_SQL_SYSTEM_SCHEMAS: frozenset[str] = frozenset({
+    "information_schema",
+    "pg_catalog",
+    "pg_toast",
+    "pg_temp",
+    "performance_schema",
+})
 
 _SQL_NON_TABLES: frozenset[str] = frozenset({
     "select", "from", "where", "set", "values", "into", "update", "delete", "insert",
@@ -134,7 +143,10 @@ _SQL_NON_TABLES: frozenset[str] = frozenset({
     "end", "exists", "lateral", "unnest", "generate_series", "dual", "only", "table", "index",
     "view", "if", "temp", "temporary", "default", "returning", "conflict", "do", "nothing",
     "excluded", "current_timestamp", "information_schema", "pg_catalog", "sqlite_master",
+    "skip", "of", "locked", "nowait", "cascade", "restrict",
 })
+
+_SURF_CACHE_VERSION = "v2"
 
 _NON_ROUTER_RECEIVERS: frozenset[str] = frozenset({
     "axios", "ky", "got", "superagent", "http", "https", "client", "apiclient", "httpclient",
@@ -565,7 +577,10 @@ def canonical_table_key(name: str) -> str:
     # Simple, conservative singularization for table/model matching
     if len(snake) > 4 and snake.endswith("ies"):
         return snake[:-3] + "y"
-    if len(snake) > 4 and snake.endswith(("ches", "shes", "xes", "zes", "sses")):
+    if len(snake) > 4 and snake.endswith((
+        "ches", "shes", "xes", "zes", "sses",
+        "iases", "canvases", "statuses", "bonuses", "campuses", "viruses", "atlases",
+    )):
         return snake[:-2]
     if len(snake) > 3 and snake.endswith("s") and not snake.endswith(("ss", "us", "is", "as")):
         return snake[:-1]
@@ -813,6 +828,46 @@ def _extract_js_mounts(rel_path: str, cleaned: str, known_files: set[str]) -> di
     return mounts
 
 
+def _extract_procedural_file_route(rel_path: str) -> Optional[BackendRoute]:
+    """Extract file-based procedural route `<dir>/$route_<pathParts>_<METHOD>.ts` (and JS/TS exts).
+
+    Follows the convention where `_` separates path segments (empty or leading `_` targets
+    the module root), `$param` becomes `:param`, and the route prefix comes from the module
+    directory beneath the last `src/` root (or full parent directory when no `src/` root exists).
+    """
+    norm_rel = _norm_rel(rel_path)
+    parts = norm_rel.split("/")
+    base = parts[-1]
+    stem, ext = os.path.splitext(base)
+    if ext.lower() not in _JS_EXTS or not stem.startswith("$route_"):
+        return None
+    rest = stem[len("$route_"):]
+    if not rest:
+        return None
+    idx = rest.rfind("_")
+    path_raw = "" if idx == -1 else rest[:idx]
+    method = rest if idx == -1 else rest[idx + 1:]
+    if method not in _HTTP_METHODS:
+        return None
+    path_parts = [seg for seg in path_raw.split("_") if seg] if path_raw else []
+    dir_parts = parts[:-1]
+    src_idx = -1
+    for i, seg in enumerate(dir_parts):
+        if seg == "src":
+            src_idx = i
+    module_segments = dir_parts[src_idx + 1:] if src_idx >= 0 else dir_parts
+    raw_segments = [
+        f":{seg[1:]}" if seg.startswith("$") and len(seg) > 1 else seg
+        for seg in (*module_segments, *path_parts)
+        if seg
+    ]
+    raw_route = "/" + "/".join(raw_segments)
+    norm_route = normalize_api_path(raw_route)
+    if not norm_route:
+        return None
+    return BackendRoute(method, norm_route, raw_route, rel_path, 1, "file-route")
+
+
 def _extract_js_backend_routes(
     rel_path: str,
     text: str,
@@ -822,6 +877,12 @@ def _extract_js_backend_routes(
     routes: list[BackendRoute] = []
     if cleaned is None:
         cleaned = strip_c_comments_preserve_lines(text)
+
+    # 0. Procedural file-based route convention: <dir>/$route_<pathParts>_<METHOD>.ts
+    proc_route = _extract_procedural_file_route(rel_path)
+    if proc_route is not None:
+        routes.append(proc_route)
+        return routes
 
     # 1. Next.js App Router: app/api/**/route.ts
     m_app = _NEXT_APP_ROUTE_PATH_RE.match(rel_path)
@@ -1255,8 +1316,8 @@ def _extract_rust_backend_routes(rel_path: str, text: str) -> list[BackendRoute]
 # ---------------------------------------------------------------------------
 
 _SCRIPT_TAG_RE = re.compile(r"<script\b[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL)
-_JS_CONST_STR_RE = re.compile(
-    r"""\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*string\s*)?=\s*(['"`])([^'"`\n]+)\2"""
+_JS_CONST_DECL_RE = re.compile(
+    r"""\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*string\s*)?=\s*([^\n;]+)"""
 )
 _JS_CLIENT_CREATE_RE = re.compile(
     r"""\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:axios|ky)\.create\s*\(\s*\{([^{}]{0,400})\}\s*\)""",
@@ -1271,6 +1332,135 @@ _JS_AXIOS_CONFIG_RE = re.compile(r"""(?<![\w.$])(axios|ky)\s*(?:<[^>()]*>)?\s*\(
 _JS_KY_CALL_RE = re.compile(r"""(?<![\w.$])ky\s*\(\s*(['"`][^'"`\n]+['"`]|[A-Za-z_$][A-Za-z0-9_$]*)""")
 _JS_METHOD_OPT_RE = re.compile(r"""\bmethod\s*:\s*['"`](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"`]""", re.IGNORECASE)
 
+_NON_NEWLINE_RE = re.compile(r"[^\n]+")
+_JS_MASK_SCAN_RE = re.compile(r"""["'`/{}]""")
+_JS_DQ_STR_RE = re.compile(r'"(?:\\[\s\S]|[^"\\\n])*"')
+_JS_SQ_STR_RE = re.compile(r"'(?:\\[\s\S]|[^'\\\n])*'")
+_JS_REGEX_LIT_RE = re.compile(r"""/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n])+/""")
+_JS_TPL_CHUNK_RE = re.compile(r"""(?:\\[\s\S]|[^`\\$]|\$(?!\{))+""")
+_JS_REGEX_PREV_KW: frozenset[str] = frozenset({
+    "return", "case", "throw", "yield", "await", "typeof", "void", "delete", "in", "of", "else", "do", "new",
+})
+
+
+def _blank_non_newlines(text: str) -> str:
+    if "\n" not in text:
+        return " " * len(text)
+    return _NON_NEWLINE_RE.sub(lambda m: " " * (m.end() - m.start()), text)
+
+
+def _can_start_js_regex(text: str, slash_pos: int) -> bool:
+    j = slash_pos - 1
+    while j >= 0 and text[j] in " \t\r\n":
+        j -= 1
+    if j < 0:
+        return True
+    prev = text[j]
+    if prev in "([{,;:=!&|?+-*%^~<>":
+        return True
+    if prev.isalnum() or prev in "_$":
+        k = j
+        while k > 0 and (text[k - 1].isalnum() or text[k - 1] in "_$"):
+            k -= 1
+        return text[k:j + 1] in _JS_REGEX_PREV_KW
+    return False
+
+
+def _mask_js_string_literals(cleaned: str) -> str:
+    """Replace contents of JS/TS string, regex, and template text literals with spaces.
+
+    Preserves exact character offsets and newlines, keeps quote/backtick delimiters,
+    and leaves `${ ... }` template interpolation expressions unmasked so real calls
+    outside string text (including calls whose arguments are template literals) match
+    at identical offsets while calls embedded inside strings (e.g. `browser.evaluate`)
+    are ignored.
+    """
+    if not cleaned or ('"' not in cleaned and "'" not in cleaned and "`" not in cleaned):
+        return cleaned
+    n = len(cleaned)
+    out: list[str] = []
+    pos = 0
+    in_template = False
+    tpl_brace_stack: list[int] = []
+
+    while pos < n:
+        if in_template:
+            m_chunk = _JS_TPL_CHUNK_RE.match(cleaned, pos)
+            if m_chunk:
+                out.append(_blank_non_newlines(m_chunk.group(0)))
+                pos = m_chunk.end()
+                continue
+            ch = cleaned[pos]
+            if ch == "`":
+                out.append("`")
+                pos += 1
+                in_template = False
+            elif ch == "$" and pos + 1 < n and cleaned[pos + 1] == "{":
+                out.append("${")
+                pos += 2
+                tpl_brace_stack.append(1)
+                in_template = False
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                pos += 1
+            continue
+
+        m_tok = _JS_MASK_SCAN_RE.search(cleaned, pos)
+        if m_tok is None:
+            out.append(cleaned[pos:])
+            break
+        tok_pos = m_tok.start()
+        if tok_pos > pos:
+            out.append(cleaned[pos:tok_pos])
+        ch = cleaned[tok_pos]
+        if ch == '"':
+            m_s = _JS_DQ_STR_RE.match(cleaned, tok_pos)
+            if m_s:
+                raw_s = m_s.group(0)
+                out.append('"' + _blank_non_newlines(raw_s[1:-1]) + '"')
+                pos = m_s.end()
+            else:
+                out.append('"')
+                pos = tok_pos + 1
+        elif ch == "'":
+            m_s = _JS_SQ_STR_RE.match(cleaned, tok_pos)
+            if m_s:
+                raw_s = m_s.group(0)
+                out.append("'" + _blank_non_newlines(raw_s[1:-1]) + "'")
+                pos = m_s.end()
+            else:
+                out.append("'")
+                pos = tok_pos + 1
+        elif ch == "`":
+            out.append("`")
+            pos = tok_pos + 1
+            in_template = True
+        elif ch == "{":
+            out.append("{")
+            if tpl_brace_stack:
+                tpl_brace_stack[-1] += 1
+            pos = tok_pos + 1
+        elif ch == "}":
+            out.append("}")
+            pos = tok_pos + 1
+            if tpl_brace_stack:
+                tpl_brace_stack[-1] -= 1
+                if tpl_brace_stack[-1] == 0:
+                    tpl_brace_stack.pop()
+                    in_template = True
+        elif ch == "/":
+            if _can_start_js_regex(cleaned, tok_pos):
+                m_rx = _JS_REGEX_LIT_RE.match(cleaned, tok_pos)
+                if m_rx:
+                    raw_rx = m_rx.group(0)
+                    out.append("/" + (" " * (len(raw_rx) - 2)) + "/")
+                    pos = m_rx.end()
+                    continue
+            out.append("/")
+            pos = tok_pos + 1
+
+    return "".join(out)
+
 
 def _extract_script_preserving_lines(rel_path: str, text: str) -> str:
     if not rel_path.lower().endswith((".vue", ".svelte")):
@@ -1284,22 +1474,37 @@ def _extract_script_preserving_lines(rel_path: str, text: str) -> str:
     return "\n".join(out_lines)
 
 
-def _extract_js_constants(cleaned: str) -> tuple[dict[str, str], dict[str, str]]:
-    """Return `(string_consts, client_base_urls)` resolved up to 2 passes."""
-    raw_consts: dict[str, str] = {}
-    for m in _JS_CONST_STR_RE.finditer(cleaned):
-        raw_consts[m.group(1)] = m.group(3)
+def _extract_js_constants(cleaned: str) -> tuple[dict[str, str], dict[str, str], dict[str, list[tuple[int, str]]]]:
+    """Return `(string_consts, client_base_urls, scoped_const_decls)` resolved up to 2 passes."""
+    decl_entries: list[tuple[int, str, str]] = []
+    raw_exprs: dict[str, str] = {}
+    resolved: dict[str, str] = {}
+    for m in _JS_CONST_DECL_RE.finditer(cleaned):
+        name = m.group(1)
+        rhs, _ = _split_first_argument(m.group(2))
+        if not rhs:
+            continue
+        if rhs[0] in ("'", '"', "`") or "+" in rhs:
+            decl_entries.append((m.start(), name, rhs))
+            raw_exprs[name] = rhs
+            val = _resolve_js_url_expr(rhs, {})
+            if val is not None:
+                resolved[name] = val
 
-    resolved = dict(raw_consts)
     for _ in range(2):
         changed = False
+        for name, expr in raw_exprs.items():
+            new_val = _resolve_js_url_expr(expr, resolved)
+            if new_val is not None and new_val != resolved.get(name):
+                resolved[name] = new_val
+                changed = True
         for name, val in list(resolved.items()):
             if "${" not in val:
                 continue
 
             def _subst(match: re.Match[str]) -> str:
-                expr = match.group(1).strip()
-                return resolved.get(expr, match.group(0))
+                expr_var = match.group(1).strip()
+                return resolved.get(expr_var, match.group(0))
 
             new_val = re.sub(r"\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}", _subst, val)
             if new_val != val:
@@ -1307,6 +1512,19 @@ def _extract_js_constants(cleaned: str) -> tuple[dict[str, str], dict[str, str]]
                 changed = True
         if not changed:
             break
+
+    scoped_decls: dict[str, list[tuple[int, str]]] = {}
+    for pos, name, expr in decl_entries:
+        val = _resolve_js_url_expr(expr, resolved)
+        if val is not None:
+            if "${" in val:
+                val = re.sub(
+                    r"\$\{([A-Za-z_$][A-Za-z0-9_$]*)\}",
+                    lambda match: resolved.get(match.group(1).strip(), match.group(0)),
+                    val,
+                )
+            scoped_decls.setdefault(name, []).append((pos, val))
+    multi_decls = {k: v for k, v in scoped_decls.items() if len(v) > 1}
 
     client_bases: dict[str, str] = {}
     for cm in _JS_CLIENT_CREATE_RE.finditer(cleaned):
@@ -1326,7 +1544,28 @@ def _extract_js_constants(cleaned: str) -> tuple[dict[str, str], dict[str, str]]
                 client_bases[var_name] = resolved[bm_id.group(1)]
             else:
                 client_bases[var_name] = ""
-    return resolved, client_bases
+    return resolved, client_bases, multi_decls
+
+
+def _consts_at_offset(
+    consts: Mapping[str, str],
+    multi_decls: Mapping[str, Sequence[tuple[int, str]]],
+    offset: int,
+) -> Mapping[str, str]:
+    """Return constants effective at `offset`, resolving shadowed local `const` declarations."""
+    if not multi_decls:
+        return consts
+    eff = dict(consts)
+    for name, entries in multi_decls.items():
+        chosen: Optional[str] = None
+        for pos, val in entries:
+            if pos < offset:
+                chosen = val
+            else:
+                break
+        if chosen is not None:
+            eff[name] = chosen
+    return eff
 
 
 def _split_first_argument(call_body: str) -> tuple[str, str]:
@@ -1480,7 +1719,7 @@ def _extract_frontend_calls(
     if cleaned is None:
         script_text = _extract_script_preserving_lines(rel_path, text)
         cleaned = strip_c_comments_preserve_lines(script_text)
-    consts, client_bases = _extract_js_constants(cleaned)
+    consts, client_bases, multi_decls = _extract_js_constants(cleaned)
 
     has_backend_fw = bool(_JS_BACKEND_IMPORT_RE.search(cleaned))
     known_client_names = {"axios", "ky", "apiclient", "httpclient", "api", "client"} | {k.lower() for k in client_bases}
@@ -1496,13 +1735,17 @@ def _extract_frontend_calls(
             seen.add(key)
             calls.append(FrontendCall(method, norm_path, raw_path, rel_path, line, client))
 
+    # Mask string/template/regex literal bodies so `fetch(...)`/`axios(...)` inside strings
+    # (e.g. `browser.evaluate({ expression: `fetch('/api/v1/...')` })`) are never matched.
+    masked = _mask_js_string_literals(cleaned)
+
     # 1. fetch(...) and $fetch(...)
-    for m in _JS_FETCH_RE.finditer(cleaned):
+    for m in _JS_FETCH_RE.finditer(masked):
         client = m.group(1)
         paren_idx = cleaned.find("(", m.start())
         body = _balanced_call_slice(cleaned, paren_idx, max_chars=700)
         arg0, rest = _split_first_argument(body)
-        raw_url = _resolve_js_url_expr(arg0, consts)
+        raw_url = _resolve_js_url_expr(arg0, _consts_at_offset(consts, multi_decls, m.start()))
         if not raw_url:
             continue
         res = _normalize_frontend_url(raw_url, "", openapi_servers)
@@ -1514,12 +1757,13 @@ def _extract_frontend_calls(
         _add(method, norm_path, combined, _line_number_at(cleaned, m.start()), client)
 
     # 2. axios({ method: 'POST', url: '/api/...' }) / ky({ ... })
-    for m in _JS_AXIOS_CONFIG_RE.finditer(cleaned):
-        client, body = m.group(1), m.group(2)
+    for m in _JS_AXIOS_CONFIG_RE.finditer(masked):
+        client = m.group(1)
+        body = cleaned[m.start(2):m.end(2)]
         um = re.search(r"""\burl\s*:\s*([^,\n}]+)""", body)
         if not um:
             continue
-        raw_url = _resolve_js_url_expr(um.group(1).strip(), consts)
+        raw_url = _resolve_js_url_expr(um.group(1).strip(), _consts_at_offset(consts, multi_decls, m.start()))
         if not raw_url:
             continue
         res = _normalize_frontend_url(raw_url, "", openapi_servers)
@@ -1531,11 +1775,11 @@ def _extract_frontend_calls(
         _add(method, norm_path, combined, _line_number_at(cleaned, m.start()), client)
 
     # 3. ky('/api/...', { method: 'POST' })
-    for m in _JS_KY_CALL_RE.finditer(cleaned):
+    for m in _JS_KY_CALL_RE.finditer(masked):
         paren_idx = cleaned.find("(", m.start())
         body = _balanced_call_slice(cleaned, paren_idx, max_chars=500)
         arg0, rest = _split_first_argument(body)
-        raw_url = _resolve_js_url_expr(arg0, consts)
+        raw_url = _resolve_js_url_expr(arg0, _consts_at_offset(consts, multi_decls, m.start()))
         if not raw_url:
             continue
         res = _normalize_frontend_url(raw_url, "", openapi_servers)
@@ -1547,7 +1791,7 @@ def _extract_frontend_calls(
         _add(method, norm_path, combined, _line_number_at(cleaned, m.start()), "ky")
 
     # 4. axios.get / ky.post / apiClient.delete / custom axios.create client calls
-    for m in _JS_AXIOS_METHOD_RE.finditer(cleaned):
+    for m in _JS_AXIOS_METHOD_RE.finditer(masked):
         recv = m.group(1)
         recv_low = recv.lower()
         if recv_low in _NON_CLIENT_RECEIVERS:
@@ -1560,7 +1804,7 @@ def _extract_frontend_calls(
         paren_idx = cleaned.find("(", m.start())
         body = _balanced_call_slice(cleaned, paren_idx, max_chars=500)
         arg0, _rest = _split_first_argument(body)
-        raw_url = _resolve_js_url_expr(arg0, consts)
+        raw_url = _resolve_js_url_expr(arg0, _consts_at_offset(consts, multi_decls, m.start()))
         if not raw_url:
             continue
         base_prefix = client_base_by_lower.get(recv_low, "")
@@ -1579,13 +1823,33 @@ def _extract_frontend_calls(
 # ---------------------------------------------------------------------------
 
 _SQL_CREATE_ALTER_RE = re.compile(
-    r"""\b(?:CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE|ALTER\s+TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?["`\[\]]?(?:[A-Za-z_]\w*\.)?([A-Za-z_][A-Za-z0-9_]*)["`\[\]]?""",
+    r"""\b(?:CREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE|ALTER\s+TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?(?:["`\[\]]?([A-Za-z_]\w*)["`\[\]]?\.)?["`\[\]]?([A-Za-z_][A-Za-z0-9_]*)["`\[\]]?""",
     re.IGNORECASE,
 )
 _SQL_TABLE_REF_RE = re.compile(
-    r"""\b(?:FROM|JOIN|INTO|UPDATE)\s+["`\[\]]?(?:[A-Za-z_]\w*\.)?([A-Za-z_][A-Za-z0-9_]*)["`\[\]]?""",
+    r"""\b(FROM|JOIN|INTO|UPDATE)\s+(?:ONLY\s+)?(?:["`\[\]]?([A-Za-z_]\w*)["`\[\]]?\.)?["`\[\]]?([A-Za-z_][A-Za-z0-9_]*)["`\[\]]?""",
     re.IGNORECASE,
 )
+_SQL_FOR_UPDATE_RE = re.compile(
+    r"""\b(?:FOR(?:\s+NO\s+KEY)?|ON)\s+UPDATE(?:\s+OF\s+[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)?(?:\s+(?:NOWAIT|SKIP\s+LOCKED))?\b""",
+    re.IGNORECASE,
+)
+_SQL_DISTINCT_FROM_RE = re.compile(
+    r"""\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b""",
+    re.IGNORECASE,
+)
+_SQL_CTE_START_RE = re.compile(
+    r"""\bWITH\s+(?:RECURSIVE\s+)?["`\[\]]?([A-Za-z_][A-Za-z0-9_]*)["`\[\]]?(?:\s*\([^)]*\))?\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(""",
+    re.IGNORECASE,
+)
+_SQL_CTE_NEXT_RE = re.compile(
+    r"""(?:\s*['"`]\s*\+\s*['"`])?\s*,\s*["`\[\]]?([A-Za-z_][A-Za-z0-9_]*)["`\[\]]?(?:\s*\([^)]*\))?\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(""",
+    re.IGNORECASE,
+)
+_SQL_DDL_CONTEXT_RE = re.compile(
+    r"""(?:\.(?:exec|execute|executescript|query|raw)\s*\(|\bsql\s*[:`])"""
+)
+_PY_COMMENT_LINE_RE = re.compile(r"^[ \t]*#.*$", re.MULTILINE)
 _PRISMA_MODEL_RE = re.compile(r"""^[ \t]*model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{""", re.MULTILINE)
 _PRISMA_MAP_RE = re.compile(r"""@@map\s*\(\s*"([^"]+)"\s*\)""")
 _PRISMA_QUERY_RE = re.compile(
@@ -1611,11 +1875,107 @@ _RS_DIESEL_ATTR_RE = re.compile(r"""#\[diesel\([^)]*table_name\s*=\s*(?:"([A-Za-
 _RS_DIESEL_QUERY_RE = re.compile(r"""\b(?:schema::)?([a-z_][a-z0-9_]*)::(?:table|dsl)\b""")
 
 
-def _extract_sql_tables_from_text(snippet: str) -> list[str]:
+def _find_matching_sql_paren(text: str, open_idx: int, max_chars: int = 20000) -> int:
+    """Find the index of the matching `)` for `text[open_idx] == '('`, or -1."""
+    if open_idx < 0 or open_idx >= len(text) or text[open_idx] != "(":
+        return -1
+    depth = 1
+    pos = open_idx + 1
+    limit = min(len(text), open_idx + max_chars)
+    in_quote: Optional[str] = None
+    while pos < limit:
+        ch = text[pos]
+        if in_quote is not None:
+            if ch == "\\" and pos + 1 < limit:
+                pos += 2
+                continue
+            if ch == in_quote:
+                if pos + 1 < limit and text[pos + 1] == in_quote:
+                    pos += 2
+                    continue
+                in_quote = None
+            pos += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+        elif ch == "-" and pos + 1 < limit and text[pos + 1] == "-":
+            nl = text.find("\n", pos + 2, limit)
+            if nl < 0:
+                return -1
+            pos = nl + 1
+            continue
+        elif ch == "/" and pos + 1 < limit and text[pos + 1] == "*":
+            end_blk = text.find("*/", pos + 2, limit)
+            if end_blk < 0:
+                return -1
+            pos = end_blk + 2
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += 1
+    return -1
+
+
+def _extract_sql_cte_names(text: str) -> frozenset[str]:
+    """Collect lowercase CTE names from `WITH [RECURSIVE] <name> AS (` and chained `, <name> AS (`."""
+    if "with" not in text.lower():
+        return frozenset()
+    ctes: set[str] = set()
+    for m in _SQL_CTE_START_RE.finditer(text):
+        ctes.add(m.group(1).lower())
+        close_idx = _find_matching_sql_paren(text, m.end() - 1)
+        while close_idx >= 0:
+            nxt = _SQL_CTE_NEXT_RE.match(text, close_idx + 1)
+            if nxt is None:
+                break
+            ctes.add(nxt.group(1).lower())
+            close_idx = _find_matching_sql_paren(text, nxt.end() - 1)
+    return frozenset(ctes)
+
+
+def _is_valid_sql_table_name(
+    schema: Optional[str],
+    tbl: str,
+    cte_names: AbstractSet[str] = frozenset(),
+) -> bool:
+    if schema:
+        s_low = schema.lower()
+        if s_low in _SQL_SYSTEM_SCHEMAS or s_low.startswith("pg_temp"):
+            return False
+    t_low = tbl.lower()
+    if t_low in _SQL_NON_TABLES or t_low in cte_names:
+        return False
+    if t_low.startswith(("pg_", "sqlite_")):
+        return False
+    return True
+
+
+def _sanitize_sql_for_table_scan(snippet: str) -> str:
+    """Neutralize `FOR UPDATE [OF ...] [SKIP LOCKED]` and `IS [NOT] DISTINCT FROM` while keeping offsets/newlines."""
+    sanitized = _SQL_FOR_UPDATE_RE.sub(lambda m: _blank_non_newlines(m.group(0)), snippet)
+    sanitized = _SQL_DISTINCT_FROM_RE.sub(lambda m: _blank_non_newlines(m.group(0)), sanitized)
+    return sanitized
+
+
+def _extract_sql_tables_from_text(
+    snippet: str,
+    cte_names: AbstractSet[str] = frozenset(),
+) -> list[str]:
+    sanitized = _sanitize_sql_for_table_scan(snippet)
     found: list[str] = []
-    for m in _SQL_TABLE_REF_RE.finditer(snippet):
-        tbl = m.group(1)
-        if tbl.lower() not in _SQL_NON_TABLES:
+    for m in _SQL_TABLE_REF_RE.finditer(sanitized):
+        kw = m.group(1).upper()
+        schema = m.group(2)
+        tbl = m.group(3)
+        # Reject Postgres set-returning functions (`FROM jsonb_array_elements(...)`, `JOIN jsonb_to_recordset(...)`),
+        # while still allowing `INSERT INTO users(id, email) ...`.
+        if kw in ("FROM", "JOIN") and sanitized[m.end():].lstrip().startswith("("):
+            continue
+        if _is_valid_sql_table_name(schema, tbl, cte_names):
             found.append(tbl)
     return found
 
@@ -1639,16 +1999,21 @@ def _extract_data_access(
             seen.add(key)
             entries.append(DataAccessEntry(kind, target, raw_target, rel_path, line, role, source))
 
+    file_ctes = _extract_sql_cte_names(text)
+
     # 1. SQL migration / query files (*.sql)
     if low.endswith(".sql"):
         for m in _SQL_CREATE_ALTER_RE.finditer(text):
-            tbl = m.group(1)
-            if tbl.lower() not in _SQL_NON_TABLES:
+            schema, tbl = m.group(1), m.group(2)
+            if _is_valid_sql_table_name(schema, tbl):
                 _add("schema-table", tbl, _line_number_at(text, m.start()), "definition", "sql-migration")
-        for m in _SQL_TABLE_REF_RE.finditer(text):
-            tbl = m.group(1)
-            if tbl.lower() not in _SQL_NON_TABLES:
-                _add("query-table", tbl, _line_number_at(text, m.start()), "query", "sql-query")
+        sanitized = _sanitize_sql_for_table_scan(text)
+        for m in _SQL_TABLE_REF_RE.finditer(sanitized):
+            kw, schema, tbl = m.group(1).upper(), m.group(2), m.group(3)
+            if kw in ("FROM", "JOIN") and sanitized[m.end():].lstrip().startswith("("):
+                continue
+            if _is_valid_sql_table_name(schema, tbl, file_ctes):
+                _add("query-table", tbl, _line_number_at(sanitized, m.start()), "query", "sql-query")
         return entries
 
     # 2. Prisma schema (*.prisma)
@@ -1667,8 +2032,10 @@ def _extract_data_access(
         return entries
 
     # 3. Language-specific schema/model definitions and ORM queries
+    ddl_source: Optional[str] = None
     if low.endswith(_JS_EXTS):
         js_cleaned = cleaned if cleaned is not None else strip_c_comments_preserve_lines(text)
+        ddl_source = js_cleaned
         for m in _TS_ENTITY_DEF_RE.finditer(js_cleaned):
             raw = m.group(1) or m.group(2)
             if raw:
@@ -1679,6 +2046,7 @@ def _extract_data_access(
             _add("orm-query", m.group(1), _line_number_at(js_cleaned, m.start()), "query", "orm-query")
 
     elif low.endswith(".py"):
+        ddl_source = _PY_COMMENT_LINE_RE.sub("", text)
         for m in _PY_TABLENAME_RE.finditer(text):
             _add("schema-table", m.group(1), _line_number_at(text, m.start()), "definition", "sqlalchemy")
         if re.search(r"\b(?:sqlalchemy|sqlmodel)\b", text):
@@ -1689,6 +2057,7 @@ def _extract_data_access(
 
     elif low.endswith(".go"):
         cleaned = strip_c_comments_preserve_lines(text, single_quote_char_literal=True, backtick_escapes=False)
+        ddl_source = cleaned
         for m in _GO_GORM_TABLENAME_RE.finditer(cleaned):
             _add("schema-table", m.group(1), _line_number_at(cleaned, m.start()), "definition", "gorm")
         for m in _GO_GORM_STRUCT_RE.finditer(cleaned):
@@ -1704,6 +2073,7 @@ def _extract_data_access(
         cleaned = strip_c_comments_preserve_lines(
             text, single_quote_char_literal=True, backtick_escapes=False, rust_raw_strings=True
         )
+        ddl_source = cleaned
         for m in _RS_DIESEL_TABLE_MACRO_RE.finditer(cleaned):
             _add("schema-table", m.group(1), _line_number_at(cleaned, m.start()), "definition", "diesel")
         for m in _RS_DIESEL_ATTR_RE.finditer(cleaned):
@@ -1715,6 +2085,19 @@ def _extract_data_access(
                 if m.group(1) not in ("diesel", "schema"):
                     _add("orm-query", m.group(1), _line_number_at(cleaned, m.start()), "query", "orm-query")
 
+    # 3b. Inline SQL DDL (`CREATE TABLE` / `ALTER TABLE`) inside TS/JS/Py/Go/Rs migration & query files
+    if ddl_source is not None and "table" in ddl_source.lower():
+        has_sql_context = (
+            any(f.capability in ("sql", "db-client") for f in cap_findings)
+            or any(tok in low for tok in ("migration", "migrate", "schema"))
+            or bool(_SQL_DDL_CONTEXT_RE.search(ddl_source))
+        )
+        if has_sql_context:
+            for m in _SQL_CREATE_ALTER_RE.finditer(ddl_source):
+                schema, tbl = m.group(1), m.group(2)
+                if _is_valid_sql_table_name(schema, tbl):
+                    _add("schema-table", tbl, _line_number_at(ddl_source, m.start()), "definition", "sql-migration")
+
     # 4. Raw SQL query table references on lines where capabilities.detect() found non-suspect SQL
     lines = text.splitlines()
     for finding in cap_findings:
@@ -1722,11 +2105,11 @@ def _extract_data_access(
             continue
         if finding.capability == "sql":
             idx = finding.line - 1
-            line_tables = _extract_sql_tables_from_text(lines[idx]) if 0 <= idx < len(lines) else []
+            line_tables = _extract_sql_tables_from_text(lines[idx], file_ctes) if 0 <= idx < len(lines) else []
             if not line_tables:
                 # Only look at continuation lines when the query line itself did not name a table (multi-line SQL)
                 window = "\n".join(lines[idx:min(len(lines), idx + 4)])
-                line_tables = _extract_sql_tables_from_text(window)
+                line_tables = _extract_sql_tables_from_text(window, file_ctes)
             for tbl in line_tables:
                 _add("query-table", tbl, finding.line, "query", "sql-query")
         elif finding.capability == "filesystem":
@@ -1860,7 +2243,7 @@ def extract_surfaces(
     # Pass 1 + 2: OpenAPI specs and cross-file router mount prefixes (with per-file SHA-256 cache)
     # Cache mount targets only when the known file set digest matches, or cache raw mount pairs.
     known_digest = hashlib.sha256("\0".join(norm_files).encode("utf-8")).hexdigest()[:12]
-    meta_section = f"surf_meta:{known_digest}"
+    meta_section = f"surf_meta_{_SURF_CACHE_VERSION}:{known_digest}"
 
     use_surf_cache = gate_cache is not None and gate_cache.enabled
     meta_by_rel: dict[str, dict[str, Any]] = {}
@@ -1948,7 +2331,7 @@ def extract_surfaces(
     for rel in existing_relevant:
         prefix = mount_prefixes.get(rel, "")
         sha = sha_by_rel.get(rel)
-        p3_section = f"surf_p3:{oa_sig}:{prefix}"
+        p3_section = f"surf_p3_{_SURF_CACHE_VERSION}:{oa_sig}:{prefix}"
         if use_surf_cache and sha:
             cached_p3 = gate_cache.get_section(rel, sha, p3_section)
             if isinstance(cached_p3, dict) and "b" in cached_p3:
@@ -1992,7 +2375,7 @@ def extract_surfaces(
                             gate_cache.put_section(
                                 rel,
                                 sha,
-                                f"surf_p3:{oa_sig}:{prefix}",
+                                f"surf_p3_{_SURF_CACHE_VERSION}:{oa_sig}:{prefix}",
                                 {"b": be_raw, "f": fe_raw, "d": da_raw, "c": cap_raw},
                             )
                 ran_parallel = True
@@ -2015,7 +2398,7 @@ def extract_surfaces(
                     gate_cache.put_section(
                         rel,
                         sha,
-                        f"surf_p3:{oa_sig}:{prefix}",
+                        f"surf_p3_{_SURF_CACHE_VERSION}:{oa_sig}:{prefix}",
                         {"b": be_raw, "f": fe_raw, "d": da_raw, "c": cap_raw},
                     )
 

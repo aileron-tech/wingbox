@@ -3,133 +3,344 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var qTheme = params.get("theme");
+  var stored = null;
+  try { stored = localStorage.getItem("wingbox-theme"); } catch (e) {}
+  var mode = (qTheme === "light" || qTheme === "dark" || qTheme === "auto")
+    ? qTheme
+    : (stored === "light" || stored === "dark" ? stored : "auto");
+  var sysLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+  var resolved = mode === "auto" ? (sysLight ? "light" : "dark") : mode;
+  var root = document.documentElement;
+  root.dataset.theme = resolved;
+  root.dataset.themeMode = mode;
+  if (params.get("embed") === "1") { root.dataset.embed = "1"; root.dataset.compact = "1"; }
+  var meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.content = mode === "auto" ? "light dark" : resolved;
+})();
+</script>
 <title>__WINGBOX_TITLE__ - Wingbox map</title>
 <style>
 :root {
-  --bg0: #070b16; --bg1: #0b1730; --navy: #0b1730; --pill: #0f2242;
+  color-scheme: light dark;
+  --mono: ui-monospace, "SF Mono", "GeistMono NF", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Inter, sans-serif;
+
+  /* Dark theme tokens (default) */
+  --bg0: #070b16; --bg1: #0b1730; --navy: #0b1730;
+  --grid-dot: rgba(147,197,253,0.10);
+  --bg-glow: rgba(29,78,216,0.34);
+  --bg-glow-0: rgba(29,78,216,0);
+
   --blue: #38bdf8; --sky: #7dd3fc; --ice: #bae6fd;
   --amber: #fbbf24; --amber2: #f59e0b; --core: #fde68a;
   --green: #34d399; --mint: #6ee7b7; --red: #f87171;
   --text: #f8fafc; --sub: #e2e8f0; --muted: #94a3b8;
-  --mono: ui-monospace, "SF Mono", "GeistMono NF", Menlo, Consolas, monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", Inter, sans-serif;
+  --focus-ring: #fde68a;
+
+  --pill-bg: #0f2242; --pill-border: rgba(56,189,248,.55); --pill-sep: rgba(56,189,248,.28);
+  --pill-text: #bae6fd; --pill-hover: rgba(56,189,248,.16);
+  --pill-active: rgba(56,189,248,.26); --pill-text-active: #f8fafc;
+  --warn-border: rgba(248,113,113,.7); --warn-text: #fecaca;
+  --warn-bg: #0f2242; --warn-active-bg: rgba(248,113,113,.24); --warn-active-text: #ffffff;
+
+  --hits-bg: rgba(11,23,48,.98); --hits-border: rgba(56,189,248,.45);
+  --panel-bg: rgba(9,18,38,.95); --panel-border: rgba(125,211,252,.28);
+  --panel-shadow: 0 10px 30px rgba(2,6,23,.45);
+  --scroll-thumb: rgba(125,211,252,.32);
+  --drawer-bar-bg: rgba(15,34,66,.96); --drawer-bar-border: rgba(125,211,252,.28);
+
+  --card-bg: rgba(251,191,36,.08); --card-border: rgba(251,191,36,.55); --card-name: #fde68a;
+  --card-surf-bg: rgba(56,189,248,.08); --card-surf-border: rgba(56,189,248,.55); --card-surf-name: #f8fafc;
+  --card-err-bg: rgba(248,113,113,.10); --card-err-border: rgba(248,113,113,.7); --card-err-name: #fecaca;
+
+  --badge-bg: rgba(56,189,248,.12); --badge-border: rgba(125,211,252,.45); --badge-text: #bae6fd;
+  --badge-fe-bg: rgba(167,139,250,.15); --badge-fe-border: rgba(167,139,250,.65); --badge-fe-text: #ddd6fe;
+  --badge-be-bg: rgba(56,189,248,.15); --badge-be-border: rgba(56,189,248,.65); --badge-be-text: #bae6fd;
+  --badge-da-bg: rgba(52,211,153,.15); --badge-da-border: rgba(52,211,153,.65); --badge-da-text: #a7f3d0;
+  --badge-err-bg: rgba(248,113,113,.22); --badge-err-border: rgba(248,113,113,.8); --badge-err-text: #fecaca;
+  --badge-ok-bg: rgba(52,211,153,.16); --badge-ok-border: rgba(52,211,153,.65); --badge-ok-text: #a7f3d0;
+  --badge-pkg-bg: rgba(251,191,36,.14); --badge-pkg-border: rgba(251,191,36,.55); --badge-pkg-text: #fde68a;
+
+  --stile-bg: rgba(15,34,66,.65); --stile-border: rgba(125,211,252,.22);
+  --stile-fe-border: rgba(167,139,250,.38); --stile-be-border: rgba(56,189,248,.38);
+  --stile-da-border: rgba(52,211,153,.38);
+  --stile-err-bg: rgba(248,113,113,.12); --stile-err-border: rgba(248,113,113,.6); --stile-err-text: #fecaca;
+
+  --issue-text: #fecaca; --issue-sub: #fca5a5;
+  --issue-bg: rgba(248,113,113,.12); --issue-border: rgba(248,113,113,.45);
+  --jump-bg: #0f2242; --jump-border: rgba(56,189,248,.48); --jump-text: #bae6fd; --jump-hover: rgba(56,189,248,.22);
+  --cmd-bg: rgba(7,11,22,.78); --cmd-border: rgba(56,189,248,.32); --cmd-text: #bae6fd;
+
+  --row-hover: rgba(56,189,248,.14); --row-on: rgba(56,189,248,.22);
+  --mx-bg: rgba(56,189,248,.07); --mx-z: rgba(148,163,184,.35);
+  --mx-same-bg: rgba(148,163,184,.10);
+  --mx-bad-bg: rgba(248,113,113,.26); --mx-bad-text: #ffffff; --mx-bad-outline: rgba(248,113,113,.7);
+
+  --rule-text: #fca5a5; --foot-border: rgba(125,211,252,.16);
+  --tip-bg: rgba(7,11,22,.96); --tip-border: rgba(125,211,252,.45); --tip-shadow: 0 8px 24px rgba(2,6,23,.5);
 }
+
+:root[data-theme="dark"] { color-scheme: dark; }
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg0: #ffffff; --bg1: #f8fafc; --navy: #ffffff;
+  --grid-dot: rgba(148,163,184,0.28);
+  --bg-glow: rgba(14,165,233,0.08);
+  --bg-glow-0: rgba(14,165,233,0);
+
+  --blue: #0284c7; --sky: #0369a1; --ice: #0c4a6e;
+  --amber: #d97706; --amber2: #b45309; --core: #92400e;
+  --green: #059669; --mint: #047857; --red: #dc2626;
+  --text: #0f172a; --sub: #334155; --muted: #64748b;
+  --focus-ring: #0284c7;
+
+  --pill-bg: #ffffff; --pill-border: #cbd5e1; --pill-sep: #e2e8f0;
+  --pill-text: #1e293b; --pill-hover: #f1f5f9;
+  --pill-active: #e0f2fe; --pill-text-active: #0369a1;
+  --warn-border: #fca5a5; --warn-text: #b91c1c;
+  --warn-bg: #fff5f5; --warn-active-bg: #fee2e2; --warn-active-text: #991b1b;
+
+  --hits-bg: #ffffff; --hits-border: #cbd5e1;
+  --panel-bg: rgba(255,255,255,.97); --panel-border: #e2e8f0;
+  --panel-shadow: 0 8px 28px rgba(15,23,42,.08);
+  --scroll-thumb: rgba(100,116,139,.35);
+  --drawer-bar-bg: #f8fafc; --drawer-bar-border: #e2e8f0;
+
+  --card-bg: #fffbeb; --card-border: #fcd34d; --card-name: #92400e;
+  --card-surf-bg: #f0f9ff; --card-surf-border: #7dd3fc; --card-surf-name: #0f172a;
+  --card-err-bg: #fef2f2; --card-err-border: #fca5a5; --card-err-name: #991b1b;
+
+  --badge-bg: #f0f9ff; --badge-border: #7dd3fc; --badge-text: #0369a1;
+  --badge-fe-bg: #f5f3ff; --badge-fe-border: #c4b5fd; --badge-fe-text: #6d28d9;
+  --badge-be-bg: #f0f9ff; --badge-be-border: #7dd3fc; --badge-be-text: #0369a1;
+  --badge-da-bg: #ecfdf5; --badge-da-border: #6ee7b7; --badge-da-text: #047857;
+  --badge-err-bg: #fef2f2; --badge-err-border: #fca5a5; --badge-err-text: #b91c1c;
+  --badge-ok-bg: #ecfdf5; --badge-ok-border: #6ee7b7; --badge-ok-text: #047857;
+  --badge-pkg-bg: #fffbeb; --badge-pkg-border: #fcd34d; --badge-pkg-text: #92400e;
+
+  --stile-bg: #f8fafc; --stile-border: #e2e8f0;
+  --stile-fe-border: #c4b5fd; --stile-be-border: #7dd3fc;
+  --stile-da-border: #6ee7b7;
+  --stile-err-bg: #fef2f2; --stile-err-border: #fca5a5; --stile-err-text: #b91c1c;
+
+  --issue-text: #991b1b; --issue-sub: #b91c1c;
+  --issue-bg: #fef2f2; --issue-border: #fca5a5;
+  --jump-bg: #f8fafc; --jump-border: #cbd5e1; --jump-text: #0369a1; --jump-hover: #e0f2fe;
+  --cmd-bg: #f1f5f9; --cmd-border: #cbd5e1; --cmd-text: #0f172a;
+
+  --row-hover: #f1f5f9; --row-on: #e0f2fe;
+  --mx-bg: rgba(2,132,199,.07); --mx-z: rgba(100,116,139,.4);
+  --mx-same-bg: rgba(148,163,184,.18);
+  --mx-bad-bg: #fee2e2; --mx-bad-text: #991b1b; --mx-bad-outline: #f87171;
+
+  --rule-text: #b91c1c; --foot-border: #e2e8f0;
+  --tip-bg: rgba(255,255,255,.98); --tip-border: #cbd5e1; --tip-shadow: 0 6px 20px rgba(15,23,42,.12);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg0: #ffffff; --bg1: #f8fafc; --navy: #ffffff;
+    --grid-dot: rgba(148,163,184,0.28); --bg-glow: rgba(14,165,233,0.08); --bg-glow-0: rgba(14,165,233,0);
+    --text: #0f172a; --sub: #334155; --muted: #64748b;
+  }
+}
+
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
   font-family: var(--sans); color: var(--sub); overflow: hidden;
   background:
-    radial-gradient(circle at 1.2px 1.2px, rgba(147,197,253,0.10) 1.2px, transparent 1.6px) 0 0 / 32px 32px,
-    radial-gradient(ellipse 55% 60% at 62% 50%, rgba(29,78,216,0.34), rgba(29,78,216,0) 70%),
+    radial-gradient(circle at 1.2px 1.2px, var(--grid-dot) 1.2px, transparent 1.6px) 0 0 / 32px 32px,
+    radial-gradient(ellipse 55% 60% at 62% 50%, var(--bg-glow), var(--bg-glow-0) 70%),
     linear-gradient(135deg, var(--bg0), var(--bg1));
   background-color: var(--bg0);
 }
 #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #scene.over { cursor: pointer; }
-#head { position: fixed; left: 28px; top: 22px; right: 392px; pointer-events: none; }
+#head { position: fixed; left: 28px; top: 22px; right: 392px; pointer-events: none; z-index: 3; }
 #head > * { pointer-events: auto; }
-.kicker { font-family: var(--mono); font-size: 12px; letter-spacing: 4px; color: var(--sky); opacity: .85; text-transform: uppercase; }
+.kicker { font-family: var(--mono); font-size: 12px; letter-spacing: 4px; color: var(--sky); opacity: .88; text-transform: uppercase; }
+.head-row { display: flex; flex-direction: column; }
 h1 { margin: 8px 0 2px; font-size: 44px; line-height: 1.05; font-weight: 700; letter-spacing: -1px; color: var(--text); overflow-wrap: anywhere; }
 .lede { font-size: 16px; color: var(--sub); margin: 0 0 14px; }
 .pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-.group { display: inline-flex; border: 1.2px solid rgba(56,189,248,.55); border-radius: 20px; background: var(--pill); overflow: hidden; }
+.group { display: inline-flex; flex: none; border: 1.2px solid var(--pill-border); border-radius: 20px; background: var(--pill-bg); overflow: hidden; }
 .pill, .group button, #search {
-  font-family: var(--mono); font-size: 13px; color: var(--ice); background: var(--pill);
-  border: 1.2px solid rgba(56,189,248,.55); border-radius: 20px; padding: 6px 14px; cursor: pointer; line-height: 1.2;
+  font-family: var(--mono); font-size: 13px; color: var(--pill-text); background: var(--pill-bg);
+  border: 1.2px solid var(--pill-border); border-radius: 20px; padding: 6px 12px; cursor: pointer; line-height: 1.2;
+  white-space: nowrap; flex: none;
 }
 .group button { border: 0; border-radius: 0; background: transparent; padding: 6px 12px; }
-.group button + button { border-left: 1px solid rgba(56,189,248,.28); }
+.group button + button { border-left: 1px solid var(--pill-sep); }
 .group .cap { font-family: var(--mono); font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); padding: 7px 4px 6px 12px; }
-.pill:hover, .group button:hover { color: var(--text); background: rgba(56,189,248,.16); }
-.pill[aria-pressed="true"], .group button[aria-pressed="true"] { background: rgba(56,189,248,.26); color: var(--text); }
-.pill.warn { border-color: rgba(248,113,113,.7); color: #fecaca; }
-.pill.warn[aria-pressed="true"] { background: rgba(248,113,113,.24); color: #fff; }
+.pill:hover, .group button:hover { color: var(--pill-text-active); background: var(--pill-hover); }
+.pill[aria-pressed="true"], .group button[aria-pressed="true"] { background: var(--pill-active); color: var(--pill-text-active); font-weight: 600; }
+.pill.warn { border-color: var(--warn-border); color: var(--warn-text); background: var(--warn-bg); }
+.pill.warn[aria-pressed="true"] { background: var(--warn-active-bg); color: var(--warn-active-text); }
+.pill.tag-badge { cursor: default; border-color: var(--badge-pkg-border); background: var(--badge-pkg-bg); color: var(--badge-pkg-text); font-size: 11px; padding: 5px 10px; }
 .pill:disabled { opacity: .45; cursor: default; }
-.pill:focus-visible, .group button:focus-visible, #search:focus-visible, .row:focus-visible { outline: 2px solid var(--core); outline-offset: 2px; }
-#searchbox { position: relative; }
-#search { width: 220px; cursor: text; }
+.pill:focus-visible, .group button:focus-visible, #search:focus-visible, .row:focus-visible, .drawer-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#searchbox { position: relative; flex: none; }
+#search { width: 196px; cursor: text; }
 #search::placeholder { color: var(--muted); }
-#hits { position: absolute; left: 0; top: 36px; width: 380px; max-width: 80vw; background: rgba(11,23,48,.97); border: 1px solid rgba(56,189,248,.45); border-radius: 12px; padding: 4px; display: none; z-index: 5; }
+#hits { position: absolute; left: 0; top: 36px; width: 380px; max-width: 80vw; background: var(--hits-bg); border: 1px solid var(--hits-border); border-radius: 12px; padding: 4px; display: none; z-index: 8; box-shadow: var(--tip-shadow); }
 #hits.on { display: block; }
 #panel {
-  position: fixed; right: 16px; top: 16px; bottom: 16px; width: 360px; overflow: auto;
-  background: rgba(9,18,38,.82); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(125,211,252,.28); border-radius: 16px; padding: 16px 16px 10px;
-  scrollbar-width: thin; scrollbar-color: rgba(125,211,252,.3) transparent;
+  position: fixed; right: 16px; top: 16px; bottom: 16px; width: 360px; z-index: 4;
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border); border-radius: 16px;
+  box-shadow: var(--panel-shadow);
 }
-#panel h2 { font-family: var(--mono); font-size: 11px; letter-spacing: 3px; text-transform: uppercase; color: var(--sky); margin: 18px 0 8px; font-weight: 500; }
+.drawer-bar {
+  display: none; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 0 12px; height: 42px; min-height: 42px; flex: none; cursor: pointer;
+  background: var(--drawer-bar-bg); border-bottom: 1px solid transparent;
+  font-family: var(--mono); font-size: 11.5px; color: var(--text); user-select: none;
+}
+.drawer-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-summary .dm { color: var(--muted); }
+.drawer-toggle {
+  flex: none; font-family: var(--mono); font-size: 11px; color: var(--sky);
+  background: transparent; border: 1px solid var(--pill-border); border-radius: 999px;
+  padding: 3px 9px; cursor: pointer; line-height: 1.2;
+}
+.drawer-toggle:hover { background: var(--pill-hover); color: var(--pill-text-active); }
+.panel-body {
+  flex: 1; min-height: 0; overflow: auto; padding: 16px 16px 10px;
+  scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent;
+}
+#panel h2 { font-family: var(--mono); font-size: 11px; letter-spacing: 3px; text-transform: uppercase; color: var(--sky); margin: 18px 0 8px; font-weight: 600; }
 #panel h2:first-child { margin-top: 0; }
-.card { border: 1px solid rgba(251,191,36,.55); background: rgba(251,191,36,.07); border-radius: 12px; padding: 12px; margin-bottom: 6px; }
-.card.surf { border-color: rgba(56,189,248,.55); background: rgba(56,189,248,.07); }
-.card.err { border-color: rgba(248,113,113,.7); background: rgba(248,113,113,.09); }
-.card .name { font-family: var(--mono); font-size: 13px; color: var(--core); overflow-wrap: anywhere; }
-.card.surf .name { color: var(--text); }
-.card.err .name { color: #fecaca; }
+.card { border: 1px solid var(--card-border); background: var(--card-bg); border-radius: 12px; padding: 12px; margin-bottom: 6px; }
+.card.surf { border-color: var(--card-surf-border); background: var(--card-surf-bg); }
+.card.err { border-color: var(--card-err-border); background: var(--card-err-bg); }
+.card .name { font-family: var(--mono); font-size: 13px; color: var(--card-name); font-weight: 600; overflow-wrap: anywhere; }
+.card.surf .name { color: var(--card-surf-name); }
+.card.err .name { color: var(--card-err-name); }
 .card .meta { font-size: 12px; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
 .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; align-items: center; }
-.badge { font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; border: 1px solid rgba(125,211,252,.45); color: var(--ice); background: rgba(56,189,248,.12); }
-.badge.fe { border-color: rgba(167,139,250,.65); color: #ddd6fe; background: rgba(167,139,250,.15); }
-.badge.be { border-color: rgba(56,189,248,.65); color: #bae6fd; background: rgba(56,189,248,.15); }
-.badge.da { border-color: rgba(52,211,153,.65); color: #a7f3d0; background: rgba(52,211,153,.15); }
-.badge.err { border-color: rgba(248,113,113,.8); color: #fecaca; background: rgba(248,113,113,.22); }
-.badge.ok { border-color: rgba(52,211,153,.65); color: #a7f3d0; background: rgba(52,211,153,.16); }
+.badge { font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--badge-border); color: var(--badge-text); background: var(--badge-bg); }
+.badge.fe { border-color: var(--badge-fe-border); color: var(--badge-fe-text); background: var(--badge-fe-bg); }
+.badge.be { border-color: var(--badge-be-border); color: var(--badge-be-text); background: var(--badge-be-bg); }
+.badge.da { border-color: var(--badge-da-border); color: var(--badge-da-text); background: var(--badge-da-bg); }
+.badge.err { border-color: var(--badge-err-border); color: var(--badge-err-text); background: var(--badge-err-bg); }
+.badge.ok { border-color: var(--badge-ok-border); color: var(--badge-ok-text); background: var(--badge-ok-bg); }
+.badge.pkg { border-color: var(--badge-pkg-border); color: var(--badge-pkg-text); background: var(--badge-pkg-bg); }
 .sgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 6px 0 10px; }
-.stile { border: 1px solid rgba(125,211,252,.22); background: rgba(15,34,66,.55); border-radius: 10px; padding: 8px 9px; }
-.stile.fe { border-color: rgba(167,139,250,.38); }
-.stile.be { border-color: rgba(56,189,248,.38); }
-.stile.da { border-color: rgba(52,211,153,.38); }
-.stile.err { border-color: rgba(248,113,113,.6); background: rgba(248,113,113,.11); }
+.stile { border: 1px solid var(--stile-border); background: var(--stile-bg); border-radius: 10px; padding: 8px 9px; }
+.stile.fe { border-color: var(--stile-fe-border); }
+.stile.be { border-color: var(--stile-be-border); }
+.stile.da { border-color: var(--stile-da-border); }
+.stile.err { border-color: var(--stile-err-border); background: var(--stile-err-bg); }
 .stile b { display: block; font-family: var(--mono); font-size: 18px; color: var(--text); font-weight: 650; line-height: 1.15; }
-.stile.err b { color: #fecaca; }
+.stile.err b { color: var(--stile-err-text); }
 .stile span { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
-.issue-box { font-size: 12px; color: #fecaca; background: rgba(248,113,113,.12); border: 1px solid rgba(248,113,113,.45); border-radius: 8px; padding: 8px 9px; margin: 8px 0 4px; line-height: 1.4; overflow-wrap: anywhere; }
-.issue-box small { display: block; color: #fca5a5; margin-top: 4px; font-size: 11px; }
-.jump-btn { font-family: var(--mono); font-size: 11.5px; color: var(--ice); background: var(--pill); border: 1px solid rgba(56,189,248,.48); border-radius: 8px; padding: 5px 9px; cursor: pointer; margin-top: 8px; display: inline-block; }
-.jump-btn:hover { background: rgba(56,189,248,.22); color: var(--text); }
+.issue-box { font-size: 12px; color: var(--issue-text); background: var(--issue-bg); border: 1px solid var(--issue-border); border-radius: 8px; padding: 8px 9px; margin: 8px 0 4px; line-height: 1.4; overflow-wrap: anywhere; }
+.issue-box small { display: block; color: var(--issue-sub); margin-top: 4px; font-size: 11px; }
+.jump-btn { font-family: var(--mono); font-size: 11.5px; color: var(--jump-text); background: var(--jump-bg); border: 1px solid var(--jump-border); border-radius: 8px; padding: 5px 9px; cursor: pointer; margin-top: 8px; display: inline-block; }
+.jump-btn:hover { background: var(--jump-hover); color: var(--pill-text-active); }
 .stats { display: flex; gap: 14px; margin: 10px 0 8px; }
 .stat b { display: block; font-size: 22px; color: var(--text); font-weight: 650; line-height: 1.1; }
 .stat span { font-size: 11px; color: var(--muted); }
 .cmd { display: flex; gap: 6px; align-items: stretch; margin: 8px 0 2px; }
-.cmd code { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--ice); background: rgba(7,11,22,.75); border: 1px solid rgba(56,189,248,.3); border-radius: 8px; padding: 7px 9px; overflow-wrap: anywhere; }
-.cmd button { font-family: var(--mono); font-size: 12px; color: var(--ice); background: var(--pill); border: 1px solid rgba(56,189,248,.5); border-radius: 8px; padding: 0 10px; cursor: pointer; }
-.sub { font-family: var(--mono); font-size: 11px; color: var(--amber); margin: 10px 0 4px; }
-.sub.dep { color: var(--ice); }
+.cmd code { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--cmd-text); background: var(--cmd-bg); border: 1px solid var(--cmd-border); border-radius: 8px; padding: 7px 9px; overflow-wrap: anywhere; }
+.cmd button { font-family: var(--mono); font-size: 12px; color: var(--pill-text); background: var(--pill-bg); border: 1px solid var(--pill-border); border-radius: 8px; padding: 0 10px; cursor: pointer; }
+.cmd button:hover { background: var(--pill-hover); color: var(--pill-text-active); }
+.sub { font-family: var(--mono); font-size: 11px; color: var(--amber); margin: 10px 0 4px; font-weight: 600; }
+.sub.dep { color: var(--sky); }
 .row { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 7px; padding: 4px 6px; color: var(--sub); font-family: var(--mono); font-size: 12px; cursor: pointer; }
-.row:hover { background: rgba(56,189,248,.14); color: var(--text); }
+.row:hover { background: var(--row-hover); color: var(--text); }
 .row .f { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .row .f bdi { direction: ltr; unicode-bidi: isolate; }
-.row .n { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.row .n { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; font-size: 11px; }
 .row .sw { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.8px solid var(--sky); align-self: center; }
-.row.on { background: rgba(56,189,248,.2); color: var(--text); }
+.row.on { background: var(--row-on); color: var(--text); }
 .more { font-size: 11px; color: var(--muted); padding: 2px 6px 4px; }
 .close { float: right; font-family: var(--mono); font-size: 12px; color: var(--muted); background: transparent; border: 0; cursor: pointer; padding: 0 2px; }
 .close:hover { color: var(--text); }
 table.mx { border-collapse: separate; border-spacing: 2px; font-family: var(--mono); font-size: 11px; width: 100%; }
 table.mx th { color: var(--muted); font-weight: 400; text-align: right; padding: 2px 4px; white-space: nowrap; }
 table.mx thead th { text-align: center; }
-table.mx td { text-align: center; padding: 3px 2px; border-radius: 4px; background: rgba(56,189,248,.07); color: var(--sub); font-variant-numeric: tabular-nums; min-width: 26px; }
-table.mx td.z { color: rgba(148,163,184,.35); background: transparent; }
-table.mx td.same { background: rgba(148,163,184,.10); color: var(--muted); }
-table.mx td.bad { background: rgba(248,113,113,.26); color: #fff; outline: 1px solid rgba(248,113,113,.7); }
+table.mx td { text-align: center; padding: 3px 2px; border-radius: 4px; background: var(--mx-bg); color: var(--sub); font-variant-numeric: tabular-nums; min-width: 26px; }
+table.mx td.z { color: var(--mx-z); background: transparent; }
+table.mx td.same { background: var(--mx-same-bg); color: var(--muted); }
+table.mx td.bad { background: var(--mx-bad-bg); color: var(--mx-bad-text); outline: 1px solid var(--mx-bad-outline); }
 .note { font-size: 12px; color: var(--muted); line-height: 1.45; margin: 4px 0; }
 .note a, .foot a { color: var(--sky); text-decoration: none; }
 .note a:hover, .foot a:hover { text-decoration: underline; }
-.rule { font-family: var(--sans); font-size: 11px; color: #fca5a5; padding: 0 6px 5px 23px; }
-.foot { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 18px; padding-top: 10px; border-top: 1px solid rgba(125,211,252,.16); line-height: 1.6; }
-#hint { position: fixed; left: 28px; bottom: 18px; font-family: var(--mono); font-size: 12px; color: var(--muted); pointer-events: none; }
-#tip { position: fixed; display: none; pointer-events: none; z-index: 6; max-width: 420px; font-family: var(--mono); font-size: 12px; color: var(--text); background: rgba(7,11,22,.94); border: 1px solid rgba(125,211,252,.45); border-radius: 8px; padding: 7px 9px; }
+.rule { font-family: var(--sans); font-size: 11px; color: var(--rule-text); padding: 0 6px 5px 23px; }
+.foot { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--foot-border); line-height: 1.6; }
+#hint { position: fixed; left: 28px; bottom: 18px; font-family: var(--mono); font-size: 12px; color: var(--muted); pointer-events: none; z-index: 2; }
+#tip {
+  position: fixed; display: none; pointer-events: none; z-index: 9; max-width: 380px;
+  font-family: var(--mono); font-size: 12px; color: var(--text);
+  background: var(--tip-bg); border: 1px solid var(--tip-border);
+  border-radius: 8px; padding: 7px 9px; box-shadow: var(--tip-shadow);
+}
 #tip small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
 noscript { position: fixed; inset: 40% 10% auto; text-align: center; color: var(--sub); }
+
+/* Compact & embedded iframe layout (W <= 860 or ?embed=1) */
+:root[data-compact="1"] #head {
+  left: 10px; right: 10px; top: 8px;
+}
+:root[data-compact="1"] .kicker,
+:root[data-compact="1"] .lede { display: none; }
+:root[data-compact="1"] .head-row { flex-direction: row; align-items: center; gap: 8px; min-height: 32px; }
+:root[data-compact="1"] h1 {
+  margin: 0; font-size: 14px; line-height: 1.2; letter-spacing: -0.2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 128px; flex: none;
+}
+:root[data-embed="1"] h1 { display: none; }
+:root[data-compact="1"] .pills {
+  flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; overflow-y: visible;
+  gap: 5px; margin-bottom: 0; padding: 1px 0; scrollbar-width: none;
+}
+:root[data-compact="1"] .pills::-webkit-scrollbar { display: none; }
+:root[data-compact="1"] .pill,
+:root[data-compact="1"] .group button,
+:root[data-compact="1"] #search { font-size: 11px; padding: 4px 8px; }
+:root[data-compact="1"] .group .cap { display: none; }
+:root[data-compact="1"] #search { width: 88px; transition: width .15s ease; }
+:root[data-compact="1"] #search:focus { width: 144px; }
+:root[data-compact="1"] #hits { position: fixed; left: 10px; right: 10px; top: 44px; width: auto; max-width: none; }
+:root[data-compact="1"] #hint { display: none; }
+:root[data-compact="1"] #panel {
+  left: 8px; right: 8px; top: auto; bottom: 8px; width: auto;
+  height: 42px; max-height: 42px; border-radius: 12px;
+}
+:root[data-compact="1"] #panel .drawer-bar { display: flex; }
+:root[data-compact="1"] #panel .panel-body { display: none; padding: 10px 12px 8px; }
+:root[data-compact="1"] #panel.expanded { height: auto; max-height: 34vh; }
+:root[data-compact="1"] #panel.expanded .drawer-bar { border-bottom-color: var(--drawer-bar-border); }
+:root[data-compact="1"] #panel.expanded .panel-body { display: block; }
+:root[data-compact="1"] .hide-compact { display: none; }
+
 @media (max-width: 860px) {
-  body { overflow: hidden; }
-  #head { right: 16px; left: 16px; top: 12px; }
-  h1 { font-size: 26px; } .lede { font-size: 13px; margin-bottom: 8px; }
-  #panel { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; height: 38vh; }
-  #hint { display: none; }
-  #search { width: 130px; }
-  .pills { gap: 6px; margin-bottom: 0; }
-  .pill, .group button, #search { font-size: 11px; padding: 5px 9px; }
+  #head { left: 10px; right: 10px; top: 8px; }
+  .kicker, .lede { display: none; }
+  .head-row { flex-direction: row; align-items: center; gap: 8px; min-height: 32px; }
+  h1 { margin: 0; font-size: 14px; line-height: 1.2; letter-spacing: -0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 128px; flex: none; }
+  .pills { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; gap: 5px; margin-bottom: 0; padding: 1px 0; scrollbar-width: none; }
+  .pill, .group button, #search { font-size: 11px; padding: 4px 8px; }
   .group .cap { display: none; }
+  #search { width: 88px; }
+  #search:focus { width: 144px; }
+  #hint { display: none; }
+  #panel { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; height: 42px; max-height: 42px; border-radius: 12px; }
+  #panel .drawer-bar { display: flex; }
+  #panel .panel-body { display: none; padding: 10px 12px 8px; }
+  #panel.expanded { height: auto; max-height: 34vh; }
+  #panel.expanded .drawer-bar { border-bottom-color: var(--drawer-bar-border); }
+  #panel.expanded .panel-body { display: block; }
+  .hide-compact { display: none; }
 }
 </style>
 </head>
@@ -137,11 +348,19 @@ noscript { position: fixed; inset: 40% 10% auto; text-align: center; color: var(
 <canvas id="scene" aria-label="Interactive map of the code graph"></canvas>
 <div id="head">
   <div class="kicker">Wingbox / code graph</div>
-  <h1 id="title"></h1>
-  <p class="lede" id="lede"></p>
-  <div class="pills" id="pills"></div>
+  <div class="head-row">
+    <h1 id="title"></h1>
+    <p class="lede" id="lede"></p>
+    <div class="pills" id="pills"></div>
+  </div>
 </div>
-<aside id="panel" aria-live="polite"></aside>
+<aside id="panel" aria-live="polite">
+  <div class="drawer-bar" id="drawer-bar" role="button" tabindex="0" aria-expanded="false">
+    <span class="drawer-summary" id="drawer-summary"></span>
+    <button class="drawer-toggle" id="drawer-toggle" type="button" aria-expanded="false">Details</button>
+  </div>
+  <div class="panel-body" id="panel-body"></div>
+</aside>
 <div id="hint">click: blast radius &nbsp;/&nbsp; double-click: open or close a package &nbsp;/&nbsp; drag: move, or turn the layers &nbsp;/&nbsp; scroll: zoom &nbsp;/&nbsp; esc: clear</div>
 <div id="tip" role="tooltip"></div>
 <noscript>This map needs JavaScript. The same facts are in REPORT.md next to this file.</noscript>
@@ -161,44 +380,211 @@ const SURF_SUMMARY = Object.assign(
   SURF_RAW.summary || {}
 );
 const HAS_SURFACES = ((SURF_RAW.frontend || []).length + (SURF_RAW.backend || []).length + (SURF_RAW.data || []).length) > 0;
-const SURF_COLORS = {
-  frontend: { stroke: "#a78bfa", light: "#ddd6fe", fill: "#1d153b", plane: "rgba(167,139,250,0.085)", rim: "rgba(196,181,253,0.62)", grid: "rgba(167,139,250,0.16)", title: "FRONTEND API" },
-  backend:  { stroke: "#38bdf8", light: "#bae6fd", fill: "#0c2742", plane: "rgba(56,189,248,0.085)",  rim: "rgba(125,211,252,0.66)", grid: "rgba(56,189,248,0.16)",  title: "BACKEND API" },
-  data:     { stroke: "#34d399", light: "#a7f3d0", fill: "#092d24", plane: "rgba(52,211,153,0.085)",  rim: "rgba(110,231,183,0.62)", grid: "rgba(52,211,153,0.16)",  title: "DATA ACCESS" },
+const QUERY_PARAMS = new URLSearchParams(location.search);
+const IS_EMBED = QUERY_PARAMS.get("embed") === "1";
+
+// ---------- Theme tokens (full Light & Dark palettes, zero external assets) ----------
+const THEMES = {
+  dark: {
+    C: {
+      blue: "#38bdf8", sky: "#7dd3fc", ice: "#bae6fd", navy: "#0b1730", amber: "#fbbf24", amber2: "#f59e0b",
+      core: "#fde68a", green: "#34d399", red: "#f87171", text: "#f8fafc", muted: "#94a3b8",
+    },
+    SURF_COLORS: {
+      frontend: { stroke: "#a78bfa", light: "#ddd6fe", fill: "#1d153b", plane: "rgba(167,139,250,0.085)", rim: "rgba(196,181,253,0.62)", grid: "rgba(167,139,250,0.16)", title: "FRONTEND API" },
+      backend:  { stroke: "#38bdf8", light: "#bae6fd", fill: "#0c2742", plane: "rgba(56,189,248,0.085)",  rim: "rgba(125,211,252,0.66)", grid: "rgba(56,189,248,0.16)",  title: "BACKEND API" },
+      data:     { stroke: "#34d399", light: "#a7f3d0", fill: "#092d24", plane: "rgba(52,211,153,0.085)",  rim: "rgba(110,231,183,0.62)", grid: "rgba(52,211,153,0.16)",  title: "DATA ACCESS" },
+    },
+    LAYER_COLOR: {
+      ui: "#a78bfa", api: "#60a5fa", service: "#f472b6", domain: "#34d399", infra: "#fb923c",
+      shared: "#a3e635", config: "#cbd5e1", test: "#7c8aa0", other: "#7c8aa0",
+    },
+    PACKAGE_COLORS: ["#60a5fa", "#fb923c", "#34d399", "#f472b6", "#a3e635", "#a78bfa"],
+    OTHER_COLOR: "#7c8aa0",
+    tintBase: [11, 23, 48],
+    tintMix: 0.2,
+    canvas: {
+      pillar: "rgba(148,163,184,0.18)",
+      layerPillar: "rgba(148,163,184,0.14)",
+      surfPlaneStop1: "rgba(7,11,22,0.18)",
+      surfShadow: "rgba(4,8,18,0.42)",
+      surfPulseLeak: "#fecaca",
+      surfPulseData: "#a7f3d0",
+      surfPulseApi: "#e0f2fe",
+      surfIssueFill: "#3b0d17",
+      surfIssueSelFill: "#fca5a5",
+      surfIssueRing: "#fca5a5",
+      selStroke: "#ffffff",
+      hoverStroke: "#ffffff",
+      labelHalo: "rgba(7,11,22,0.9)",
+      surfLabelBg: "rgba(7,11,22,0.78)",
+      surfLabelBorder: "rgba(125,211,252,0.14)",
+      surfLabelHover: "#ffffff",
+      surfLabelIssue: "#fecaca",
+      surfPlaneSub: "rgba(148,163,184,0.92)",
+      surfPlaneSubIssue: "#fca5a5",
+      layerPlaneFill: "rgba(56,189,248,0.075)",
+      layerPlaneStroke: "rgba(125,211,252,0.52)",
+      layerPlaneGrid: "rgba(125,211,252,0.13)",
+      layerCoreFill: "rgba(52,211,153,0.13)",
+      layerCoreStroke: "rgba(52,211,153,0.9)",
+      layerCoreGrid: "rgba(52,211,153,0.22)",
+      layerTestFill: "rgba(148,163,184,0.055)",
+      layerTestStroke: "rgba(148,163,184,0.38)",
+      layerTestGrid: "rgba(148,163,184,0.10)",
+      hullFill: "rgba(56,189,248,0.05)",
+      hullStroke: "rgba(125,211,252,0.26)",
+      hullLabel: "rgba(125,211,252,0.7)",
+      hullLabelDim: "rgba(125,211,252,0.42)",
+      planeTitleCore: "#6ee7b7",
+      planeTitle: "rgba(125,211,252,0.95)",
+      planeTitleTest: "rgba(148,163,184,0.88)",
+      planeSub: "rgba(148,163,184,0.9)",
+      nodeLabelHalo: "rgba(7,11,22,0.88)",
+      nodeLabelRoot: "#ffffff",
+      nodeLabelHop1: "#fde68a",
+      nodeLabelHopN: "rgba(251,191,36,0.85)",
+      nodeLabelPkg: "#bae6fd",
+      nodeLabelMod: "rgba(226,232,240,0.86)",
+      pkgCountNormal: "#bae6fd",
+      pkgCountHot: "#0b1730",
+      pkgCountRoot: "#0b1730",
+      hot1Fill: "#fbbf24",
+      rootFill: "#fde68a",
+      calloutBg: "rgba(7,11,22,0.86)",
+      calloutBorder: "rgba(251,191,36,0.4)",
+      calloutLine: "rgba(253,230,138,0.75)",
+      calloutTitle: "#fde68a",
+      calloutSub: "rgba(251,191,36,0.9)",
+      calloutMeta: "rgba(251,191,36,0.72)",
+      waveDot: "#fde68a",
+      linkEdge: "#38bdf8",
+      linkHover: "#bae6fd",
+      linkUses: "#bae6fd",
+      linkAlphaBoost: 1.0,
+    },
+  },
+  light: {
+    C: {
+      blue: "#0284c7", sky: "#0369a1", ice: "#0c4a6e", navy: "#ffffff", amber: "#d97706", amber2: "#b45309",
+      core: "#f59e0b", green: "#059669", red: "#dc2626", text: "#0f172a", muted: "#64748b",
+    },
+    SURF_COLORS: {
+      frontend: { stroke: "#7c3aed", light: "#6d28d9", fill: "#f5f3ff", plane: "rgba(124,58,237,0.07)", rim: "rgba(124,58,237,0.52)", grid: "rgba(124,58,237,0.13)", title: "FRONTEND API" },
+      backend:  { stroke: "#0284c7", light: "#0369a1", fill: "#f0f9ff", plane: "rgba(2,132,199,0.07)",  rim: "rgba(2,132,199,0.55)",  grid: "rgba(2,132,199,0.13)",  title: "BACKEND API" },
+      data:     { stroke: "#059669", light: "#047857", fill: "#ecfdf5", plane: "rgba(5,150,105,0.07)",  rim: "rgba(5,150,105,0.52)",  grid: "rgba(5,150,105,0.13)",  title: "DATA ACCESS" },
+    },
+    LAYER_COLOR: {
+      ui: "#7c3aed", api: "#0284c7", service: "#db2777", domain: "#059669", infra: "#ea580c",
+      shared: "#65a30d", config: "#475569", test: "#64748b", other: "#64748b",
+    },
+    PACKAGE_COLORS: ["#0284c7", "#ea580c", "#059669", "#db2777", "#65a30d", "#7c3aed"],
+    OTHER_COLOR: "#64748b",
+    tintBase: [248, 250, 252],
+    tintMix: 0.16,
+    canvas: {
+      pillar: "rgba(100,116,139,0.28)",
+      layerPillar: "rgba(100,116,139,0.24)",
+      surfPlaneStop1: "rgba(241,245,249,0.52)",
+      surfShadow: "rgba(15,23,42,0.14)",
+      surfPulseLeak: "#dc2626",
+      surfPulseData: "#059669",
+      surfPulseApi: "#0284c7",
+      surfIssueFill: "#fee2e2",
+      surfIssueSelFill: "#fecaca",
+      surfIssueRing: "#dc2626",
+      selStroke: "#0f172a",
+      hoverStroke: "#0f172a",
+      labelHalo: "rgba(255,255,255,0.95)",
+      surfLabelBg: "rgba(255,255,255,0.92)",
+      surfLabelBorder: "rgba(203,213,225,0.9)",
+      surfLabelHover: "#0f172a",
+      surfLabelIssue: "#b91c1c",
+      surfPlaneSub: "rgba(71,85,105,0.92)",
+      surfPlaneSubIssue: "#dc2626",
+      layerPlaneFill: "rgba(2,132,199,0.055)",
+      layerPlaneStroke: "rgba(2,132,199,0.42)",
+      layerPlaneGrid: "rgba(148,163,184,0.26)",
+      layerCoreFill: "rgba(5,150,105,0.09)",
+      layerCoreStroke: "rgba(5,150,105,0.68)",
+      layerCoreGrid: "rgba(5,150,105,0.20)",
+      layerTestFill: "rgba(148,163,184,0.09)",
+      layerTestStroke: "rgba(100,116,139,0.42)",
+      layerTestGrid: "rgba(148,163,184,0.20)",
+      hullFill: "rgba(2,132,199,0.045)",
+      hullStroke: "rgba(2,132,199,0.28)",
+      hullLabel: "rgba(3,105,161,0.85)",
+      hullLabelDim: "rgba(3,105,161,0.42)",
+      planeTitleCore: "#047857",
+      planeTitle: "#0369a1",
+      planeTitleTest: "#475569",
+      planeSub: "#64748b",
+      nodeLabelHalo: "rgba(255,255,255,0.94)",
+      nodeLabelRoot: "#0f172a",
+      nodeLabelHop1: "#92400e",
+      nodeLabelHopN: "#b45309",
+      nodeLabelPkg: "#0c4a6e",
+      nodeLabelMod: "#1e293b",
+      pkgCountNormal: "#0c4a6e",
+      pkgCountHot: "#ffffff",
+      pkgCountRoot: "#0f172a",
+      hot1Fill: "#f59e0b",
+      rootFill: "#fbbf24",
+      calloutBg: "rgba(255,255,255,0.96)",
+      calloutBorder: "rgba(217,119,6,0.48)",
+      calloutLine: "rgba(180,83,9,0.75)",
+      calloutTitle: "#92400e",
+      calloutSub: "#b45309",
+      calloutMeta: "#475569",
+      waveDot: "#d97706",
+      linkEdge: "#0284c7",
+      linkHover: "#0369a1",
+      linkUses: "#0284c7",
+      linkAlphaBoost: 0.78,
+    },
+  },
 };
+
+const mqlLight = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+let themeMode = document.documentElement.dataset.themeMode || "auto";
+let activeThemeName = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+let T = THEMES[activeThemeName];
+let C = T.C, SURF_COLORS = T.SURF_COLORS, LAYER_COLOR = T.LAYER_COLOR;
+let PACKAGE_COLORS = T.PACKAGE_COLORS, OTHER_COLOR = T.OTHER_COLOR, TC = T.canvas;
+
 const SURF_DEFAULT_YAW = -0.48, SURF_DEFAULT_PITCH = 0.44;
 const LAYERS_DEFAULT_YAW = -0.55, LAYERS_DEFAULT_PITCH = 0.5;
 const REDUCED = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const C = {
-  blue: "#38bdf8", sky: "#7dd3fc", ice: "#bae6fd", navy: "#0b1730", amber: "#fbbf24", amber2: "#f59e0b",
-  core: "#fde68a", green: "#34d399", red: "#f87171", text: "#f8fafc", muted: "#94a3b8",
-};
-const LAYER_COLOR = {
-  ui: "#a78bfa", api: "#60a5fa", service: "#f472b6", domain: "#34d399", infra: "#fb923c",
-  shared: "#a3e635", config: "#cbd5e1", test: "#7c8aa0", other: "#7c8aa0",
-};
-const PACKAGE_COLORS = ["#60a5fa", "#fb923c", "#34d399", "#f472b6", "#a3e635", "#a78bfa"];
-const OTHER_COLOR = "#7c8aa0";
 const MONO = 'ui-monospace, "SF Mono", "GeistMono NF", Menlo, Consolas, monospace';
 const MAX_PACKAGES = 140, OPEN_ALL_BELOW = 800, EXPAND_ALL_LIMIT = 3500, STEP = 520;
 
-// ---------- small helpers ----------
-const fmt = (n) => n.toLocaleString("en-US");
+// ---------- small helpers (cached formatters & tints) ----------
+const NF = new Intl.NumberFormat("en-US");
+const fmt = (n) => NF.format(n);
 const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
 const dependencies = (n) => `${fmt(n)} ${n === 1 ? "dependency" : "dependencies"}`;
 const share = (part) => (N ? Math.round((100 * part) / N) : 0) + "%";
 const base = (path) => path.slice(path.lastIndexOf("/") + 1);
 const dirOf = (path) => { const i = path.lastIndexOf("/"); return i < 0 ? "" : path.slice(0, i); };
+const rgbaCache = new Map();
 const rgba = (hex, a) => {
-  const v = parseInt(hex.slice(1), 16);
-  return `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${a})`;
+  const key = hex + "|" + a;
+  let out = rgbaCache.get(key);
+  if (!out) {
+    const v = parseInt(hex.slice(1), 16);
+    out = `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${a})`;
+    if (rgbaCache.size < 400) rgbaCache.set(key, out);
+  }
+  return out;
 };
 const tints = new Map();
 const tint = (hex) => {
   let out = tints.get(hex);
   if (!out) {
-    const v = parseInt(hex.slice(1), 16), mix = (c, base) => Math.round(base + (c - base) * 0.2);
-    out = `rgb(${mix(v >> 16, 11)},${mix((v >> 8) & 255, 23)},${mix(v & 255, 48)})`;
+    const v = parseInt(hex.slice(1), 16);
+    const [bR, bG, bB] = T.tintBase, m = T.tintMix;
+    const mix = (c, baseVal) => Math.round(baseVal + (c - baseVal) * m);
+    out = `rgb(${mix(v >> 16, bR)},${mix((v >> 8) & 255, bG)},${mix(v & 255, bB)})`;
     tints.set(hex, out);
   }
   return out;
@@ -233,16 +619,6 @@ for (let d = 1; d <= maxDepth; d++) {
   if (new Set(dirs.map((x) => cut(x, d))).size <= MAX_PACKAGES) pkgDepth = d; else break;
 }
 const pkgOf = dirs.map((d) => cut(d, pkgDepth));
-const packages = new Map();
-MODS.forEach((m, i) => {
-  let p = packages.get(pkgOf[i]);
-  if (!p) { p = { key: pkgOf[i], mods: [], layers: {} }; packages.set(p.key, p); }
-  p.mods.push(i);
-  p.layers[m.layer] = (p.layers[m.layer] || 0) + 1;
-});
-for (const p of packages.values()) {
-  p.layer = +Object.entries(p.layers).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
-}
 
 // colour groups for the "packages" colouring: top-level folders, the tail folds into "other"
 let colorDepth = 1;
@@ -251,20 +627,153 @@ const groupOf = dirs.map((d) => cut(d, colorDepth));
 const groupCount = new Map();
 for (const g of groupOf) groupCount.set(g, (groupCount.get(g) || 0) + 1);
 const groupRank = [...groupCount.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-const groupColor = new Map(groupRank.map(([g], i) => [g, i < PACKAGE_COLORS.length ? PACKAGE_COLORS[i] : OTHER_COLOR]));
+const groupColor = new Map();
+function rebuildGroupColors() {
+  groupColor.clear();
+  groupRank.forEach(([g], i) => {
+    groupColor.set(g, i < PACKAGE_COLORS.length ? PACKAGE_COLORS[i] : OTHER_COLOR);
+  });
+}
+rebuildGroupColors();
+
+// ---------- 3D Layers grouping (auto-fallback to package/domain planes when layers are undetermined) ----------
+const TEST_LAYER_IDX = LAYERS.indexOf("test");
+let planeGroupedByPackage = false;
+const modPlaneKey = new Array(N);
+const planeOrderRank = new Map();
+const planeTotalCount = new Map();
+const planeColorIndex = new Map();
+
+function computeLayerPlanes() {
+  const nonTestEntries = DATA.layerCounts.filter(([name, count]) => name !== "test" && count > 0);
+  const nonTestTotal = nonTestEntries.reduce((sum, [, c]) => sum + c, 0);
+  const otherEntry = nonTestEntries.find(([name]) => name === "other");
+  const otherCount = otherEntry ? otherEntry[1] : 0;
+  const nonTestNamed = nonTestEntries.filter(([name]) => name !== "other").length;
+  planeGroupedByPackage = nonTestTotal > 0 && (nonTestNamed <= 1 || otherCount / nonTestTotal > 0.75);
+
+  planeOrderRank.clear();
+  planeTotalCount.clear();
+  planeColorIndex.clear();
+
+  if (!planeGroupedByPackage) {
+    // Real architecture layers: keep canonical order, always placing "test" at the very bottom
+    const orderedLayers = LAYERS.slice().sort((a, b) => {
+      if (a === "test" && b !== "test") return 1;
+      if (b === "test" && a !== "test") return -1;
+      return LAYERS.indexOf(a) - LAYERS.indexOf(b);
+    });
+    orderedLayers.forEach((name, idx) => planeOrderRank.set(name, idx));
+    for (const [name, count] of DATA.layerCounts) planeTotalCount.set(name, count);
+    for (let i = 0; i < N; i++) modPlaneKey[i] = LAYERS[MODS[i].layer];
+    return;
+  }
+
+  // Fallback: group non-test modules by top-level package/domain (expanding dominant root dirs like src/)
+  const d1Count = new Map();
+  const d1HasSub = new Map();
+  for (let i = 0; i < N; i++) {
+    if (layerName(i) === "test") continue;
+    const d = dirs[i];
+    const top = cut(d, 1);
+    d1Count.set(top, (d1Count.get(top) || 0) + 1);
+    if (d && d.includes("/")) d1HasSub.set(top, true);
+  }
+  const expandTop = new Set();
+  for (const [top, cnt] of d1Count) {
+    if (d1HasSub.get(top) && cnt / nonTestTotal > 0.42) expandTop.add(top);
+  }
+
+  const rawGroup = new Array(N);
+  const grpCounts = new Map();
+  for (let i = 0; i < N; i++) {
+    if (layerName(i) === "test") {
+      rawGroup[i] = "test";
+      continue;
+    }
+    const d = dirs[i];
+    const top = cut(d, 1);
+    let grp;
+    if (expandTop.has(top)) {
+      grp = cut(d, 2);
+    } else if (d1HasSub.get(top)) {
+      grp = top + "/*";
+    } else {
+      grp = top === "." ? "(root)" : top;
+    }
+    rawGroup[i] = grp;
+    grpCounts.set(grp, (grpCounts.get(grp) || 0) + 1);
+  }
+
+  const ranked = [...grpCounts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const maxPrimary = ranked.length <= 6 ? ranked.length : 5;
+  const primarySet = new Set(ranked.slice(0, maxPrimary).map(([g]) => g));
+
+  // Score primary planes by net fan-out ratio so entry/UI/plugin packages sit higher and shared/core lower
+  const outSum = new Map(), inSum = new Map();
+  for (let i = 0; i < N; i++) {
+    const g = rawGroup[i];
+    const key = g === "test" ? "test" : (primarySet.has(g) ? g : "other");
+    modPlaneKey[i] = key;
+    planeTotalCount.set(key, (planeTotalCount.get(key) || 0) + 1);
+    if (primarySet.has(key)) {
+      outSum.set(key, (outSum.get(key) || 0) + MODS[i].out);
+      inSum.set(key, (inSum.get(key) || 0) + MODS[i].in);
+    }
+  }
+
+  const primaryOrdered = [...primarySet].sort((a, b) => {
+    const sa = ((outSum.get(a) || 0) + 1) / ((inSum.get(a) || 0) + 1);
+    const sb = ((outSum.get(b) || 0) + 1) / ((inSum.get(b) || 0) + 1);
+    return sb - sa || (planeTotalCount.get(b) || 0) - (planeTotalCount.get(a) || 0) || (a < b ? -1 : 1);
+  });
+  primaryOrdered.forEach((name, idx) => {
+    planeOrderRank.set(name, idx);
+    planeColorIndex.set(name, idx % 6);
+  });
+  planeOrderRank.set("other", primaryOrdered.length + 1);
+  planeOrderRank.set("test", primaryOrdered.length + 2);
+}
+computeLayerPlanes();
+
+const packages = new Map();
+MODS.forEach((m, i) => {
+  let p = packages.get(pkgOf[i]);
+  if (!p) { p = { key: pkgOf[i], mods: [], layers: {}, planes: {} }; packages.set(p.key, p); }
+  p.mods.push(i);
+  p.layers[m.layer] = (p.layers[m.layer] || 0) + 1;
+  const pk = modPlaneKey[i];
+  p.planes[pk] = (p.planes[pk] || 0) + 1;
+});
+for (const p of packages.values()) {
+  p.layer = +Object.entries(p.layers).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
+  // Prefer non-test plane if any non-test module dominates, otherwise test
+  const planeEntries = Object.entries(p.planes).sort((a, b) => {
+    const aTest = a[0] === "test" ? 1 : 0, bTest = b[0] === "test" ? 1 : 0;
+    return (b[1] - a[1]) || (aTest - bTest) || (a[0] < b[0] ? -1 : 1);
+  });
+  p.planeKey = planeEntries[0][0];
+}
 
 // ---------- state ----------
 const state = {
   layout: "graph", color: "wire", depth: Math.min(4, Math.max(1, DATA.depth || 2)),
-  yaw: LAYERS_DEFAULT_YAW, pitch: LAYERS_DEFAULT_PITCH, roll: 0, spin: true,
+  yaw: LAYERS_DEFAULT_YAW, pitch: LAYERS_DEFAULT_PITCH, roll: 0, spin: false,
   expanded: new Set(), violations: false, hover: null, focus: null, sel: null,
   surfSel: null, surfHover: null, surfFilter: "all",
 };
 if (N <= OPEN_ALL_BELOW) for (const key of packages.keys()) state.expanded.add(key);
 let interacted = false;
+let drawerExpanded = false;
+let layerSettleLeft = 0;
+let posVersion = 1;
+let surfAnimUntil = 0;
+let violationAnimUntil = 0;
+let tipVisible = false;
 
 // ---------- 3-Surface 3D model ----------
 const surfNodes = [], surfLinks = [], surfById = new Map(), surfAdj = new Map();
+let surfNodesByZ = [];
 const surfStage = { width: 880, depth: 560, gap: 190, focal: 3100, radius: 540, top: 190 };
 const surfPlanes = [];
 
@@ -291,6 +800,7 @@ function initSurfaces() {
     surfAdj.get(b.id).push({ other: a, link, dir: "in" });
   }
   layoutSurfaces();
+  surfNodesByZ = surfNodes.slice();
 }
 
 function layoutSurfaces() {
@@ -327,11 +837,9 @@ function layoutSurfaces() {
     });
   };
 
-  // Middle plane: backend routes ordered cleanly by path prefix
   const beOrdered = be.slice().sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.method < b.method ? -1 : 1));
   placeGrid(beOrdered, 0, 64, 54);
 
-  // Top plane: frontend calls (matched calls align vertically over their backend routes; orphans form clean grid)
   const feMatched = [], feUnmatched = [];
   for (const n of fe) {
     const targets = surfAdj.get(n.id).filter((e) => e.other.plane === "backend").map((e) => e.other);
@@ -349,7 +857,6 @@ function layoutSurfaces() {
     n.h = surfStage.gap;
   });
 
-  // Bottom plane: data nodes (linked tables align under backend/frontend; remaining sorted by leak + count)
   const daLinked = [], daFree = [];
   for (const n of da) {
     const callers = surfAdj.get(n.id).filter((e) => e.other.plane !== "data").map((e) => e.other);
@@ -366,7 +873,6 @@ function layoutSurfaces() {
     n.h = -surfStage.gap;
   });
 
-  // Deterministic collision relaxation within each plane
   const relaxPlane = (list) => {
     const pad = 16;
     for (let iter = 0; iter < 24; iter++) {
@@ -393,17 +899,30 @@ function layoutSurfaces() {
   };
   relaxPlane(fe); relaxPlane(be); relaxPlane(da);
 
+  const makePlane = (key, h, list, total, issues, issueTag) => {
+    const noun = key === "frontend" ? "call" : key === "backend" ? "route" : "table";
+    const rankedNodes = list.slice().sort((a, b) =>
+      ((b.orphan || b.leak) ? 1 : 0) - ((a.orphan || a.leak) ? 1 : 0) || b.deg - a.deg || (b.count || 1) - (a.count || 1)
+    );
+    const titleStr = SURF_COLORS[key].title;
+    return {
+      key, h, nodes: list, rankedNodes, total, issues, issueTag,
+      titleSpaced: titleStr.split("").join("\u200a"),
+      subText: issues > 0 ? `${plural(total, noun)} / ${fmt(issues)} ${issueTag}` : plural(total, noun),
+    };
+  };
   surfPlanes.length = 0;
   surfPlanes.push(
-    { key: "data",     h: -surfStage.gap, nodes: da, total: SURF_SUMMARY.dataTotal || da.length, issues: SURF_SUMMARY.leaks || da.filter((n) => n.leak).length, issueTag: "SURF003" },
-    { key: "backend",  h: 0,              nodes: be, total: SURF_SUMMARY.backendTotal || be.length, issues: 0, issueTag: "" },
-    { key: "frontend", h:  surfStage.gap, nodes: fe, total: SURF_SUMMARY.frontendTotal || fe.length, issues: SURF_SUMMARY.orphans || fe.filter((n) => n.orphan).length, issueTag: "SURF001" },
+    makePlane("data",     -surfStage.gap, da, SURF_SUMMARY.dataTotal || da.length, SURF_SUMMARY.leaks || da.filter((n) => n.leak).length, "SURF003"),
+    makePlane("backend",  0,              be, SURF_SUMMARY.backendTotal || be.length, 0, ""),
+    makePlane("frontend",  surfStage.gap, fe, SURF_SUMMARY.frontendTotal || fe.length, SURF_SUMMARY.orphans || fe.filter((n) => n.orphan).length, "SURF001"),
   );
 }
 initSurfaces();
 
 // ---------- visible graph: a node is a module, or a closed package ----------
-let nodes = [], links = [], nodeByKey = new Map(), bands = new Map(), bandWidth = 0;
+let nodes = [], links = [], linksByTier = [[], [], []], nodesByRadius = [];
+let nodeByKey = new Map(), bands = new Map(), bandWidth = 0;
 const rep = new Array(N);
 const moduleRadius = (i) => Math.min(16, 3.4 + Math.sqrt(MODS[i].in) * 1.5);
 const packageRadius = (count) => Math.min(46, 7 + Math.sqrt(count) * 2.4);
@@ -421,7 +940,7 @@ function rebuild() {
           n = { key, type: "m", i, pkg: p.key };
           if (origin) { n.x = origin.x + (Math.random() - 0.5) * 30; n.y = origin.y + (Math.random() - 0.5) * 30; }
         }
-        n.r = moduleRadius(i); n.layer = MODS[i].layer; n.label = base(MODS[i].file);
+        n.r = moduleRadius(i); n.layer = MODS[i].layer; n.planeKey = modPlaneKey[i]; n.label = base(MODS[i].file);
         nodes.push(n); nodeByKey.set(key, n); rep[i] = n;
       }
     } else {
@@ -433,7 +952,7 @@ function rebuild() {
         for (const i of p.mods) { const m = old.get("m" + i); if (m && m.x !== undefined) { sx += m.x; sy += m.y; c++; } }
         if (c) { n.x = sx / c; n.y = sy / c; }
       }
-      n.r = packageRadius(p.mods.length); n.layer = p.layer; n.count = p.mods.length;
+      n.r = packageRadius(p.mods.length); n.layer = p.layer; n.planeKey = p.planeKey; n.count = p.mods.length;
       n.label = p.key === "." ? "(root)" : p.key.split("/").slice(-2).join("/");
       nodes.push(n); nodeByKey.set(key, n);
       for (const i of p.mods) rep[i] = n;
@@ -453,39 +972,61 @@ function rebuild() {
     if (l) l.bad++;
   }
   links = [...merged.values()];
+  linksByTier = [[], [], []];
+  for (const l of links) {
+    if (l.w === 1) linksByTier[0].push(l);
+    else if (l.w <= 5) linksByTier[1].push(l);
+    else linksByTier[2].push(l);
+  }
+  nodesByRadius = nodes.slice().sort((a, b) => b.r - a.r);
   countDegrees();
   if (state.sel && !nodeByKey.has(state.sel.key)) dropSelection();
   if (state.sel) projectSelection();
   layoutBands();
   sim.nodes(nodes);
   linkForce.links(links);
+  posVersion++;
   applyForces();
   settle(0.9);
 }
 
-// ---------- layers layout: one band per architecture layer ----------
+// ---------- layers layout: one band per architecture layer or package plane ----------
 const stage = { width: 900, depth: 600, gap: 160, focal: 3000, radius: 500, top: 0 };
-const layerTotals = new Map(DATA.layerCounts);
 function layoutBands() {
   bands = new Map();
   const area = new Map(), count = new Map();
   for (const n of nodes) {
-    area.set(n.layer, (area.get(n.layer) || 0) + Math.PI * (n.r + 7) * (n.r + 7) * 2.6);
-    count.set(n.layer, (count.get(n.layer) || 0) + (n.count || 1));
+    const pk = n.planeKey;
+    area.set(pk, (area.get(pk) || 0) + Math.PI * (n.r + 7) * (n.r + 7) * 2.6);
+    count.set(pk, (count.get(pk) || 0) + (n.count || 1));
   }
   let most = 0;
   for (const value of area.values()) most = Math.max(most, value);
   stage.width = Math.max(460, Math.min(2600, Math.sqrt(most * 1.5)));
   stage.depth = stage.width / 1.5;
-  stage.gap = Math.max(96, Math.min(240, stage.width * 0.19));
-  const order = [...area.keys()].sort((x, y) => x - y);
+  stage.gap = Math.max(92, Math.min(220, stage.width * 0.17));
+  const order = [...area.keys()].sort((a, b) => {
+    const ra = planeOrderRank.has(a) ? planeOrderRank.get(a) : 999;
+    const rb = planeOrderRank.has(b) ? planeOrderRank.get(b) : 999;
+    return ra - rb || (a < b ? -1 : 1);
+  });
   const middle = (order.length - 1) / 2;
-  const span = stage.depth + 60;          // planes sit side by side in simulation space
-  order.forEach((layer, i) => {
+  const span = stage.depth + 60;
+  order.forEach((pk, i) => {
     const centre = (i - middle) * span;
-    bands.set(layer, {
+    const totalCnt = planeTotalCount.get(pk) || count.get(pk) || 0;
+    const displayTitle = pk.toUpperCase();
+    bands.set(pk, {
+      key: pk,
       y0: centre - stage.depth / 2, y1: centre + stage.depth / 2, mid: centre,
-      h: (middle - i) * stage.gap, name: LAYERS[layer], count: layerTotals.get(LAYERS[layer]) || count.get(layer),
+      h: (middle - i) * stage.gap,
+      name: pk,
+      titleSpaced: pk.includes("/") ? displayTitle : displayTitle.split("").join("\u200a\u200a"),
+      count: totalCnt,
+      subText: plural(totalCnt, "module"),
+      isCore: pk === "domain",
+      isTest: pk === "test",
+      colorIdx: planeColorIndex.has(pk) ? planeColorIndex.get(pk) : -1,
     });
   });
   bandWidth = stage.width;
@@ -494,9 +1035,45 @@ function layoutBands() {
   stage.focal = Math.hypot(stage.radius, stage.top) * 3.4;
 }
 
+// Fast deterministic staggered grid initializer per 3D plane so frame 1 is immediately legible
+function seedLayerGrid() {
+  const byPlane = new Map();
+  for (const n of nodes) {
+    let arr = byPlane.get(n.planeKey);
+    if (!arr) { arr = []; byPlane.set(n.planeKey, arr); }
+    arr.push(n);
+  }
+  const halfW = bandWidth / 2;
+  for (const [pk, list] of byPlane) {
+    const b = bands.get(pk);
+    if (!b || !list.length) continue;
+    list.sort((a, c) => c.r - a.r || (a.label < c.label ? -1 : 1));
+    const padX = 24, padY = 20;
+    const usableW = Math.max(40, (halfW - padX) * 2);
+    const usableH = Math.max(40, (b.y1 - b.y0) - padY * 2);
+    const cols = Math.max(1, Math.ceil(Math.sqrt(list.length * (usableW / usableH))));
+    const rows = Math.max(1, Math.ceil(list.length / cols));
+    for (let idx = 0; idx < list.length; idx++) {
+      const n = list[idx];
+      const col = idx % cols, row = Math.floor(idx / cols);
+      const inRow = row === rows - 1 ? list.length - row * cols : cols;
+      const fx = inRow <= 1 ? 0 : (col / (inRow - 1)) - 0.5;
+      const fy = rows <= 1 ? 0 : (row / (rows - 1)) - 0.5;
+      const stagger = (row % 2 === 1 && inRow > 1) ? (usableW / Math.max(2, cols)) * 0.18 : 0;
+      n.x = Math.max(-halfW + n.r + 8, Math.min(halfW - n.r - 8, fx * usableW * 0.92 + stagger));
+      n.y = Math.max(b.y0 + n.r + 8, Math.min(b.y1 - n.r - 8, b.mid + fy * usableH * 0.88));
+      n.vx = 0; n.vy = 0;
+    }
+  }
+}
+
 // ---------- forces ----------
 const linkForce = d3.forceLink().id((d) => d.key);
-const sim = d3.forceSimulation().velocityDecay(0.36).on("tick", () => { if (autoFit) fit(0); requestDraw(); });
+const sim = d3.forceSimulation().velocityDecay(0.38).alphaMin(0.015).on("tick", () => {
+  posVersion++;
+  if (autoFit) fit(0);
+  requestDraw();
+});
 sim.force("link", linkForce);
 
 function clusterForce(alpha) {
@@ -517,7 +1094,7 @@ function clusterForce(alpha) {
 function bandForce() {
   const half = bandWidth / 2;
   for (const n of nodes) {
-    const b = bands.get(n.layer);
+    const b = bands.get(n.planeKey);
     if (!b) continue;
     const lo = b.y0 + n.r + 8, hi = b.y1 - n.r - 8;
     if (n.y < lo) { n.y = lo; n.vy = 0; } else if (n.y > hi) { n.y = hi; n.vy = 0; }
@@ -549,15 +1126,25 @@ function blastForce(alpha) {
     }
   }
 }
-// In the layers view the layout is brought to rest before it is drawn, so nothing
-// moves on screen; the graph view keeps its live settling.
+// In the layers view small graphs settle synchronously before drawing; large graphs seed
+// deterministically and settle incrementally in budgeted <=8ms rAF chunks so the UI never freezes.
 function settle(alpha) {
-  if (state.layout === "surfaces") { sim.stop(); if (autoFit) fit(0); requestDraw(); return; }
+  if (state.layout === "surfaces") { sim.stop(); layerSettleLeft = 0; if (autoFit) fit(0); requestDraw(); return; }
   if (state.layout !== "layers") { sim.alpha(alpha).restart(); return; }
   sim.stop();
   sim.alpha(alpha);
-  for (let t = 0; t < 300 && sim.alpha() > 0.02; t++) sim.tick();
-  sim.alpha(0);
+  if (nodes.length <= 180) {
+    for (let t = 0; t < 300 && sim.alpha() > 0.02; t++) sim.tick();
+    sim.alpha(0);
+    layerSettleLeft = 0;
+  } else {
+    seedLayerGrid();
+    const t0 = performance.now();
+    let warm = 0;
+    while (warm < 4 && sim.alpha() > 0.03 && performance.now() - t0 < 6) { sim.tick(); warm++; }
+    layerSettleLeft = nodes.length > 1500 ? 18 : 36;
+  }
+  posVersion++;
   if (autoFit) fit(0);
   requestDraw();
 }
@@ -565,18 +1152,21 @@ function applyForces() {
   const layers = state.layout === "layers";
   const radial = !layers && !!state.sel;
   const big = nodes.length > 1500;
-  sim.alphaDecay(big ? 0.045 : 0.026);
+  const med = nodes.length > 400 || links.length > 1000;
+  sim.alphaDecay(big ? 0.08 : med ? 0.062 : 0.036);
   linkForce
     .distance((l) => 24 + l.source.r + l.target.r)
     .strength((l) => {
       const natural = 1 / Math.min(degree.get(l.source.key) || 1, degree.get(l.target.key) || 1);
       return natural * (layers ? 0.12 : radial ? 0.012 : 1);
     });
-  sim.force("charge", d3.forceManyBody().strength((n) => -(layers ? 26 : 46) - n.r * n.r * (layers ? 0.35 : 0.9)).distanceMax(900).theta(0.92));
-  sim.force("collide", d3.forceCollide((n) => n.r + (layers ? 5 : 4)).strength(0.85));
+  sim.force("charge", d3.forceManyBody().strength((n) => -(layers ? 24 : 46) - n.r * n.r * (layers ? 0.3 : 0.9)).distanceMax(big ? 560 : 900).theta(big ? 0.96 : 0.92));
+  const col = d3.forceCollide((n) => n.r + (layers ? 5 : 4)).strength(0.85);
+  if (med) col.iterations(1);
+  sim.force("collide", col);
   sim.force("x", d3.forceX(0).strength(layers ? 0.012 : 0.034));
   sim.force("y", layers
-    ? d3.forceY((n) => { const b = bands.get(n.layer); return b ? (b.y0 + b.y1) / 2 : 0; }).strength(0.4)
+    ? d3.forceY((n) => { const b = bands.get(n.planeKey); return b ? b.mid : 0; }).strength(0.4)
     : d3.forceY(0).strength(0.034));
   sim.force("cluster", layers ? null : clusterForce);
   sim.force("band", layers ? bandForce : null);
@@ -664,10 +1254,10 @@ function projectSelection() {
   for (let d = 1; d <= state.depth; d++) {
     sel.rings[d] = Math.max(sel.rings[d - 1] + (d === 1 ? 92 + root.r : 88), (perimeter[d] * 1.12) / (2 * Math.PI));
   }
+  sel.calloutSub = `blast radius: ${plural(state.depth, "hop")}`;
+  sel.calloutMeta = `${plural(sel.total, "module")} affected (${share(sel.total)})`;
   aimRings(sel, root);
 }
-// Give every affected node a place on the ring of its hop: hop 1 keeps the order the nodes
-// already have around the change, later hops sit next to the node they depend on.
 function aimRings(sel, root) {
   sel.aim = new Map();
   const angle = new Map();
@@ -695,7 +1285,6 @@ function aimRings(sel, root) {
       const overflow = placed[placed.length - 1] - placed[0] - (6.2832 - width(ring[0]));
       if (overflow > 0) spread = false;
       else {
-        // pull the whole fan back so that it stays centred on what the nodes asked for
         let drift = 0;
         ring.forEach((n, i) => { drift += placed[i] - wish.get(n.key); });
         drift /= ring.length;
@@ -715,42 +1304,113 @@ function aimRings(sel, root) {
   }
 }
 
-// ---------- canvas ----------
+// ---------- canvas & cached layout geometry ----------
 const canvas = document.getElementById("scene");
 const ctx = canvas.getContext("2d");
+const headEl = document.getElementById("head");
+const panelEl = document.getElementById("panel");
+const hintEl = document.getElementById("hint");
+const tip = document.getElementById("tip");
 let W = 0, H = 0, DPR = 1, tf = d3.zoomIdentity, autoFit = true, raf = 0;
+let rectsDirty = true;
+let cachedRects = { head: null, panel: null, hint: null };
+let cachedViewport = { x0: 28, y0: 120, x1: 800, y1: 600 };
+
+const isCompact = () => IS_EMBED || W <= 860;
+function invalidateLayoutRects() { rectsDirty = true; }
+function measureLayoutRects() {
+  if (!rectsDirty) return;
+  rectsDirty = false;
+  const hr = headEl.getBoundingClientRect();
+  const pr = panelEl.getBoundingClientRect();
+  const htr = hintEl ? hintEl.getBoundingClientRect() : { width: 0, height: 0, left: 0, right: 0, top: 0, bottom: 0 };
+  cachedRects = { head: hr, panel: pr, hint: htr };
+  const top = Math.max(8, hr.bottom + (isCompact() ? 8 : 14));
+  if (isCompact()) {
+    const y1 = Math.max(top + 48, pr.top - 10);
+    cachedViewport = { x0: 10, y0: top, x1: Math.max(120, W - 10), y1 };
+  } else {
+    cachedViewport = { x0: 28, y0: top, x1: Math.max(200, pr.left - 24), y1: Math.max(top + 80, H - 46) };
+  }
+}
+function viewport() {
+  measureLayoutRects();
+  return cachedViewport;
+}
 function resize() {
-  DPR = Math.min(2.5, window.devicePixelRatio || 1);
+  DPR = Math.min(2, window.devicePixelRatio || 1);
   W = window.innerWidth; H = window.innerHeight;
   canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  document.documentElement.dataset.compact = isCompact() ? "1" : "0";
+  invalidateLayoutRects();
   requestDraw();
 }
+
 let lite = false, lastFrame = 0, slowFrames = 0;
-function requestDraw() { if (!raf) raf = requestAnimationFrame(frame); }
+let simPausedOnHide = false;
+function blastRevealMs(sel) {
+  if (!sel) return 0;
+  return Math.max(1150, (sel.reached || 1) * STEP + 320);
+}
+function requestDraw() {
+  if (document.hidden) return;
+  if (!raf) raf = requestAnimationFrame(frame);
+}
 function frame(now) {
   raf = 0;
+  if (document.hidden) return;
   const gap = now - lastFrame;
   lastFrame = now;
   if (!lite && gap < 400) {
     slowFrames = gap > 48 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
     if (slowFrames > 40) lite = true;
   }
+
+  // Incremental budgeted settling for large 3D Layers graphs (<= 7.5ms/frame)
+  if (state.layout === "layers" && layerSettleLeft > 0) {
+    const t0 = performance.now();
+    while (layerSettleLeft > 0 && sim.alpha() > 0.03 && performance.now() - t0 < 7.5) {
+      sim.tick();
+      layerSettleLeft--;
+    }
+    posVersion++;
+    if (layerSettleLeft <= 0 || sim.alpha() <= 0.03) {
+      sim.alpha(0);
+      layerSettleLeft = 0;
+    }
+  }
+
   const is3d = state.layout === "layers" || state.layout === "surfaces";
   const turning = is3d && state.spin && !REDUCED;
-  // a slow frame still turns the stack; only the step after a pause is capped
   if (turning) state.yaw += (Math.min(gap, 400) / 1000) * 0.11;
+
   draw(now);
-  const surfAnimating = state.layout === "surfaces" && (state.surfSel || state.surfHover || SURF_SUMMARY.leaks > 0);
-  if (!REDUCED && (state.sel || state.violations || turning || surfAnimating)) requestDraw();
+
+  // Stop perpetual idle rAF burn once reveal animations and settling finish
+  const settlingLayers = state.layout === "layers" && layerSettleLeft > 0;
+  const blastRevealing = !REDUCED && state.layout !== "surfaces" && state.sel && (now - state.sel.t0) < blastRevealMs(state.sel);
+  const surfAnimating = !REDUCED && state.layout === "surfaces" && now < surfAnimUntil;
+  const violAnimating = !REDUCED && state.layout !== "surfaces" && state.violations && now < violationAnimUntil;
+  if (turning || settlingLayers || blastRevealing || surfAnimating || violAnimating) requestDraw();
 }
-function viewport() {
-  const panel = document.getElementById("panel").getBoundingClientRect();
-  const top = document.getElementById("head").getBoundingClientRect().bottom + 14;
-  const narrow = W <= 860;
-  return narrow
-    ? { x0: 12, y0: top, x1: W - 12, y1: Math.max(top + 160, panel.top - 12) }
-    : { x0: 28, y0: top, x1: panel.left - 28, y1: H - 52 };
-}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (state.layout === "graph" && sim.alpha() > sim.alphaMin()) {
+      simPausedOnHide = true;
+      sim.stop();
+    }
+  } else {
+    lastFrame = performance.now();
+    if (simPausedOnHide) {
+      simPausedOnHide = false;
+      if (state.layout === "graph") sim.restart();
+    }
+    requestDraw();
+  }
+});
+
 function fit(duration) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   if (state.layout === "surfaces") {
@@ -765,7 +1425,6 @@ function fit(duration) {
       y0 = Math.min(y0, n.y - n.r); y1 = Math.max(y1, n.y + n.r);
     }
     if (state.layout === "layers") {
-      // the stack turns, so fit the circle its planes sweep, not the planes as they stand now
       const reach = stage.radius * 1.1;
       const tall = stage.top * Math.cos(state.pitch) + stage.radius * Math.sin(state.pitch) * 1.05;
       x0 = -reach - 120; x1 = reach; y0 = -tall; y1 = tall;
@@ -815,7 +1474,7 @@ function dimmed(n) {
   return !sel.nodeDepth.has(n.key) && !sel.usesNodes.has(n.key);
 }
 
-// 3D perspective projector: yaw, pitch, optional roll + perspective division returning [px, py, scale, depth].
+// 3D perspective projector
 function projector3D(st) {
   const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
   const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
@@ -840,11 +1499,31 @@ function place() {
   const project = projector();
   for (const n of nodes) {
     if (n.x === undefined) { n.px = undefined; continue; }
-    const band = bands.get(n.layer);
+    const band = bands.get(n.planeKey);
+    if (!band) { n.px = undefined; continue; }
     const p = project(n.x, band.h, n.y - band.mid);
     n.px = p[0]; n.py = p[1]; n.pr = Math.max(1.3, n.r * p[2]); n.pz = p[3];
   }
 }
+
+// World-space frustum bounds for culling offscreen edges and nodes
+let visX0 = -Infinity, visX1 = Infinity, visY0 = -Infinity, visY1 = Infinity;
+function updateFrustum(k) {
+  const pad = 64 / k;
+  visX0 = (-tf.x) / k - pad;
+  visX1 = (W - tf.x) / k + pad;
+  visY0 = (-tf.y) / k - pad;
+  visY1 = (H - tf.y) / k + pad;
+}
+function nodeInView(x, y, r) {
+  return x + r >= visX0 && x - r <= visX1 && y + r >= visY0 && y - r <= visY1;
+}
+function segInView(ax, ay, bx, by) {
+  if ((ax < visX0 && bx < visX0) || (ax > visX1 && bx > visX1)) return false;
+  if ((ay < visY0 && by < visY0) || (ay > visY1 && by > visY1)) return false;
+  return true;
+}
+
 function draw(now) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.clearRect(0, 0, W, H);
@@ -852,15 +1531,18 @@ function draw(now) {
   if (!nodes.length) return;
   place();
   const k = tf.k, sel = state.sel;
+  updateFrustum(k);
   const elapsed = sel ? Math.max(0, now - sel.t0) : 0;
-  const shown = sel ? (REDUCED ? 99 : elapsed / STEP) : 0;   // hops revealed so far (fractional)
+  const revealMs = blastRevealMs(sel);
+  const animatingBlast = !REDUCED && sel && elapsed < revealMs;
+  const shown = sel ? (REDUCED ? 99 : elapsed / STEP) : 0;
   ctx.save();
   ctx.translate(tf.x, tf.y); ctx.scale(k, k);
   if (state.layout === "layers") drawPlanes(k);
   else if (!lite || sim.alpha() < 0.06) drawHulls(k);
   else hullLabels = [];
-  drawLinks(now, k, sel, shown);
-  if (sel) drawRings(now, k, sel, shown, elapsed);
+  drawLinks(now, k, sel, shown, animatingBlast);
+  if (sel) drawRings(now, k, sel, shown, elapsed, animatingBlast);
   drawNodes(k, sel, shown);
   ctx.restore();
   drawLabels(k, sel, shown);
@@ -872,7 +1554,6 @@ function surfActiveSet() {
   const focusId = state.surfSel || (state.surfHover && state.surfHover.id) || null;
   if (!focusId) return null;
   const active = new Set([focusId]);
-  // Collect 2-hop cross-surface path (Frontend -> Backend -> Data)
   const first = surfAdj.get(focusId) || [];
   for (const e of first) {
     active.add(e.other.id);
@@ -896,6 +1577,7 @@ function surfVisibleNode(n) {
 }
 function drawSurfaces(now) {
   const k = tf.k;
+  updateFrustum(k);
   const project = projector3D(surfStage);
   for (const n of surfNodes) {
     const p = project(n.x, n.h, n.z);
@@ -913,21 +1595,27 @@ function drawSurfaces(now) {
 function drawSurfacePlanes(k, project) {
   const hw = surfStage.width / 2, hd = surfStage.depth / 2;
   const cornerCoords = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
-  // Subtle vertical pillar lines at the 4 corners connecting Data -> Backend -> Frontend
+  // Batched vertical pillar lines
   ctx.save();
   ctx.lineWidth = 0.85 / k;
-  ctx.strokeStyle = "rgba(148,163,184,0.18)";
+  ctx.strokeStyle = TC.pillar;
   ctx.setLineDash([4 / k, 6 / k]);
+  ctx.beginPath();
   for (const [cx, cz] of cornerCoords) {
     const bot = project(cx, -surfStage.gap, cz);
     const top = project(cx, surfStage.gap, cz);
-    seg(bot[0], bot[1], top[0], top[1]);
+    ctx.moveTo(bot[0], bot[1]); ctx.lineTo(top[0], top[1]);
   }
+  ctx.stroke();
   ctx.setLineDash([]);
   ctx.restore();
 
-  const leftScores = cornerCoords.map(([x, z]) => x * Math.cos(state.yaw) - z * Math.sin(state.yaw));
-  const named = leftScores.indexOf(Math.min(...leftScores));
+  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+  let named = 0, minScore = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const s = cornerCoords[i][0] * cy - cornerCoords[i][1] * sy;
+    if (s < minScore) { minScore = s; named = i; }
+  }
   ctx.lineJoin = "round";
   for (const plane of surfPlanes) {
     const style = SURF_COLORS[plane.key];
@@ -936,26 +1624,29 @@ function drawSurfacePlanes(k, project) {
     ctx.moveTo(corners[0][0], corners[0][1]);
     for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
     ctx.closePath();
-    // Translucent glass gradient for crisp depth
     const grad = ctx.createLinearGradient(corners[0][0], corners[0][1], corners[2][0], corners[2][1]);
     grad.addColorStop(0, style.plane);
-    grad.addColorStop(1, "rgba(7,11,22,0.18)");
+    grad.addColorStop(1, TC.surfPlaneStop1);
     ctx.fillStyle = grad;
     ctx.fill();
-    // Perspective grid lines (both X and Z)
-    ctx.lineWidth = 0.65 / k;
-    ctx.strokeStyle = style.grid;
+
+    // Batched perspective grid lines
+    ctx.beginPath();
     for (let i = 1; i < 6; i++) {
       const gx = -hw + (surfStage.width * i) / 6;
       const a = project(gx, plane.h, -hd), b = project(gx, plane.h, hd);
-      seg(a[0], a[1], b[0], b[1]);
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
     }
     for (let j = 1; j < 4; j++) {
       const gz = -hd + (surfStage.depth * j) / 4;
       const a = project(-hw, plane.h, gz), b = project(hw, plane.h, gz);
-      seg(a[0], a[1], b[0], b[1]);
+      ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
     }
-    // Crisp luminous outer edge
+    ctx.lineWidth = 0.65 / k;
+    ctx.strokeStyle = style.grid;
+    ctx.stroke();
+
+    // Crisp outer rim
     ctx.beginPath();
     ctx.moveTo(corners[0][0], corners[0][1]);
     for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
@@ -967,13 +1658,13 @@ function drawSurfacePlanes(k, project) {
   }
 }
 function drawSurfaceLinks(now, k, project, active) {
-  // 1. Cross-surface 3D quadratic Bezier arcs (Frontend -> Backend -> Data)
+  const showPulse = !REDUCED && now < surfAnimUntil;
+  const invSqrtK = 1 / Math.sqrt(k);
   surfLinks.forEach((l, idx) => {
     if (!surfVisibleNode(l.from) && !surfVisibleNode(l.to)) return;
     const isHot = !active || (active.has(l.from.id) && active.has(l.to.id));
     const isLeak = l.status === "leak";
     const a = l.from, b = l.to;
-    // Compute 3D curved control point with graceful outward bow
     const mx = (a.x + b.x) * 0.5, mh = (a.h + b.h) * 0.5, mz = (a.z + b.z) * 0.5;
     const horiz = Math.hypot(b.x - a.x, b.z - a.z);
     const bow = Math.min(62, 20 + horiz * 0.14);
@@ -987,106 +1678,111 @@ function drawSurfaceLinks(now, k, project, active) {
     ctx.quadraticCurveTo(pm[0], pm[1], p1[0], p1[1]);
     if (isLeak) {
       ctx.strokeStyle = rgba(C.red, isHot ? 0.94 : 0.28);
-      ctx.lineWidth = (isHot ? 2.4 : 1.3) / Math.sqrt(k);
+      ctx.lineWidth = (isHot ? 2.4 : 1.3) * invSqrtK;
       ctx.setLineDash([7 / k, 5 / k]);
-      ctx.lineDashOffset = REDUCED ? 0 : -(now / 45) / k;
+      ctx.lineDashOffset = showPulse ? -(now / 45) / k : 0;
       ctx.stroke();
       ctx.setLineDash([]); ctx.lineDashOffset = 0;
     } else {
       const baseColor = l.kind === "be-da" ? C.green : C.sky;
-      ctx.strokeStyle = rgba(baseColor, isHot ? (active ? 0.92 : 0.58) : 0.12);
-      ctx.lineWidth = (isHot && active ? 2.3 : 1.35) / Math.sqrt(k);
+      ctx.strokeStyle = rgba(baseColor, isHot ? (active ? 0.92 : 0.62) : 0.14);
+      ctx.lineWidth = (isHot && active ? 2.3 : 1.35) * invSqrtK;
       ctx.stroke();
     }
-    // Animated flow pulse along active arcs
-    if (!REDUCED && isHot && (active || isLeak)) {
+    if (showPulse && isHot && (active || isLeak)) {
       const t = ((now / 1600) + idx * 0.29) % 1;
       const omt = 1 - t;
       const dx = omt * omt * p0[0] + 2 * omt * t * pm[0] + t * t * p1[0];
       const dy = omt * omt * p0[1] + 2 * omt * t * pm[1] + t * t * p1[1];
-      ctx.fillStyle = isLeak ? "#fecaca" : (l.kind === "be-da" ? "#a7f3d0" : "#e0f2fe");
-      dot(dx, dy, 2.2 / Math.sqrt(k));
+      ctx.fillStyle = isLeak ? TC.surfPulseLeak : (l.kind === "be-da" ? TC.surfPulseData : TC.surfPulseApi);
+      dot(dx, dy, 2.2 * invSqrtK);
     }
   });
 
-  // 2. SURF001 orphan indicator: short translucent red dashed drop stub below unmatched frontend calls
+  // Batched SURF001 orphan drop stubs + X marks
   const dropH = surfStage.gap * 0.34;
-  ctx.lineWidth = 1.15 / Math.sqrt(k);
-  ctx.setLineDash([3.5 / k, 4.5 / k]);
+  const cr = 2.4 * invSqrtK;
+  const hotStubs = [], coldStubs = [];
   for (const n of surfNodes) {
     if (n.plane !== "frontend" || !n.orphan || !surfVisibleNode(n)) continue;
-    const isHot = !active || active.has(n.id);
     const tip = project(n.x, n.h - dropH, n.z);
-    ctx.strokeStyle = rgba(C.red, isHot ? 0.52 : 0.12);
-    seg(n.px, n.py, tip[0], tip[1]);
-    ctx.setLineDash([]);
-    const cr = 2.4 / Math.sqrt(k);
-    ctx.strokeStyle = rgba(C.red, isHot ? 0.72 : 0.16);
-    seg(tip[0] - cr, tip[1] - cr, tip[0] + cr, tip[1] + cr);
-    seg(tip[0] - cr, tip[1] + cr, tip[0] + cr, tip[1] - cr);
-    ctx.setLineDash([3.5 / k, 4.5 / k]);
+    ((!active || active.has(n.id)) ? hotStubs : coldStubs).push([n.px, n.py, tip[0], tip[1]]);
   }
-  ctx.setLineDash([]);
+  const drawStubBatch = (list, stubAlpha, xAlpha) => {
+    if (!list.length) return;
+    ctx.lineWidth = 1.15 * invSqrtK;
+    ctx.setLineDash([3.5 / k, 4.5 / k]);
+    ctx.strokeStyle = rgba(C.red, stubAlpha);
+    ctx.beginPath();
+    for (const [x0, y0, x1, y1] of list) { ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = rgba(C.red, xAlpha);
+    ctx.beginPath();
+    for (const [, , tx, ty] of list) {
+      ctx.moveTo(tx - cr, ty - cr); ctx.lineTo(tx + cr, ty + cr);
+      ctx.moveTo(tx - cr, ty + cr); ctx.lineTo(tx + cr, ty - cr);
+    }
+    ctx.stroke();
+  };
+  drawStubBatch(coldStubs, 0.14, 0.18);
+  drawStubBatch(hotStubs, 0.56, 0.78);
 }
 function drawSurfaceNodes(now, k, project, active) {
-  // Painter's algorithm Z-sort: farthest camera depth first
-  const ordered = surfNodes.slice().sort((a, b) => b.pz - a.pz);
-  const pulse = REDUCED ? 0.5 : (0.5 + 0.5 * Math.sin(now / 380));
-  for (const n of ordered) {
-    if (!surfVisibleNode(n)) continue;
+  surfNodesByZ.sort((a, b) => b.pz - a.pz);
+  const pulse = (!REDUCED && now < surfAnimUntil) ? (0.5 + 0.5 * Math.sin(now / 380)) : 0.45;
+  const invSqrtK = 1 / Math.sqrt(k);
+  for (const n of surfNodesByZ) {
+    if (!surfVisibleNode(n) || !nodeInView(n.px, n.py, n.pr + 12)) continue;
     const isSel = state.surfSel === n.id;
     const isHover = state.surfHover && state.surfHover.id === n.id;
     const isHot = !active || active.has(n.id);
     const isIssue = !!(n.orphan || n.leak);
     const style = SURF_COLORS[n.plane];
-    const alpha = isHot ? 1 : 0.22;
+    ctx.globalAlpha = isHot ? 1 : 0.22;
 
-    ctx.globalAlpha = alpha;
-    // Soft grounded shadow ellipse on the glass plane
-    ctx.fillStyle = "rgba(4,8,18,0.42)";
+    // Grounded shadow ellipse
+    ctx.fillStyle = TC.surfShadow;
     ctx.beginPath();
     ctx.ellipse(n.px, n.py + n.pr * 0.45, n.pr * 0.95, n.pr * 0.48, 0, 0, 6.2832);
     ctx.fill();
 
-    // Red glow halo for SURF001 orphans & SURF003 leaks
     if (isIssue && isHot) {
-      const haloR = n.pr * (isSel ? 3.2 : 2.35 + pulse * 0.35);
+      const haloR = n.pr * (isSel ? 3.2 : 2.25 + pulse * 0.3);
       const halo = ctx.createRadialGradient(n.px, n.py, n.pr * 0.3, n.px, n.py, haloR);
-      halo.addColorStop(0, rgba(C.red, isSel ? 0.58 : 0.38));
+      halo.addColorStop(0, rgba(C.red, isSel ? 0.52 : 0.32));
       halo.addColorStop(1, rgba(C.red, 0));
       ctx.fillStyle = halo;
       ctx.beginPath(); ctx.arc(n.px, n.py, haloR, 0, 6.2832); ctx.fill();
     }
     if (isSel) {
       const halo = ctx.createRadialGradient(n.px, n.py, n.pr * 0.4, n.px, n.py, n.pr * 3.4 + 14);
-      halo.addColorStop(0, rgba(isIssue ? C.red : C.amber, 0.55));
+      halo.addColorStop(0, rgba(isIssue ? C.red : C.amber, 0.48));
       halo.addColorStop(1, rgba(isIssue ? C.red : C.amber, 0));
       ctx.fillStyle = halo;
       ctx.beginPath(); ctx.arc(n.px, n.py, n.pr * 3.4 + 14, 0, 6.2832); ctx.fill();
     }
 
-    // Main node disc
     ctx.beginPath();
     ctx.arc(n.px, n.py, isSel ? n.pr + 2.5 : n.pr, 0, 6.2832);
-    ctx.fillStyle = isSel ? (isIssue ? "#fca5a5" : C.core) : (isIssue ? "#3b0d17" : style.fill);
+    ctx.fillStyle = isSel ? (isIssue ? TC.surfIssueSelFill : C.core) : (isIssue ? TC.surfIssueFill : style.fill);
     ctx.fill();
-    ctx.lineWidth = (isSel ? 2.4 : isIssue ? 2.1 : 1.75) / Math.sqrt(k);
-    ctx.strokeStyle = isSel ? "#ffffff" : (isIssue ? C.red : style.stroke);
+    ctx.lineWidth = (isSel ? 2.4 : isIssue ? 2.1 : 1.75) * invSqrtK;
+    ctx.strokeStyle = isSel ? TC.selStroke : (isIssue ? C.red : style.stroke);
     ctx.stroke();
 
-    // Schema/model definitions carry a crisp inner ring on Data Access plane
     if (n.plane === "data" && n.role === "definition" && !isSel) {
       ctx.beginPath();
       ctx.arc(n.px, n.py, Math.max(1.5, n.pr - 2.8), 0, 6.2832);
-      ctx.lineWidth = 0.9 / Math.sqrt(k);
-      ctx.strokeStyle = isIssue ? "#fca5a5" : style.light;
+      ctx.lineWidth = 0.9 * invSqrtK;
+      ctx.strokeStyle = isIssue ? TC.surfIssueRing : style.light;
       ctx.stroke();
     }
 
     if (isHover) {
       ctx.beginPath();
       ctx.arc(n.px, n.py, n.pr + 4.5 / k, 0, 6.2832);
-      ctx.strokeStyle = "#ffffff";
+      ctx.strokeStyle = TC.hoverStroke;
       ctx.lineWidth = 1.5 / k;
       ctx.stroke();
     }
@@ -1094,274 +1790,368 @@ function drawSurfaceNodes(now, k, project, active) {
   ctx.globalAlpha = 1;
 }
 function drawSurfaceLabels(k, active) {
+  measureLayoutRects();
   const placed = [];
-  for (const id of ["head", "panel", "hint"]) {
-    const elNode = document.getElementById(id);
-    if (!elNode) continue;
-    const box = elNode.getBoundingClientRect();
-    if (box.width > 0 && box.height > 0) placed.push({ x0: box.left, x1: box.right, y0: box.top, y1: box.bottom });
+  for (const box of [cachedRects.head, cachedRects.panel, cachedRects.hint]) {
+    if (box && box.width > 0 && box.height > 0) placed.push({ x0: box.left, x1: box.right, y0: box.top, y1: box.bottom });
   }
-  // 1. Plane side titles at farthest-left corner (collision-spaced cleanly)
   ctx.textAlign = "right";
   const rows = surfPlanes.filter((p) => p.label)
     .map((plane) => ({ plane, want: tf.applyY(plane.label[1]) + 4 })).sort((a, b) => a.want - b.want);
   let prevY = -Infinity, drift = 0;
   for (const row of rows) { row.y = Math.max(row.want, prevY + 42); prevY = row.y; drift += row.y - row.want; }
   drift /= rows.length || 1;
-  const v = viewport();
+  const v = cachedViewport;
   for (const { plane, y: spread } of rows) {
     const style = SURF_COLORS[plane.key];
     const rawX = tf.applyX(plane.label[0]) - 14;
     const x = Math.max(152, Math.min(v.x1 - 24, rawX));
-    const y = Math.max(v.y0 + 14, Math.min(v.y1 - 22, spread - drift));
+    const y = Math.max(v.y0 + 16, Math.min(v.y1 - 22, spread - drift));
     ctx.font = `600 12px ${MONO}`;
-    const title = style.title.split("").join("\u200a");
-    ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(7,11,22,0.9)"; ctx.lineJoin = "round";
-    ctx.strokeText(title, x, y);
+    ctx.lineWidth = 3.5; ctx.strokeStyle = TC.labelHalo; ctx.lineJoin = "round";
+    ctx.strokeText(plane.titleSpaced, x, y);
     ctx.fillStyle = style.light;
-    ctx.fillText(title, x, y);
-    const noun = plane.key === "frontend" ? "call" : plane.key === "backend" ? "route" : "table";
-    const sub = plane.issues > 0
-      ? `${plural(plane.total, noun)} / ${fmt(plane.issues)} ${plane.issueTag}`
-      : plural(plane.total, noun);
+    ctx.fillText(plane.titleSpaced, x, y);
     ctx.font = `11px ${MONO}`;
-    ctx.strokeText(sub, x, y + 16);
-    ctx.fillStyle = plane.issues > 0 ? "#fca5a5" : "rgba(148,163,184,0.92)";
-    ctx.fillText(sub, x, y + 16);
+    ctx.strokeText(plane.subText, x, y + 16);
+    ctx.fillStyle = plane.issues > 0 ? TC.surfPlaneSubIssue : TC.surfPlaneSub;
+    ctx.fillText(plane.subText, x, y + 16);
     placed.push({ x0: x - 165, x1: x + 6, y0: y - 14, y1: y + 22 });
   }
   ctx.textAlign = "left";
 
-  // 2. Culled node labels (hovered -> selected + hops -> top issues -> top landmarks per plane)
   const tryLabel = (n, color, size) => {
     if (!surfVisibleNode(n)) return false;
     const sx = tf.applyX(n.px), sy = tf.applyY(n.py), r = n.pr * k;
     if (sx < 10 || sx > v.x1 - 12 || sy < v.y0 + 4 || sy > v.y1 - 4) return false;
     ctx.font = `${size}px ${MONO}`;
-    const text = n.label.length > 30 ? n.label.slice(0, 28) + "…" : n.label;
+    const text = n.label.length > 30 ? n.label.slice(0, 28) + "\u2026" : n.label;
     const width = ctx.measureText(text).width;
     const padX = 5, padY = 2.5;
     const box = { x0: sx + r + 6, y0: sy - size * 0.72 - padY, x1: sx + r + 6 + width + padX * 2, y1: sy + size * 0.48 + padY };
-    if (box.x1 > v.x1 - 6) return false;
+    if (box.x1 > v.x1 - 6 || box.y0 < v.y0 + 2 || box.y1 > v.y1 - 2) return false;
     for (const p of placed) {
       if (box.x0 < p.x1 + 8 && box.x1 > p.x0 - 8 && box.y0 < p.y1 + 5 && box.y1 > p.y0 - 5) return false;
     }
     placed.push(box);
     ctx.beginPath();
     ctx.roundRect(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0, 4);
-    ctx.fillStyle = "rgba(7,11,22,0.78)";
+    ctx.fillStyle = TC.surfLabelBg;
     ctx.fill();
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = TC.surfLabelBorder;
+    ctx.stroke();
     ctx.fillStyle = color;
     ctx.fillText(text, box.x0 + padX, sy + size * 0.32);
     return true;
   };
 
-  if (state.surfHover) tryLabel(state.surfHover, "#ffffff", 12);
+  if (state.surfHover && !tipVisible) tryLabel(state.surfHover, TC.surfLabelHover, 12);
   if (state.surfSel) {
     const sn = surfById.get(state.surfSel);
     if (sn) {
-      if (sn !== state.surfHover) tryLabel(sn, "#ffffff", 12);
+      if (sn !== state.surfHover || !tipVisible) tryLabel(sn, TC.surfLabelHover, 12);
       for (const e of (surfAdj.get(sn.id) || []).slice(0, 14)) {
-        tryLabel(e.other, e.other.orphan || e.other.leak ? "#fecaca" : SURF_COLORS[e.other.plane].light, 11);
+        tryLabel(e.other, e.other.orphan || e.other.leak ? TC.surfLabelIssue : SURF_COLORS[e.other.plane].light, 11);
       }
     }
   }
-  const budgetPerPlane = k > 1.35 ? 12 : 7;
+  const budgetPerPlane = isCompact() ? 5 : (k > 1.35 ? 12 : 7);
   for (const plane of surfPlanes) {
     const style = SURF_COLORS[plane.key];
-    const ranked = plane.nodes.slice().sort((a, b) =>
-      ((b.orphan || b.leak) ? 1 : 0) - ((a.orphan || a.leak) ? 1 : 0)
-      || b.deg - a.deg
-      || (b.count || 1) - (a.count || 1)
-      || a.pz - b.pz
-    );
     let shownCount = 0;
-    for (const n of ranked) {
+    for (const n of plane.rankedNodes) {
       if (shownCount >= budgetPerPlane) break;
       if (active && !active.has(n.id)) continue;
       if (n.id === state.surfSel || n === state.surfHover) continue;
-      const col = (n.orphan || n.leak) ? "#fecaca" : style.light;
+      const col = (n.orphan || n.leak) ? TC.surfLabelIssue : style.light;
       if (tryLabel(n, col, 10.5)) shownCount++;
     }
   }
 }
 
+function planeStyleOf(plane) {
+  if (plane.isTest) {
+    return { fill: TC.layerTestFill, stroke: TC.layerTestStroke, grid: TC.layerTestGrid, title: TC.planeTitleTest };
+  }
+  if (plane.isCore) {
+    return { fill: TC.layerCoreFill, stroke: TC.layerCoreStroke, grid: TC.layerCoreGrid, title: TC.planeTitleCore };
+  }
+  if (planeGroupedByPackage && plane.colorIdx >= 0) {
+    const hex = PACKAGE_COLORS[plane.colorIdx % PACKAGE_COLORS.length];
+    return {
+      fill: rgba(hex, activeThemeName === "light" ? 0.065 : 0.085),
+      stroke: rgba(hex, activeThemeName === "light" ? 0.50 : 0.62),
+      grid: rgba(hex, activeThemeName === "light" ? 0.14 : 0.15),
+      title: hex,
+    };
+  }
+  return { fill: TC.layerPlaneFill, stroke: TC.layerPlaneStroke, grid: TC.layerPlaneGrid, title: TC.planeTitle };
+}
+
 function drawPlanes(k) {
   const project = projector();
   const hw = stage.width / 2, hd = stage.depth / 2;
-  const planes = [...bands.values()].sort((x, y) => x.h - y.h);     // lowest first, so upper planes lie over it
+  const cornerCoords = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
+  const planes = [...bands.values()].sort((x, y) => x.h - y.h);
   if (planes.length >= 2) {
     const loH = planes[0].h, hiH = planes[planes.length - 1].h;
     ctx.save();
     ctx.lineWidth = 0.75 / k;
-    ctx.strokeStyle = "rgba(148,163,184,0.14)";
+    ctx.strokeStyle = TC.layerPillar;
     ctx.setLineDash([4 / k, 6 / k]);
-    for (const [cx, cz] of [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]) {
+    ctx.beginPath();
+    for (const [cx, cz] of cornerCoords) {
       const bot = project(cx, loH, cz), top = project(cx, hiH, cz);
-      seg(bot[0], bot[1], top[0], top[1]);
+      ctx.moveTo(bot[0], bot[1]); ctx.lineTo(top[0], top[1]);
     }
+    ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
   }
-  // names sit on the corner farthest to the left, the same corner on every plane so that they keep the order of the stack
-  const left = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([x, z]) => x * Math.cos(state.yaw) - z * Math.sin(state.yaw));
-  const named = left.indexOf(Math.min(...left));
+  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+  let named = 0, minScore = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const s = cornerCoords[i][0] * cy - cornerCoords[i][1] * sy;
+    if (s < minScore) { minScore = s; named = i; }
+  }
   ctx.lineJoin = "round";
   for (const plane of planes) {
-    const corners = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([x, z]) => project(x, plane.h, z));
-    const core = plane.name === "domain";
+    const corners = cornerCoords.map(([x, z]) => project(x, plane.h, z));
+    const ps = planeStyleOf(plane);
     ctx.beginPath();
     ctx.moveTo(corners[0][0], corners[0][1]);
     for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
     ctx.closePath();
-    ctx.fillStyle = core ? "rgba(52,211,153,0.13)" : "rgba(56,189,248,0.075)";
+    ctx.fillStyle = ps.fill;
     ctx.fill();
-    ctx.lineWidth = (core ? 1.8 : 1.25) / k;
-    ctx.strokeStyle = core ? "rgba(52,211,153,0.9)" : "rgba(125,211,252,0.52)";
+    ctx.lineWidth = (plane.isCore ? 1.8 : 1.25) / k;
+    ctx.strokeStyle = ps.stroke;
     ctx.stroke();
-    // perspective ribs & cross-grid across each glass plane
-    ctx.lineWidth = 0.6 / k;
-    ctx.strokeStyle = core ? "rgba(52,211,153,0.22)" : "rgba(125,211,252,0.13)";
+
+    // Batched perspective cross-grid
+    ctx.beginPath();
     for (let i = 1; i < 6; i++) {
       const x = -hw + (stage.width * i) / 6;
       const from = project(x, plane.h, -hd), to = project(x, plane.h, hd);
-      seg(from[0], from[1], to[0], to[1]);
+      ctx.moveTo(from[0], from[1]); ctx.lineTo(to[0], to[1]);
     }
     for (let j = 1; j < 4; j++) {
       const z = -hd + (stage.depth * j) / 4;
       const from = project(-hw, plane.h, z), to = project(hw, plane.h, z);
-      seg(from[0], from[1], to[0], to[1]);
+      ctx.moveTo(from[0], from[1]); ctx.lineTo(to[0], to[1]);
     }
+    ctx.lineWidth = 0.6 / k;
+    ctx.strokeStyle = ps.grid;
+    ctx.stroke();
     plane.label = [corners[named][0], corners[named][1]];
   }
 }
 
+// Cached convex hulls: recomputed ONLY when node positions or selection change
 let hullLabels = [];
+let hullCache = [];
+let hullCacheVersion = -1;
+let hullCacheSelKey = "";
 function drawHulls(k) {
-  hullLabels = [];
-  const groups = new Map();
-  const torn = new Set();
   const sel = state.sel;
-  for (const n of nodes) {
-    if (n.type !== "m" || n.px === undefined) continue;
-    if (sel && sel.nodeDepth.has(n.key)) { torn.add(n.pkg); continue; }
-    let g = groups.get(n.pkg);
-    if (!g) { g = []; groups.set(n.pkg, g); }
-    g.push(n);
+  const selKey = sel ? sel.key : "";
+  if (hullCacheVersion !== posVersion || hullCacheSelKey !== selKey) {
+    hullCacheVersion = posVersion;
+    hullCacheSelKey = selKey;
+    hullCache = [];
+    const groups = new Map();
+    const torn = new Set();
+    for (const n of nodes) {
+      if (n.type !== "m" || n.px === undefined) continue;
+      if (sel && sel.nodeDepth.has(n.key)) { torn.add(n.pkg); continue; }
+      let g = groups.get(n.pkg);
+      if (!g) { g = []; groups.set(n.pkg, g); }
+      g.push(n);
+    }
+    for (const key of torn) groups.delete(key);
+    if (groups.size + torn.size >= 2 && groups.size <= 90) {
+      for (const [key, members] of groups) {
+        const pts = [];
+        for (const n of members) {
+          const pad = n.pr + 13;
+          for (let a = 0; a < 8; a++) {
+            const ang = a * 0.7854;
+            pts.push([n.px + Math.cos(ang) * pad, n.py + Math.sin(ang) * pad]);
+          }
+        }
+        const hull = d3.polygonHull(pts);
+        if (!hull) continue;
+        let top = Infinity, cx = 0, minX = Infinity, maxX = -Infinity;
+        for (const p of hull) {
+          if (p[1] < top) top = p[1];
+          if (p[0] < minX) minX = p[0];
+          if (p[0] > maxX) maxX = p[0];
+          cx += p[0];
+        }
+        hullCache.push({
+          hull, top, cx: cx / hull.length, spanW: maxX - minX,
+          size: members.length, key, text: key.split("/").slice(-2).join("/"),
+        });
+      }
+    }
   }
-  for (const key of torn) groups.delete(key);
-  if (groups.size + torn.size < 2 || groups.size > 90) return;
+  hullLabels = [];
+  if (!hullCache.length) return;
   ctx.lineWidth = 1 / k;
   ctx.lineJoin = "round";
-  for (const [key, members] of groups) {
-    const pts = [];
-    for (const n of members) {
-      const pad = n.pr + 13;
-      for (let a = 0; a < 10; a++) pts.push([n.px + Math.cos(a * 0.62832) * pad, n.py + Math.sin(a * 0.62832) * pad]);
-    }
-    const hull = d3.polygonHull(pts);
-    if (!hull) continue;
-    ctx.beginPath();
-    ctx.moveTo(hull[0][0], hull[0][1]);
-    for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i][0], hull[i][1]);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(56,189,248,0.05)"; ctx.fill();
-    ctx.strokeStyle = "rgba(125,211,252,0.26)"; ctx.stroke();
-    let top = Infinity, cx = 0;
-    for (const p of hull) { if (p[1] < top) top = p[1]; cx += p[0]; }
-    const width = (d3.max(hull, (p) => p[0]) - d3.min(hull, (p) => p[0])) * k;
-    if (width > 90 && key !== ".") hullLabels.push({ x: cx / hull.length, y: top, size: members.length, text: key.split("/").slice(-2).join("/") });
-  }
-}
-
-function seg(x0, y0, x1, y1) { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); }
-function arcSeg(a, b, bow) {
-  if (!bow) { seg(a.px, a.py, b.px, b.py); return; }
-  const mx = (a.px + b.px) * 0.5, my = (a.py + b.py) * 0.5;
-  const dx = b.px - a.px, dy = b.py - a.py, len = Math.hypot(dx, dy) || 1;
-  const nx = -dy / len, ny = dx / len;
+  ctx.fillStyle = TC.hullFill;
+  ctx.strokeStyle = TC.hullStroke;
   ctx.beginPath();
-  ctx.moveTo(a.px, a.py);
-  ctx.quadraticCurveTo(mx + nx * bow, my + ny * bow, b.px, b.py);
+  for (const h of hullCache) {
+    const pts = h.hull;
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    if (h.spanW * k > 90 && h.key !== ".") hullLabels.push({ x: h.cx, y: h.top, size: h.size, text: h.text });
+  }
+  ctx.fill();
   ctx.stroke();
 }
+
+function addArcSubpath(a, b, bow) {
+  ctx.moveTo(a.px, a.py);
+  if (!bow) { ctx.lineTo(b.px, b.py); return; }
+  const mx = (a.px + b.px) * 0.5, my = (a.py + b.py) * 0.5;
+  const dx = b.px - a.px, dy = b.py - a.py, len = Math.hypot(dx, dy) || 1;
+  ctx.quadraticCurveTo(mx - (dy / len) * bow, my + (dx / len) * bow, b.px, b.py);
+}
 function dot(x, y, r) { ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill(); }
-function drawLinks(now, k, sel, shown) {
+
+function drawLinks(now, k, sel, shown, animatingBlast) {
   const fade = sel ? 0.5 : 1;
   const hover = state.hover;
   const isLayers = state.layout === "layers";
-  const tiers = [
-    { test: (l) => l.w === 1, width: 0.9, alpha: 0.26 },
-    { test: (l) => l.w > 1 && l.w <= 5, width: 1.4, alpha: 0.40 },
-    { test: (l) => l.w > 5, width: 2.3, alpha: 0.58 },
+  const invSqrtK = 1 / Math.sqrt(k);
+  const dense = (links.length > 6000 ? 0.55 : 1) * (isLayers ? 0.52 : 1) * TC.linkAlphaBoost;
+  const tierSpec = [
+    { width: 0.9, alpha: 0.26 },
+    { width: 1.4, alpha: 0.40 },
+    { width: 2.3, alpha: 0.58 },
   ];
-  const dense = (links.length > 6000 ? 0.6 : 1) * (isLayers ? 0.55 : 1);
-  for (const tier of tiers) {
-    ctx.strokeStyle = rgba(C.blue, tier.alpha * fade * dense);
-    ctx.lineWidth = tier.width / Math.sqrt(k);
-    for (const l of links) {
-      if (!tier.test(l)) continue;
-      if (state.focus && (focusKeyOf(l.source) !== state.focus || focusKeyOf(l.target) !== state.focus)) continue;
-      const bow = isLayers && l.source.layer !== l.target.layer ? 16 : 0;
-      arcSeg(l.source, l.target, bow);
+  const focus = state.focus;
+
+  // Single batched stroke per link tier (3 draw calls total instead of thousands or dozens of full-canvas masks)
+  for (let ti = 0; ti < 3; ti++) {
+    const bucket = linksByTier[ti];
+    if (!bucket.length) continue;
+    const spec = tierSpec[ti];
+    ctx.strokeStyle = rgba(TC.linkEdge, Math.min(0.88, spec.alpha * fade * dense));
+    ctx.lineWidth = spec.width * invSqrtK;
+    ctx.beginPath();
+    let count = 0;
+    for (let idx = 0; idx < bucket.length; idx++) {
+      const l = bucket[idx], a = l.source, b = l.target;
+      if (a.px === undefined || b.px === undefined) continue;
+      if (!segInView(a.px, a.py, b.px, b.py)) continue;
+      if (focus && (focusKeyOf(a) !== focus || focusKeyOf(b) !== focus)) continue;
+      const bow = isLayers && a.planeKey !== b.planeKey ? 16 : 0;
+      addArcSubpath(a, b, bow);
+      count++;
     }
+    if (count > 0) ctx.stroke();
   }
+
   if (hover) {
-    ctx.strokeStyle = rgba(C.ice, 0.85); ctx.lineWidth = 1.5 / Math.sqrt(k);
-    for (const l of links) if (l.source === hover || l.target === hover) arcSeg(l.source, l.target, isLayers && l.source.layer !== l.target.layer ? 18 : 0);
+    ctx.strokeStyle = rgba(TC.linkHover, 0.88);
+    ctx.lineWidth = 1.5 * invSqrtK;
+    ctx.beginPath();
+    for (const l of links) {
+      if (l.source !== hover && l.target !== hover) continue;
+      if (l.source.px === undefined || l.target.px === undefined) continue;
+      addArcSubpath(l.source, l.target, isLayers && l.source.planeKey !== l.target.planeKey ? 18 : 0);
+    }
+    ctx.stroke();
   }
+
   if (sel) {
-    // what the selection uses: outgoing dependencies
-    ctx.strokeStyle = rgba(C.ice, 0.55); ctx.lineWidth = 1.2 / Math.sqrt(k);
+    // Outgoing dependencies (batched dashed path)
+    ctx.strokeStyle = rgba(TC.linkUses, 0.58);
+    ctx.lineWidth = 1.2 * invSqrtK;
     ctx.setLineDash([2 / k, 5 / k]);
-    for (const l of links) if (l.source.key === sel.key && !sel.wave.has(l.key)) seg(l.source.px, l.source.py, l.target.px, l.target.py);
+    ctx.beginPath();
+    for (const l of links) {
+      if (l.source.key !== sel.key || sel.wave.has(l.key)) continue;
+      if (l.source.px === undefined || l.target.px === undefined) continue;
+      ctx.moveTo(l.source.px, l.source.py); ctx.lineTo(l.target.px, l.target.py);
+    }
+    ctx.stroke();
     ctx.setLineDash([]);
-    // the wave: target was changed, source depends on it
+
+    // Blast wave edges (batched per hop depth)
     for (let d = sel.reached; d >= 1; d--) {
       const progress = Math.max(0, Math.min(1, shown - (d - 1)));
       if (progress <= 0) continue;
-      ctx.strokeStyle = d === 1 ? rgba(C.amber, 0.95) : rgba(C.amber2, Math.max(0.35, 0.72 - (d - 2) * 0.16));
-      ctx.lineWidth = (d === 1 ? 2.8 : 2.0) / Math.sqrt(k);
+      ctx.strokeStyle = d === 1 ? rgba(C.amber, 0.95) : rgba(C.amber2, Math.max(0.38, 0.74 - (d - 2) * 0.16));
+      ctx.lineWidth = (d === 1 ? 2.8 : 2.0) * invSqrtK;
+      ctx.beginPath();
       for (const l of links) {
         if (sel.wave.get(l.key) !== d) continue;
-        const tx = l.target.px, ty = l.target.py;
-        seg(tx, ty, tx + (l.source.px - tx) * progress, ty + (l.source.py - ty) * progress);
+        const a = l.source, b = l.target;
+        if (a.px === undefined || b.px === undefined) continue;
+        ctx.moveTo(b.px, b.py);
+        ctx.lineTo(b.px + (a.px - b.px) * progress, b.py + (a.py - b.py) * progress);
       }
+      ctx.stroke();
     }
-    if (!REDUCED && sel.wave.size) {
+
+    // Animated dots ONLY during the reveal window (no perpetual idle burn)
+    if (animatingBlast && sel.wave.size) {
       let drawn = 0;
-      ctx.fillStyle = C.core;
-      const size = 1.9 / Math.sqrt(k);
+      const limit = lite ? 90 : 400;
+      const size = 1.9 * invSqrtK;
+      ctx.fillStyle = TC.waveDot;
+      ctx.beginPath();
       for (const l of links) {
         const d = sel.wave.get(l.key);
         if (d === undefined || shown < d) continue;
-        if (++drawn > (lite ? 90 : 500)) break;
+        if (++drawn > limit) break;
         const phase = ((now / 1500) + (l.source.index * 0.37)) % 1;
-        dot(l.target.px + (l.source.px - l.target.px) * phase, l.target.py + (l.source.py - l.target.py) * phase, size);
+        const dx = l.target.px + (l.source.px - l.target.px) * phase;
+        const dy = l.target.py + (l.source.py - l.target.py) * phase;
+        ctx.moveTo(dx + size, dy);
+        ctx.arc(dx, dy, size, 0, 6.2832);
       }
+      ctx.fill();
     }
   }
+
   if (state.violations) {
-    ctx.strokeStyle = rgba(C.red, 0.95); ctx.lineWidth = 2.2 / Math.sqrt(k);
-    ctx.setLineDash([7 / k, 5 / k]); ctx.lineDashOffset = REDUCED ? 0 : -(now / 45) / k;
-    for (const l of links) if (l.bad) arcSeg(l.source, l.target, isLayers && l.source.layer !== l.target.layer ? 24 : 0);
-    ctx.setLineDash([]); ctx.lineDashOffset = 0;
-    ctx.fillStyle = C.red;
+    ctx.strokeStyle = rgba(C.red, 0.95);
+    ctx.lineWidth = 2.2 * invSqrtK;
+    ctx.setLineDash([7 / k, 5 / k]);
+    ctx.lineDashOffset = (!REDUCED && now < violationAnimUntil) ? -(now / 45) / k : 0;
+    ctx.beginPath();
     for (const l of links) {
-      if (!l.bad) continue;
+      if (!l.bad || l.source.px === undefined || l.target.px === undefined) continue;
+      addArcSubpath(l.source, l.target, isLayers && l.source.planeKey !== l.target.planeKey ? 24 : 0);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
+
+    ctx.fillStyle = C.red;
+    ctx.beginPath();
+    const size = 7 * invSqrtK;
+    for (const l of links) {
+      if (!l.bad || l.source.px === undefined || l.target.px === undefined) continue;
       const dx = l.target.px - l.source.px, dy = l.target.py - l.source.py, len = Math.hypot(dx, dy) || 1;
-      const ux = dx / len, uy = dy / len, tip = l.target.pr + 2, size = 7 / Math.sqrt(k);
+      const ux = dx / len, uy = dy / len, tip = l.target.pr + 2;
       const x = l.target.px - ux * tip, y = l.target.py - uy * tip;
-      ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x - ux * size - uy * size * 0.55, y - uy * size + ux * size * 0.55);
       ctx.lineTo(x - ux * size + uy * size * 0.55, y - uy * size - ux * size * 0.55);
-      ctx.closePath(); ctx.fill();
+      ctx.closePath();
     }
+    ctx.fill();
   }
 }
 
-function drawRings(now, k, sel, shown, elapsed) {
+function drawRings(now, k, sel, shown, elapsed, animatingBlast) {
   if (state.layout !== "graph") return;
   const root = nodeByKey.get(sel.key);
   if (!root) return;
@@ -1379,31 +2169,37 @@ function drawRings(now, k, sel, shown, elapsed) {
   const outer = sel.rings[Math.max(1, sel.reached)];
   if (!lite) {
     const glow = ctx.createRadialGradient(root.px, root.py, 0, root.px, root.py, outer);
-    glow.addColorStop(0, rgba(C.amber, 0.30)); glow.addColorStop(0.55, rgba(C.amber2, 0.09)); glow.addColorStop(1, rgba(C.amber2, 0));
+    glow.addColorStop(0, rgba(C.amber, activeThemeName === "light" ? 0.18 : 0.30));
+    glow.addColorStop(0.55, rgba(C.amber2, activeThemeName === "light" ? 0.06 : 0.09));
+    glow.addColorStop(1, rgba(C.amber2, 0));
     ctx.fillStyle = glow;
     ctx.beginPath(); ctx.arc(root.px, root.py, outer, 0, 6.2832); ctx.fill();
   }
-  if (!REDUCED && sel.total) {
-    const phase = (Math.max(0, elapsed) % 2600) / 2600;
+  if (animatingBlast && sel.total) {
+    const phase = Math.min(1, elapsed / Math.max(1, blastRevealMs(sel)));
     const pulseR = Math.max(0.5, root.pr + phase * (outer - root.pr));
     ctx.beginPath(); ctx.arc(root.px, root.py, pulseR, 0, 6.2832);
-    ctx.strokeStyle = rgba(C.core, (1 - phase) * 0.5); ctx.lineWidth = 1.6 / k; ctx.stroke();
+    ctx.strokeStyle = rgba(C.core, (1 - phase) * 0.55); ctx.lineWidth = 1.6 / k; ctx.stroke();
   }
 }
 
 function drawNodes(k, sel, shown) {
   const lw = 1.8 / Math.sqrt(k);
-  const plain = new Map();      // stroke colour -> nodes, to batch canvas calls
+  const plain = new Map();
   const faded = new Map();
   const hot1 = [], hot2 = [], uses = [];
   let root = null;
-  for (const n of nodes) {
+  for (let idx = 0; idx < nodes.length; idx++) {
+    const n = nodes[idx];
     if (n.px === undefined) continue;
     if (sel) {
       const d = sel.nodeDepth.get(n.key);
       if (d === 0) { root = n; continue; }
+      if (!nodeInView(n.px, n.py, n.pr + 4)) continue;
       if (d !== undefined && shown >= d) { (d === 1 ? hot1 : hot2).push(n); continue; }
       if (sel.usesNodes.has(n.key)) { uses.push(n); continue; }
+    } else if (!nodeInView(n.px, n.py, n.pr + 4)) {
+      continue;
     }
     const bucket = dimmed(n) ? faded : plain;
     const color = strokeOf(n);
@@ -1411,53 +2207,71 @@ function drawNodes(k, sel, shown) {
     if (!list) { list = []; bucket.set(color, list); }
     list.push(n);
   }
+  // Chunked batched node rendering: flush every 96 arcs per bucket to stay fast in Skia
+  const NODE_CHUNK = 96;
   const ring = (list, fill, stroke, width, alpha) => {
     if (!list.length) return;
     ctx.globalAlpha = alpha;
     if (fill) ctx.fillStyle = fill;
     if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; }
-    for (const n of list) {
-      ctx.beginPath(); ctx.arc(n.px, n.py, n.pr, 0, 6.2832);
+    let hasPkg = false;
+    for (let start = 0; start < list.length; start += NODE_CHUNK) {
+      const end = Math.min(list.length, start + NODE_CHUNK);
+      ctx.beginPath();
+      for (let i = start; i < end; i++) {
+        const n = list[i];
+        if (n.type === "p") hasPkg = true;
+        ctx.moveTo(n.px + n.pr, n.py);
+        ctx.arc(n.px, n.py, n.pr, 0, 6.2832);
+      }
       if (fill) ctx.fill();
       if (stroke) ctx.stroke();
     }
-    // closed packages carry an inner ring, so they never read as a single module
-    if (stroke) {
-      ctx.globalAlpha = alpha * 0.45; ctx.lineWidth = width * 0.7;
-      for (const n of list) {
+    if (stroke && hasPkg) {
+      ctx.globalAlpha = alpha * 0.45;
+      ctx.lineWidth = width * 0.7;
+      ctx.beginPath();
+      let pkgChunk = 0;
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
         if (n.type !== "p") continue;
-        ctx.beginPath(); ctx.arc(n.px, n.py, Math.max(1, n.pr - 3.5), 0, 6.2832); ctx.stroke();
+        const ir = Math.max(1, n.pr - 3.5);
+        ctx.moveTo(n.px + ir, n.py);
+        ctx.arc(n.px, n.py, ir, 0, 6.2832);
+        if (++pkgChunk >= NODE_CHUNK) { ctx.stroke(); ctx.beginPath(); pkgChunk = 0; }
       }
+      if (pkgChunk > 0) ctx.stroke();
     }
     ctx.globalAlpha = 1;
   };
-  for (const [color, list] of faded) ring(list, tint(color), color, lw, state.focus ? 0.16 : 0.5);
+  for (const [color, list] of faded) ring(list, tint(color), color, lw, state.focus ? 0.16 : 0.48);
   for (const [color, list] of plain) ring(list, tint(color), color, lw, 0.95);
   ring(uses, C.navy, C.ice, lw * 1.15, 1);
   ring(hot2, C.navy, C.amber2, lw * 1.3, 1);
-  ring(hot1, C.amber, null, 0, 1);
+  ring(hot1, TC.hot1Fill, activeThemeName === "light" ? C.amber2 : null, lw * 0.7, 1);
   if (root) {
     const halo = ctx.createRadialGradient(root.px, root.py, root.pr * 0.5, root.px, root.py, root.pr * 3 + 22);
-    halo.addColorStop(0, rgba(C.amber, 0.55)); halo.addColorStop(1, rgba(C.amber, 0));
+    halo.addColorStop(0, rgba(C.amber, 0.52)); halo.addColorStop(1, rgba(C.amber, 0));
     ctx.fillStyle = halo;
     ctx.beginPath(); ctx.arc(root.px, root.py, root.pr * 3 + 22, 0, 6.2832); ctx.fill();
     ctx.beginPath(); ctx.arc(root.px, root.py, root.pr + 3.5, 0, 6.2832);
-    ctx.fillStyle = C.core; ctx.fill();
-    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.4 / Math.sqrt(k); ctx.stroke();
+    ctx.fillStyle = TC.rootFill; ctx.fill();
+    ctx.strokeStyle = TC.selStroke; ctx.lineWidth = 2.4 / Math.sqrt(k); ctx.stroke();
   }
   if (state.hover && state.hover.px !== undefined) {
     const n = state.hover;
     ctx.beginPath(); ctx.arc(n.px, n.py, n.pr + 4 / k, 0, 6.2832);
-    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.4 / k; ctx.stroke();
+    ctx.strokeStyle = TC.hoverStroke; ctx.lineWidth = 1.4 / k; ctx.stroke();
   }
-  // module count inside a closed package
+  // Module count inside closed packages
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  for (const n of nodes) {
-    if (n.type !== "p" || n.pr * k < 11 || n.px === undefined) continue;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n.type !== "p" || n.pr * k < 11 || n.px === undefined || !nodeInView(n.px, n.py, n.pr)) continue;
     const d = sel ? sel.nodeDepth.get(n.key) : undefined;
     ctx.globalAlpha = dimmed(n) ? (state.focus ? 0.25 : 0.55) : 1;
-    ctx.font = `${Math.max(9, Math.min(13, n.pr * 0.62))}px ${MONO}`;
-    ctx.fillStyle = d === 1 && shown >= 1 ? C.navy : d === 0 ? C.navy : C.ice;
+    ctx.font = `600 ${Math.max(9, Math.min(13, n.pr * 0.62))}px ${MONO}`;
+    ctx.fillStyle = d === 1 && shown >= 1 ? TC.pkgCountHot : d === 0 ? TC.pkgCountRoot : TC.pkgCountNormal;
     ctx.fillText(String(n.count), n.px, n.py + 0.5);
   }
   ctx.globalAlpha = 1; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
@@ -1466,87 +2280,112 @@ function drawNodes(k, sel, shown) {
 function calloutBox(sel) {
   const root = sel && nodeByKey.get(sel.key);
   if (!root || root.px === undefined) return null;
-  const sx = tf.applyX(root.px), sy = tf.applyY(root.py);
   const v = viewport();
-  const right = sx + 250 < v.x1 + 20;
-  const down = state.layout === "layers" ? sy < (v.y0 + v.y1) / 2 : sy + 150 < H - 20;
-  const lx = right ? Math.min(sx + 86, W - 226) : Math.max(sx - 86, 226);
-  const ly = sy + (down ? 104 : -104);
-  return { root, sx, sy, right, down, lx, ly, x0: right ? lx - 6 : lx - 214, x1: right ? lx + 214 : lx + 6, y0: ly - 20, y1: ly + 48 };
+  // Auto-hide callout when canvas height is too small (info is in the drawer bar / panel)
+  if (v.y1 - v.y0 < 220) return null;
+  const sx = tf.applyX(root.px), sy = tf.applyY(root.py);
+  const boxW = 224;
+  const right = sx + boxW + 30 < v.x1;
+  const down = state.layout === "layers" ? sy < (v.y0 + v.y1) / 2 : sy + 148 < v.y1 - 8;
+  const rawLx = right ? sx + 82 : sx - 82;
+  const lx = right
+    ? Math.max(v.x0 + 12, Math.min(v.x1 - boxW - 8, rawLx))
+    : Math.max(v.x0 + boxW + 8, Math.min(v.x1 - 12, rawLx));
+  const rawLy = sy + (down ? 94 : -94);
+  const ly = Math.max(v.y0 + 26, Math.min(v.y1 - 56, rawLy));
+  return {
+    root, sx, sy, right, down, lx, ly,
+    x0: right ? lx - 6 : lx - boxW + 6,
+    x1: right ? lx + boxW - 6 : lx + 6,
+    y0: ly - 20, y1: ly + 48,
+  };
 }
 function drawLabels(k, sel, shown) {
+  measureLayoutRects();
   const placed = [];
-  // names on the canvas keep clear of the header and of the panel
-  for (const id of ["head", "panel"]) {
-    const box = document.getElementById(id).getBoundingClientRect();
-    placed.push({ x0: box.left, x1: box.right, y0: box.top, y1: box.bottom });
+  for (const box of [cachedRects.head, cachedRects.panel, cachedRects.hint]) {
+    if (box && box.width > 0 && box.height > 0) placed.push({ x0: box.left, x1: box.right, y0: box.top, y1: box.bottom });
   }
+  const v = cachedViewport;
   const callout = calloutBox(sel);
   if (callout) placed.push(callout);
   if (state.layout === "layers") {
     ctx.textAlign = "right";
-    // a name and its count take 32 px: push the labels apart down the screen, then centre the column on the corners
     const rows = [...bands.values()].filter((plane) => plane.label)
       .map((plane) => ({ plane, want: tf.applyY(plane.label[1]) + 4 })).sort((a, b) => a.want - b.want);
     let previous = -Infinity, drift = 0;
     for (const row of rows) { row.y = Math.max(row.want, previous + 32); previous = row.y; drift += row.y - row.want; }
     drift /= rows.length || 1;
     for (const { plane, y: spread } of rows) {
-      const x = tf.applyX(plane.label[0]) - 12, y = spread - drift;
-      const core = plane.name === "domain";
-      ctx.font = `12px ${MONO}`;
-      const name = plane.name.toUpperCase().split("").join("\u200a\u200a");
-      ctx.fillStyle = core ? "#6ee7b7" : "rgba(125,211,252,0.95)";
-      ctx.fillText(name, x, y);
+      const ps = planeStyleOf(plane);
+      const rawX = tf.applyX(plane.label[0]) - 12;
+      const x = Math.max(124, Math.min(v.x1 - 16, rawX));
+      const y = Math.max(v.y0 + 16, Math.min(v.y1 - 20, spread - drift));
+      ctx.font = `600 12px ${MONO}`;
+      ctx.lineWidth = 3.2; ctx.strokeStyle = TC.nodeLabelHalo; ctx.lineJoin = "round";
+      ctx.strokeText(plane.titleSpaced, x, y);
+      ctx.fillStyle = ps.title;
+      ctx.fillText(plane.titleSpaced, x, y);
       ctx.font = `11px ${MONO}`;
-      ctx.fillStyle = "rgba(148,163,184,0.9)";
-      ctx.fillText(plural(plane.count, "module"), x, y + 15);
-      placed.push({ x0: x - 120, x1: x, y0: y - 12, y1: y + 18 });
+      ctx.strokeText(plane.subText, x, y + 15);
+      ctx.fillStyle = TC.planeSub;
+      ctx.fillText(plane.subText, x, y + 15);
+      placed.push({ x0: x - 130, x1: x + 4, y0: y - 12, y1: y + 18 });
     }
     ctx.textAlign = "left";
   }
   const tryLabel = (n, color, size) => {
     const sx = tf.applyX(n.px), sy = tf.applyY(n.py), r = n.pr * k;
-    if (sx < -60 || sx > W + 60 || sy < -30 || sy > H + 30) return;
+    if (sx < v.x0 - 20 || sx > v.x1 + 20 || sy < v.y0 - 10 || sy > v.y1 + 10) return;
     ctx.font = `${size}px ${MONO}`;
-    const text = n.label.length > 34 ? n.label.slice(0, 32) + "…" : n.label;
+    const text = n.label.length > 34 ? n.label.slice(0, 32) + "\u2026" : n.label;
     const width = ctx.measureText(text).width;
     const box = { x0: sx + r + 5, y0: sy - size * 0.7, x1: sx + r + 5 + width, y1: sy + size * 0.5 };
+    if (box.x1 > v.x1 - 4 || box.y0 < v.y0 || box.y1 > v.y1) return;
     for (const p of placed) if (box.x0 < p.x1 + 6 && box.x1 > p.x0 - 6 && box.y0 < p.y1 + 3 && box.y1 > p.y0 - 3) return;
     placed.push(box);
-    ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(7,11,22,0.88)"; ctx.lineJoin = "round";
+    ctx.lineWidth = 3.5; ctx.strokeStyle = TC.nodeLabelHalo; ctx.lineJoin = "round";
     ctx.strokeText(text, box.x0, sy + size * 0.32);
     ctx.fillStyle = color; ctx.fillText(text, box.x0, sy + size * 0.32);
   };
-  if (state.hover && state.hover.px !== undefined) tryLabel(state.hover, "#ffffff", 12);
+  if (state.hover && state.hover.px !== undefined && !tipVisible) tryLabel(state.hover, TC.nodeLabelRoot, 12);
   if (sel) {
     const root = nodeByKey.get(sel.key);
-    if (root && root.px !== undefined && root !== state.hover) tryLabel(root, "#ffffff", 12);
-    const ranked = nodes
-      .filter((n) => { const d = sel.nodeDepth.get(n.key); return d !== undefined && d > 0 && shown >= d; })
-      .sort((a, b) => sel.nodeDepth.get(a.key) - sel.nodeDepth.get(b.key) || b.pr - a.pr);
-    for (const n of ranked.slice(0, 26)) tryLabel(n, sel.nodeDepth.get(n.key) === 1 ? C.core : rgba(C.amber, 0.85), 11);
+    if (root && root.px !== undefined && (root !== state.hover || !tipVisible)) tryLabel(root, TC.nodeLabelRoot, 12);
+    const ranked = [];
+    for (const n of nodesByRadius) {
+      const d = sel.nodeDepth.get(n.key);
+      if (d !== undefined && d > 0 && shown >= d) ranked.push([d, n]);
+    }
+    ranked.sort((a, b) => a[0] - b[0]);
+    const cap = isCompact() ? 14 : 26;
+    for (let i = 0; i < ranked.length && i < cap; i++) {
+      const [d, n] = ranked[i];
+      tryLabel(n, d === 1 ? TC.nodeLabelHop1 : TC.nodeLabelHopN, 11);
+    }
   }
-  if (state.layout === "graph") {
+  if (state.layout === "graph" && hullLabels.length) {
     ctx.font = `10.5px ${MONO}`;
-    for (const label of hullLabels.slice().sort((a, b) => b.size - a.size)) {
+    const sortedHulls = hullLabels.slice().sort((a, b) => b.size - a.size);
+    for (const label of sortedHulls) {
       const sx = tf.applyX(label.x), sy = tf.applyY(label.y) - 5;
       const width = ctx.measureText(label.text).width;
       const box = { x0: sx - width / 2, x1: sx + width / 2, y0: sy - 10, y1: sy + 3 };
+      if (box.y0 < v.y0 || box.y1 > v.y1) continue;
       if (placed.some((p) => box.x0 < p.x1 + 8 && box.x1 > p.x0 - 8 && box.y0 < p.y1 + 4 && box.y1 > p.y0 - 4)) continue;
       placed.push(box);
-      ctx.fillStyle = sel ? "rgba(125,211,252,0.42)" : "rgba(125,211,252,0.7)";
+      ctx.fillStyle = sel ? TC.hullLabelDim : TC.hullLabel;
       ctx.fillText(label.text, box.x0, sy);
     }
   }
-  const rest = nodes.filter((n) => n.px !== undefined && !dimmed(n)).sort((a, b) => b.pr - a.pr);
-  let budget = 60;
-  for (const n of rest) {
-    if (budget <= 0) break;
+  let budget = isCompact() ? 24 : 60;
+  for (let i = 0; i < nodesByRadius.length && budget > 0; i++) {
+    const n = nodesByRadius[i];
+    if (n.px === undefined || dimmed(n)) continue;
     const visible = n.type === "p" ? n.pr * k > 8 : n.pr * k > 6.5 || k > 2.1;
     if (!visible) continue;
     if (sel && sel.nodeDepth.has(n.key)) continue;
-    tryLabel(n, n.type === "p" ? C.ice : "rgba(226,232,240,0.86)", 11);
+    tryLabel(n, n.type === "p" ? TC.nodeLabelPkg : TC.nodeLabelMod, 11);
     budget--;
   }
 }
@@ -1559,16 +2398,16 @@ function drawCallout(k, sel) {
   ctx.beginPath();
   ctx.moveTo(sx + (right ? edge : -edge), sy + (down ? edge : -edge));
   ctx.lineTo(lx + (right ? -8 : 8), ly + (down ? -22 : 14));
-  ctx.strokeStyle = rgba(C.core, 0.75); ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.strokeStyle = TC.calloutLine; ctx.lineWidth = 1.2; ctx.stroke();
   ctx.beginPath();
   ctx.roundRect(box.x0 - 6, box.y0 - 4, box.x1 - box.x0 + 12, box.y1 - box.y0 + 8, 10);
-  ctx.fillStyle = "rgba(7,11,22,0.80)"; ctx.fill();
-  ctx.strokeStyle = rgba(C.amber, 0.35); ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = TC.calloutBg; ctx.fill();
+  ctx.strokeStyle = TC.calloutBorder; ctx.lineWidth = 1; ctx.stroke();
   ctx.textAlign = right ? "left" : "right";
   const text = (line, y, font, color) => { ctx.font = font; ctx.fillStyle = color; ctx.fillText(line, lx, y); };
-  text("change here", ly, `16px ${MONO}`, C.core);
-  text(`blast radius: ${plural(state.depth, "hop")}`, ly + 21, `13.5px ${MONO}`, rgba(C.amber, 0.9));
-  text(`${plural(sel.total, "module")} affected (${share(sel.total)})`, ly + 40, `12px ${MONO}`, rgba(C.amber, 0.7));
+  text("change here", ly, `600 15px ${MONO}`, TC.calloutTitle);
+  text(sel.calloutSub, ly + 20, `13px ${MONO}`, TC.calloutSub);
+  text(sel.calloutMeta, ly + 39, `11.5px ${MONO}`, TC.calloutMeta);
   ctx.textAlign = "left";
 }
 
@@ -1597,13 +2436,12 @@ function surfNodeAt(px, py) {
   return best;
 }
 const zoom = d3.zoom().scaleExtent([0.03, 9])
-  // in 3D views left-drag orbits and right/shift-drag pans, so only wheel drives d3 zoom directly
   .filter((ev) => (is3dLayout() ? ev.type === "wheel" : (!ev.ctrlKey || ev.type === "wheel") && !ev.button))
   .on("zoom", (ev) => {
-  tf = ev.transform;
-  if (ev.sourceEvent) { autoFit = false; interacted = true; }
-  requestDraw();
-});
+    tf = ev.transform;
+    if (ev.sourceEvent) { autoFit = false; interacted = true; }
+    requestDraw();
+  });
 const drag = d3.drag()
   .container(canvas)
   .subject((ev) => {
@@ -1611,7 +2449,7 @@ const drag = d3.drag()
     return n ? { node: n, x: tf.applyX(n.px), y: tf.applyY(n.py) } : null;
   })
   .on("start", (ev) => { interacted = true; autoFit = false; if (!ev.active) sim.alphaTarget(0.25).restart(); })
-  .on("drag", (ev) => { const n = ev.subject.node; n.fx = tf.invertX(ev.x); n.fy = tf.invertY(ev.y); })
+  .on("drag", (ev) => { const n = ev.subject.node; n.fx = tf.invertX(ev.x); n.fy = tf.invertY(ev.y); posVersion++; })
   .on("end", (ev) => {
     if (!ev.active) sim.alphaTarget(0);
     const n = ev.subject.node;
@@ -1654,12 +2492,31 @@ window.addEventListener("pointerup", () => {
   pan3d = null; turn = null;
 });
 
-const tip = document.getElementById("tip");
+function positionTip(clientX, clientY) {
+  const v = viewport();
+  const box = tip.getBoundingClientRect();
+  let left = clientX + 14;
+  let top = clientY + 14;
+  if (left + box.width > v.x1 - 6) left = clientX - box.width - 14;
+  if (top + box.height > v.y1 - 6) top = clientY - box.height - 14;
+  left = Math.max(8, Math.min(W - box.width - 8, left));
+  top = Math.max(8, Math.min(Math.max(8, v.y1 - box.height - 8), top));
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+}
+function hideTip() {
+  if (tipVisible) { tip.style.display = "none"; tipVisible = false; }
+}
 canvas.addEventListener("mousemove", (ev) => {
   if (state.layout === "surfaces") {
     const sn = surfNodeAt(ev.clientX, ev.clientY);
-    if (sn !== state.surfHover) { state.surfHover = sn; canvas.classList.toggle("over", !!sn); requestDraw(); }
-    if (!sn) { tip.style.display = "none"; return; }
+    if (sn !== state.surfHover) {
+      state.surfHover = sn;
+      if (sn) surfAnimUntil = performance.now() + 1200;
+      canvas.classList.toggle("over", !!sn);
+      requestDraw();
+    }
+    if (!sn) { hideTip(); return; }
     tip.replaceChildren();
     const planeTag = SURF_COLORS[sn.plane].title;
     const issueTag = sn.orphan ? " / SURF001 orphan call" : sn.leak ? " / SURF003 data-access leak" : "";
@@ -1668,14 +2525,13 @@ canvas.addEventListener("mousemove", (ev) => {
       : `${planeTag} / ${sn.client || sn.framework || "endpoint"} / ${sn.file}:${sn.line}${issueTag}`;
     tip.append(sn.label, el("small", { text: detail }));
     tip.style.display = "block";
-    const box = tip.getBoundingClientRect();
-    tip.style.left = Math.min(W - box.width - 8, ev.clientX + 14) + "px";
-    tip.style.top = Math.min(H - box.height - 8, ev.clientY + 14) + "px";
+    tipVisible = true;
+    positionTip(ev.clientX, ev.clientY);
     return;
   }
   const n = nodeAt(ev.clientX, ev.clientY);
   if (n !== state.hover) { state.hover = n; canvas.classList.toggle("over", !!n); requestDraw(); }
-  if (!n) { tip.style.display = "none"; return; }
+  if (!n) { hideTip(); return; }
   tip.replaceChildren();
   if (n.type === "m") {
     const m = MODS[n.i];
@@ -1684,11 +2540,10 @@ canvas.addEventListener("mousemove", (ev) => {
     tip.append(n.pkg === "." ? "(root)" : n.pkg + "/", el("small", { text: `package / ${plural(n.count, "module")} / double-click to open` }));
   }
   tip.style.display = "block";
-  const box = tip.getBoundingClientRect();
-  tip.style.left = Math.min(W - box.width - 8, ev.clientX + 14) + "px";
-  tip.style.top = Math.min(H - box.height - 8, ev.clientY + 14) + "px";
+  tipVisible = true;
+  positionTip(ev.clientX, ev.clientY);
 });
-canvas.addEventListener("mouseleave", () => { state.hover = null; state.surfHover = null; tip.style.display = "none"; requestDraw(); });
+canvas.addEventListener("mouseleave", () => { state.hover = null; state.surfHover = null; hideTip(); requestDraw(); });
 canvas.addEventListener("click", (ev) => {
   if (skipClick) { skipClick = false; return; }
   interacted = true;
@@ -1727,27 +2582,145 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 window.addEventListener("resize", () => {
+  const prevCompact = document.documentElement.dataset.compact === "1";
   resize();
+  if (prevCompact !== isCompact()) renderPills();
   if (interacted) return;
-  // keep the framing the page chose: a fit of the whole graph would freeze a blast that is still unfolding
   const n = !autoFit && state.layout !== "surfaces" && state.sel && nodeByKey.get(state.sel.key);
   if (n) focusOn(n, 0); else fit(0);
 });
 
+// ---------- Theme switching (URL param, postMessage, header toggle, storage, system) ----------
+function applyTheme(nextMode, options) {
+  const persist = options && options.persist;
+  const normalized = (nextMode === "light" || nextMode === "dark" || nextMode === "auto") ? nextMode : "auto";
+  themeMode = normalized;
+  const sysLight = !!(mqlLight && mqlLight.matches);
+  activeThemeName = normalized === "auto" ? (sysLight ? "light" : "dark") : normalized;
+  T = THEMES[activeThemeName];
+  C = T.C; SURF_COLORS = T.SURF_COLORS; LAYER_COLOR = T.LAYER_COLOR;
+  PACKAGE_COLORS = T.PACKAGE_COLORS; OTHER_COLOR = T.OTHER_COLOR; TC = T.canvas;
+  tints.clear();
+  rgbaCache.clear();
+  rebuildGroupColors();
+
+  const root = document.documentElement;
+  root.dataset.theme = activeThemeName;
+  root.dataset.themeMode = themeMode;
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) meta.content = themeMode === "auto" ? "light dark" : activeThemeName;
+
+  if (persist) {
+    try {
+      const sysName = sysLight ? "light" : "dark";
+      if (normalized === "auto" || normalized === sysName) localStorage.removeItem("wingbox-theme");
+      else localStorage.setItem("wingbox-theme", normalized);
+    } catch (e) {}
+  }
+  const btn = document.getElementById("theme-toggle");
+  if (btn) {
+    const nextLabel = activeThemeName === "dark" ? "light" : "dark";
+    btn.textContent = nextLabel;
+    btn.setAttribute("aria-label", `Switch to ${nextLabel} theme`);
+    btn.setAttribute("aria-pressed", String(activeThemeName === "light"));
+  }
+  renderPanel(false);
+  requestDraw();
+}
+function toggleTheme() {
+  const target = activeThemeName === "dark" ? "light" : "dark";
+  applyTheme(target, { persist: true });
+}
+if (mqlLight) {
+  const onSysChange = () => { if (themeMode === "auto") applyTheme("auto", { persist: false }); };
+  if (mqlLight.addEventListener) mqlLight.addEventListener("change", onSysChange);
+  else if (mqlLight.addListener) mqlLight.addListener(onSysChange);
+}
+window.addEventListener("message", (ev) => {
+  const msg = ev && ev.data;
+  if (!msg || typeof msg !== "object" || msg.type !== "wingbox:theme") return;
+  if (msg.theme === "light" || msg.theme === "dark" || msg.theme === "auto") {
+    applyTheme(msg.theme, { persist: false });
+  }
+});
+window.addEventListener("storage", (ev) => {
+  if (ev.key !== "wingbox-theme") return;
+  const qTheme = QUERY_PARAMS.get("theme");
+  if (qTheme === "light" || qTheme === "dark") return;
+  applyTheme(ev.newValue || "auto", { persist: false });
+});
+
+// ---------- Collapsible drawer for compact/embed viewports ----------
+function setDrawerExpanded(open) {
+  drawerExpanded = !!open;
+  panelEl.classList.toggle("expanded", drawerExpanded);
+  const bar = document.getElementById("drawer-bar");
+  const btn = document.getElementById("drawer-toggle");
+  if (bar) bar.setAttribute("aria-expanded", String(drawerExpanded));
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(drawerExpanded));
+    btn.textContent = drawerExpanded ? "Hide" : "Details";
+  }
+  invalidateLayoutRects();
+  if (autoFit) fit(220);
+  else requestDraw();
+}
+const drawerBarEl = document.getElementById("drawer-bar");
+const drawerToggleEl = document.getElementById("drawer-toggle");
+if (drawerBarEl) {
+  drawerBarEl.addEventListener("click", (ev) => {
+    if (ev.target === drawerToggleEl) return;
+    setDrawerExpanded(!drawerExpanded);
+  });
+  drawerBarEl.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setDrawerExpanded(!drawerExpanded); }
+  });
+}
+if (drawerToggleEl) {
+  drawerToggleEl.addEventListener("click", () => setDrawerExpanded(!drawerExpanded));
+}
+
+function updateDrawerSummary() {
+  const elSum = document.getElementById("drawer-summary");
+  if (!elSum) return;
+  elSum.replaceChildren();
+  if (state.layout === "surfaces") {
+    const sn = state.surfSel ? surfById.get(state.surfSel) : null;
+    if (sn) {
+      elSum.append(sn.label, " ", el("span", { class: "dm", text: `· ${sn.file}:${sn.line}` }));
+    } else {
+      const issues = (SURF_SUMMARY.orphans || 0) + (SURF_SUMMARY.leaks || 0);
+      const bits = `${fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend)} FE · ${fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend)} BE · ${fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data)} data`;
+      elSum.append("3D Surfaces ", el("span", { class: "dm", text: issues ? `· ${bits} · ${fmt(issues)} issues` : `· ${bits}` }));
+    }
+    return;
+  }
+  if (state.sel) {
+    const node = nodeByKey.get(state.sel.key);
+    const name = node ? (node.type === "m" ? MODS[node.i].file : (node.pkg === "." ? "(root)" : node.pkg + "/")) : "";
+    const direct = state.sel.byDepth[1] ? state.sel.byDepth[1].length : 0;
+    elSum.append(name, " ", el("span", { class: "dm", text: `· ${fmt(direct)} direct · ${fmt(state.sel.total)} (${share(state.sel.total)})` }));
+    return;
+  }
+  const tag = state.layout === "layers" && planeGroupedByPackage ? " · grouped by package" : "";
+  elSum.append(DATA.project, " ", el("span", { class: "dm", text: `· ${plural(N, "module")} · ${fmt(EDGES.length)} edges${tag}` }));
+}
+
 // ---------- actions ----------
 function updateHint() {
-  const hint = document.getElementById("hint");
-  if (!hint) return;
+  if (!hintEl) return;
   if (state.layout === "surfaces") {
-    hint.textContent = "drag: orbit  /  right-drag or shift+drag: pan  /  scroll: zoom  /  click: inspect surface  /  2: 2D graph  /  R: reset  /  esc: clear";
+    hintEl.textContent = "drag: orbit  /  right-drag or shift+drag: pan  /  scroll: zoom  /  click: inspect surface  /  2: 2D graph  /  R: reset  /  esc: clear";
   } else if (state.layout === "layers") {
-    hint.textContent = "drag: orbit  /  right-drag or shift+drag: pan  /  scroll: zoom  /  click: blast radius  /  2: 2D graph  /  R: reset  /  esc: clear";
+    const grp = planeGroupedByPackage ? "  /  grouped by package" : "";
+    hintEl.textContent = `drag: orbit  /  right-drag or shift+drag: pan  /  scroll: zoom  /  click: blast radius  /  2: 2D graph  /  R: reset  /  esc: clear${grp}`;
   } else {
-    hint.textContent = "click: blast radius  /  double-click: open or close a package  /  drag: move  /  scroll: zoom  /  3: 3D view  /  R: fit  /  esc: clear";
+    hintEl.textContent = "click: blast radius  /  double-click: open or close a package  /  drag: move  /  scroll: zoom  /  3: 3D view  /  R: fit  /  esc: clear";
   }
 }
 function selectSurface(id) {
   state.surfSel = id && surfById.has(id) ? id : null;
+  if (state.surfSel) surfAnimUntil = performance.now() + 1400;
   renderPanel(true);
   writeHash();
   requestDraw();
@@ -1758,7 +2731,8 @@ function reset3D() {
     state.surfFilter = "all";
     renderPills();
   } else if (state.layout === "layers") {
-    state.yaw = LAYERS_DEFAULT_YAW; state.pitch = LAYERS_DEFAULT_PITCH; state.roll = 0; state.spin = true;
+    state.yaw = LAYERS_DEFAULT_YAW; state.pitch = LAYERS_DEFAULT_PITCH; state.roll = 0; state.spin = false;
+    renderPills();
   }
   autoFit = false;
   fit(450);
@@ -1770,7 +2744,6 @@ function selectModule(i, quiet) {
   if (!state.expanded.has(pkgOf[i])) {
     state.expanded.add(pkgOf[i]);
     rebuild(); renderPills();
-    for (let t = 0; t < 40; t++) sim.tick();
   }
   select("m" + i, quiet);
 }
@@ -1778,13 +2751,14 @@ function setLayout(layout) {
   if (layout === "surfaces" && !HAS_SURFACES) layout = "layers";
   if (state.layout === layout) return;
   state.layout = layout;
-  tip.style.display = "none"; state.hover = null; state.surfHover = null;
+  hideTip(); state.hover = null; state.surfHover = null;
   const root = state.sel && nodeByKey.get(state.sel.key);
   if (root) { if (layout === "graph") { root.fx = root.x; root.fy = root.y; } else { root.fx = null; root.fy = null; } }
   if (layout === "surfaces") {
     state.yaw = SURF_DEFAULT_YAW; state.pitch = SURF_DEFAULT_PITCH; state.roll = 0; state.spin = false;
+    surfAnimUntil = performance.now() + 1200;
   } else if (layout === "layers") {
-    state.yaw = LAYERS_DEFAULT_YAW; state.pitch = LAYERS_DEFAULT_PITCH; state.roll = 0; state.spin = true;
+    state.yaw = LAYERS_DEFAULT_YAW; state.pitch = LAYERS_DEFAULT_PITCH; state.roll = 0; state.spin = false;
   }
   autoFit = is3dLayout() || !state.sel; interacted = false;
   updateHint();
@@ -1807,15 +2781,16 @@ function setDepth(depth) {
 
 // ---------- pills ----------
 function renderPills() {
-  const seg = (caption, options, current, pick) => el("div", { class: "group", role: "group", "aria-label": caption },
+  const seg = (caption, options, current, pick, cls) => el("div", { class: cls ? "group " + cls : "group", role: "group", "aria-label": caption },
     el("span", { class: "cap", text: caption }),
     options.map(([value, label]) => el("button", { type: "button", "aria-pressed": String(current === value), text: label, onclick: () => pick(value) })));
   const allOpen = state.expanded.size === packages.size;
   const isSurf = state.layout === "surfaces";
+  const compact = isCompact();
   const hits = el("div", { id: "hits" });
   const search = el("input", {
     id: "search", type: "search",
-    placeholder: isSurf ? "find route / table  /" : "find a file  /",
+    placeholder: compact ? "find /" : (isSurf ? "find route / table  /" : "find a file  /"),
     autocomplete: "off", "aria-label": isSurf ? "Find a surface node" : "Find a file",
   });
   search.addEventListener("input", () => {
@@ -1849,46 +2824,78 @@ function renderPills() {
     ? [["graph", "2D Graph"], ["surfaces", "3D Surfaces"], ["layers", "3D Layers"]]
     : [["graph", "2D Graph"], ["layers", "3D Layers"]];
 
+  const nextThemeLabel = activeThemeName === "dark" ? "light" : "dark";
+  const themeBtn = el("button", {
+    id: "theme-toggle", class: "pill", type: "button",
+    "aria-label": `Switch to ${nextThemeLabel} theme`,
+    "aria-pressed": String(activeThemeName === "light"),
+    text: nextThemeLabel,
+    onclick: toggleTheme,
+  });
+
   let pills;
   if (isSurf) {
     const totalIssues = (SURF_SUMMARY.orphans || 0) + (SURF_SUMMARY.leaks || 0);
     const filterOpts = [["all", "all"]];
-    if (totalIssues > 0) filterOpts.push(["issues", `issues (${fmt(totalIssues)})`]);
     if (surfLinks.length > 0) filterOpts.push(["contracts", `linked (${fmt(surfLinks.length)})`]);
+    const issueLabel = totalIssues > 0
+      ? `issues: ${SURF_SUMMARY.orphans ? fmt(SURF_SUMMARY.orphans) + " SURF001" : ""}${SURF_SUMMARY.orphans && SURF_SUMMARY.leaks ? " / " : ""}${SURF_SUMMARY.leaks ? fmt(SURF_SUMMARY.leaks) + " SURF003" : ""}`
+      : "";
     pills = [
       seg("view", viewOptions, state.layout, setLayout),
+      compact ? themeBtn : null,
       filterOpts.length > 1 ? seg("show", filterOpts, state.surfFilter, (v) => { state.surfFilter = v; renderPills(); requestDraw(); }) : null,
       totalIssues > 0 ? el("button", {
         class: "pill warn", type: "button", "aria-pressed": String(state.surfFilter === "issues"),
-        text: `${SURF_SUMMARY.orphans ? fmt(SURF_SUMMARY.orphans) + " SURF001" : ""}${SURF_SUMMARY.orphans && SURF_SUMMARY.leaks ? " / " : ""}${SURF_SUMMARY.leaks ? fmt(SURF_SUMMARY.leaks) + " SURF003" : ""}`,
+        text: issueLabel,
         onclick: () => { state.surfFilter = state.surfFilter === "issues" ? "all" : "issues"; renderPills(); requestDraw(); },
       }) : null,
-      el("button", { class: "pill", type: "button", text: state.spin ? "pause orbit" : "orbit", "aria-pressed": String(state.spin), onclick: () => { state.spin = !state.spin; renderPills(); requestDraw(); } }),
+      el("button", { class: "pill", type: "button", text: state.spin ? "pause" : "orbit", "aria-pressed": String(state.spin), onclick: () => { state.spin = !state.spin; renderPills(); requestDraw(); } }),
       el("button", { class: "pill", type: "button", text: "reset", onclick: reset3D }),
       el("div", { id: "searchbox" }, search, hits),
+      compact ? null : themeBtn,
     ];
   } else {
     pills = [
       seg("view", viewOptions, state.layout, setLayout),
+      compact ? themeBtn : null,
+      compact ? el("div", { id: "searchbox" }, search, hits) : null,
       seg("colour", [["wire", "wireframe"], ["layers", "layers"], ["packages", "packages"]], state.color, (v) => { state.color = v; state.focus = null; renderPills(); renderPanel(); writeHash(); requestDraw(); }),
       seg("hops", [1, 2, 3, 4].map((d) => [d, String(d)]), state.depth, setDepth),
-      el("button", { class: DATA.violations.length ? "pill warn" : "pill", type: "button", "aria-pressed": String(state.violations), disabled: DATA.violations.length === 0,
-        text: `${plural(DATA.violations.length, "boundary violation")}`, onclick: () => { state.violations = !state.violations; renderPills(); writeHash(); requestDraw(); } }),
+      state.layout === "layers" && planeGroupedByPackage
+        ? el("span", { class: "pill tag-badge hide-compact", text: "grouped by package" }) : null,
+      DATA.violations.length > 0 || !compact
+        ? el("button", {
+            class: DATA.violations.length ? "pill warn" : "pill hide-compact", type: "button",
+            "aria-pressed": String(state.violations), disabled: DATA.violations.length === 0,
+            text: `${plural(DATA.violations.length, "boundary violation")}`,
+            onclick: () => {
+              state.violations = !state.violations;
+              if (state.violations) violationAnimUntil = performance.now() + 1400;
+              renderPills(); writeHash(); requestDraw();
+            },
+          }) : null,
       packages.size > 1 && (N <= EXPAND_ALL_LIMIT || allOpen)
         ? el("button", { class: "pill", type: "button", text: allOpen ? "close packages" : "open all packages", onclick: () => setAllExpanded(!allOpen) }) : null,
       state.layout === "layers"
+        ? el("button", { class: "pill", type: "button", text: state.spin ? "pause" : "orbit", "aria-pressed": String(state.spin), onclick: () => { state.spin = !state.spin; renderPills(); requestDraw(); } }) : null,
+      state.layout === "layers"
         ? el("button", { class: "pill", type: "button", text: "reset", onclick: reset3D })
         : el("button", { class: "pill", type: "button", text: "fit", onclick: () => { autoFit = false; fit(600); } }),
-      el("div", { id: "searchbox" }, search, hits),
+      compact ? null : el("div", { id: "searchbox" }, search, hits),
+      compact ? null : themeBtn,
     ];
   }
   document.getElementById("pills").replaceChildren(...pills.filter(Boolean));
+  invalidateLayoutRects();
 }
 
-// ---------- surface inspector panel ----------
-function surfaceRow(sn, after) {
+// ---------- surface inspector panel (with deduplicated/grouped rows) ----------
+function surfaceRow(sn, after, countOverride) {
   const col = (sn.orphan || sn.leak) ? C.red : SURF_COLORS[sn.plane].stroke;
-  const tag = sn.orphan ? "SURF001" : sn.leak ? "SURF003" : (sn.plane === "data" && sn.count > 1 ? fmt(sn.count) : (sn.deg ? fmt(sn.deg) : ""));
+  const countPrefix = countOverride && countOverride > 1 ? `x${fmt(countOverride)} ` : "";
+  const baseTag = sn.orphan ? "SURF001" : sn.leak ? "SURF003" : (sn.plane === "data" && sn.count > 1 ? fmt(sn.count) : (sn.deg ? fmt(sn.deg) : ""));
+  const tag = (countPrefix + baseTag).trim();
   return el("button", {
     class: "row" + (state.surfSel === sn.id ? " on" : ""), type: "button",
     title: `${sn.label} (${sn.file}:${sn.line})`,
@@ -1897,6 +2904,32 @@ function surfaceRow(sn, after) {
     el("span", { class: "sw", style: `border-color:${col}` }),
     el("span", { class: "f" }, el("bdi", { text: sn.label })),
     tag ? el("span", { class: "n", text: tag }) : null);
+}
+function groupSurfaceNodes(list) {
+  const groups = new Map();
+  for (const sn of list) {
+    const key = `${sn.plane}|${sn.label}|${sn.orphan ? 1 : 0}|${sn.leak ? 1 : 0}`;
+    let grp = groups.get(key);
+    if (!grp) { grp = []; groups.set(key, grp); }
+    grp.push(sn);
+  }
+  return [...groups.values()];
+}
+function renderGroupedSurfaceRows(list, limit) {
+  const groups = groupSurfaceNodes(list);
+  const out = [];
+  for (const grp of groups.slice(0, limit)) {
+    const repNode = grp.find((n) => n.id === state.surfSel) || grp[0];
+    if (grp.length === 1) {
+      out.push(surfaceRow(repNode));
+    } else {
+      out.push(surfaceRow(repNode, null, grp.length));
+    }
+  }
+  if (groups.length > limit) {
+    out.push(el("div", { class: "more", text: `+ ${fmt(groups.length - limit)} more` }));
+  }
+  return out;
 }
 function surfaceSelectionCard(sn) {
   const isIssue = !!(sn.orphan || sn.leak);
@@ -1914,7 +2947,7 @@ function surfaceSelectionCard(sn) {
   if (sn.count > 1) metaParts.push(plural(sn.count, "reference"));
 
   const card = el("div", { class: isIssue ? "card err" : "card surf" },
-    el("button", { class: "close", type: "button", "aria-label": "Clear surface selection", text: "esc ×", onclick: () => selectSurface(null) }),
+    el("button", { class: "close", type: "button", "aria-label": "Clear surface selection", text: "esc \u00d7", onclick: () => selectSurface(null) }),
     el("div", { class: "badges" }, ...badges),
     el("div", { class: "name", text: sn.label }),
     el("div", { class: "meta", text: metaParts.join("  /  ") }),
@@ -1945,6 +2978,20 @@ function surfaceSelectionCard(sn) {
     }));
   }
 
+  // Show sibling call-sites when multiple nodes share the same (plane, label)
+  const siblings = surfNodes.filter((other) => other.plane === sn.plane && other.label === sn.label);
+  if (siblings.length > 1) {
+    card.append(el("div", { class: "sub dep", text: `call sites (${fmt(siblings.length)})` }));
+    for (const sib of siblings.slice(0, 10)) {
+      card.append(el("button", {
+        class: "row" + (sib.id === sn.id ? " on" : ""), type: "button",
+        onclick: () => { interacted = true; selectSurface(sib.id); },
+      },
+        el("span", { class: "f" }, el("bdi", { text: `${sib.file}:${sib.line}` })),
+        sib.client ? el("span", { class: "n", text: sib.client }) : null));
+    }
+  }
+
   const hops = surfAdj.get(sn.id) || [];
   if (hops.length) {
     const outHops = hops.filter((h) => h.dir === "out");
@@ -1966,7 +3013,7 @@ function surfaceSelectionCard(sn) {
   return card;
 }
 function renderSurfacePanel(toTop) {
-  const panel = document.getElementById("panel");
+  const body = document.getElementById("panel-body");
   const parts = [];
   const selNode = state.surfSel ? surfById.get(state.surfSel) : null;
   if (selNode) parts.push(el("h2", { text: "Surface inspector" }), surfaceSelectionCard(selNode));
@@ -1986,26 +3033,22 @@ function renderSurfacePanel(toTop) {
   const issues = surfNodes.filter((n) => n.orphan || n.leak);
   parts.push(el("h2", { text: `Cross-surface findings (${fmt(issues.length)})` }));
   if (issues.length) {
-    for (const sn of issues.slice(0, 18)) parts.push(surfaceRow(sn));
-    if (issues.length > 18) parts.push(el("div", { class: "more", text: `+ ${fmt(issues.length - 18)} more: wingbox surfaces` }));
+    parts.push(...renderGroupedSurfaceRows(issues, 18));
   } else {
     parts.push(el("div", { class: "note", text: "Clean: no SURF001 orphan calls or SURF003 data-access leaks detected." }));
   }
 
   const beNodes = surfNodes.filter((n) => n.plane === "backend");
   if (beNodes.length) {
-    parts.push(el("h2", { text: `Backend API (${fmt(beNodes.length)})` }), ...beNodes.slice(0, 12).map((sn) => surfaceRow(sn)));
-    if (beNodes.length > 12) parts.push(el("div", { class: "more", text: `+ ${fmt(beNodes.length - 12)} more routes` }));
+    parts.push(el("h2", { text: `Backend API (${fmt(beNodes.length)})` }), ...renderGroupedSurfaceRows(beNodes, 12));
   }
   const daNodes = surfNodes.filter((n) => n.plane === "data");
   if (daNodes.length) {
-    parts.push(el("h2", { text: `Data Access (${fmt(daNodes.length)})` }), ...daNodes.slice(0, 14).map((sn) => surfaceRow(sn)));
-    if (daNodes.length > 14) parts.push(el("div", { class: "more", text: `+ ${fmt(daNodes.length - 14)} more targets` }));
+    parts.push(el("h2", { text: `Data Access (${fmt(daNodes.length)})` }), ...renderGroupedSurfaceRows(daNodes, 14));
   }
   const feNodes = surfNodes.filter((n) => n.plane === "frontend");
   if (feNodes.length) {
-    parts.push(el("h2", { text: `Frontend API (${fmt(feNodes.length)})` }), ...feNodes.slice(0, 12).map((sn) => surfaceRow(sn)));
-    if (feNodes.length > 12) parts.push(el("div", { class: "more", text: `+ ${fmt(feNodes.length - 12)} more calls` }));
+    parts.push(el("h2", { text: `Frontend API (${fmt(feNodes.length)})` }), ...renderGroupedSurfaceRows(feNodes, 12));
   }
 
   parts.push(el("div", { class: "foot" },
@@ -2013,9 +3056,11 @@ function renderSurfacePanel(toTop) {
     el("div", { text: `generated ${DATA.generated} by wingbox ${DATA.version}` }),
     el("div", {}, el("a", { href: "https://github.com/aileron-tech/wingbox", rel: "noopener", text: "github.com/aileron-tech/wingbox" })),
     el("div", { text: "static 3-surface extraction: offline canvas 3D" })));
-  const scroll = panel.scrollTop;
-  panel.replaceChildren(...parts.flat());
-  panel.scrollTop = toTop ? 0 : scroll;
+  const scroll = body.scrollTop;
+  body.replaceChildren(...parts.flat());
+  body.scrollTop = toTop ? 0 : scroll;
+  updateDrawerSummary();
+  invalidateLayoutRects();
 }
 
 // ---------- panel ----------
@@ -2036,7 +3081,7 @@ function selectionCard() {
   const isTest = (i) => (layerName(i) === "test" ? 1 : 0);
   const byIn = (a, b) => isTest(a) - isTest(b) || MODS[b].in - MODS[a].in || (MODS[a].file < MODS[b].file ? -1 : 1);
   const card = el("div", { class: "card" },
-    el("button", { class: "close", type: "button", "aria-label": "Clear selection", text: "esc ×", onclick: () => select(null) }),
+    el("button", { class: "close", type: "button", "aria-label": "Clear selection", text: "esc \u00d7", onclick: () => select(null) }),
     el("div", { class: "name", text: file }),
     el("div", { class: "meta", text: isModule ? `${layerName(node.i)} layer (${DATA.labelRules[MODS[node.i].rule]}) / ${MODS[node.i].lang || "source"}` : `package / ${plural(node.count, "module")} / double-click it to open` }),
     el("div", { class: "stats" },
@@ -2075,7 +3120,7 @@ function legend() {
     if (rest.length) rows.push(el("div", { class: "more", text: `+ ${fmt(rest.length)} smaller folders in grey (${fmt(rest.reduce((a, r) => a + r[1], 0))} modules)` }));
   } else {
     for (const [name, count] of DATA.layerCounts) {
-      rows.push(row("l:" + LAYERS.indexOf(name), name, count, state.color === "layers" ? LAYER_COLOR[name] : C.sky));
+      rows.push(row("l:" + LAYERS.indexOf(name), name, count, state.color === "layers" ? (LAYER_COLOR[name] || OTHER_COLOR) : C.sky));
     }
   }
   return rows;
@@ -2095,16 +3140,22 @@ function matrix() {
     const count = counts.get(from + ">" + to) || 0;
     const reason = denied.get(LAYERS[from] + ">" + LAYERS[to]);
     const cls = count === 0 ? "z" : reason ? "bad" : from === to ? "same" : "";
-    return el("td", { class: cls, title: `${LAYERS[from]} -> ${LAYERS[to]}: ${dependencies(count)}${reason && count ? " / rule broken: " + reason : ""}`, text: count ? fmt(count) : "·" });
+    return el("td", { class: cls, title: `${LAYERS[from]} -> ${LAYERS[to]}: ${dependencies(count)}${reason && count ? " / rule broken: " + reason : ""}`, text: count ? fmt(count) : "\u00b7" });
   })));
   return el("table", { class: "mx" }, el("thead", {}, head), el("tbody", {}, body));
 }
 function renderPanel(toTop) {
   if (state.layout === "surfaces") { renderSurfacePanel(toTop); return; }
-  const panel = document.getElementById("panel");
+  const body = document.getElementById("panel-body");
   const top = MODS.map((m, i) => i).filter((i) => MODS[i].in > 0 && layerName(i) !== "test")
     .sort((a, b) => MODS[b].in - MODS[a].in || MODS[b].reach - MODS[a].reach || (MODS[a].file < MODS[b].file ? -1 : 1)).slice(0, 12);
   const parts = [];
+  if (state.layout === "layers" && planeGroupedByPackage) {
+    parts.push(
+      el("div", { class: "badges" }, el("span", { class: "badge pkg", text: "grouped by package" })),
+      el("div", { class: "note", text: "No architecture layers configured; 3D planes are grouped by top-level package with tests placed at the bottom." }),
+    );
+  }
   if (state.sel) parts.push(el("h2", { text: "Blast radius" }), selectionCard());
   parts.push(el("h2", { text: "Most depended-on (tests left out)" }),
     top.length ? top.map((i) => fileRow(i, fmt(MODS[i].in))) : el("div", { class: "note", text: "No module depends on another one." }));
@@ -2115,7 +3166,7 @@ function renderPanel(toTop) {
   parts.push(el("h2", { text: "Boundary violations" }));
   if (DATA.violations.length) {
     for (const [s, t, rule] of DATA.violations.slice(0, 30)) {
-      parts.push(el("button", { class: "row", type: "button", title: `${MODS[s].file} -> ${MODS[t].file}`, onclick: () => { state.violations = true; renderPills(); selectModule(t); } },
+      parts.push(el("button", { class: "row", type: "button", title: `${MODS[s].file} -> ${MODS[t].file}`, onclick: () => { state.violations = true; violationAnimUntil = performance.now() + 1400; renderPills(); selectModule(t); } },
         el("span", { class: "sw", style: `border-color:${C.red}` }),
         el("span", { class: "f" }, el("bdi", { text: `${base(MODS[s].file)} -> ${base(MODS[t].file)}` }))),
         el("div", { class: "rule", text: DATA.ruleReasons[rule] }));
@@ -2129,9 +3180,11 @@ function renderPanel(toTop) {
     el("div", { text: `generated ${DATA.generated} by wingbox ${DATA.version}` }),
     el("div", {}, el("a", { href: "https://github.com/aileron-tech/wingbox", rel: "noopener", text: "github.com/aileron-tech/wingbox" })),
     el("div", { text: "static parsing: run-time wiring is not on the map" })));
-  const scroll = panel.scrollTop;
-  panel.replaceChildren(...parts.flat());
-  panel.scrollTop = toTop ? 0 : scroll;
+  const scroll = body.scrollTop;
+  body.replaceChildren(...parts.flat());
+  body.scrollTop = toTop ? 0 : scroll;
+  updateDrawerSummary();
+  invalidateLayoutRects();
 }
 
 // ---------- link state: map.html#select=src/file.ts&view=surfaces ----------
@@ -2190,7 +3243,7 @@ renderPills(); renderPanel(true);
 const wanted = opts.select && opts.select !== "none" ? MODS.findIndex((m) => m.file === opts.select) : -1;
 const first = wanted >= 0 ? wanted : opts.select === "none" ? -1 : DATA.start;
 if (first >= 0 && state.layout !== "surfaces") {
-  setTimeout(() => { if ((!interacted || wanted >= 0) && state.layout !== "surfaces") selectModule(first); }, REDUCED ? 0 : Math.min(2600, 900 + nodes.length * 2));
+  setTimeout(() => { if ((!interacted || wanted >= 0) && state.layout !== "surfaces") selectModule(first); }, REDUCED ? 0 : Math.min(1800, 750 + nodes.length * 1.5));
 }
 })();
 </script>
