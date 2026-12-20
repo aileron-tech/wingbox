@@ -52,7 +52,7 @@ import system_events  # noqa: E402
 SCHEMA_VERSION = 1
 SYSTEM_SEXP_REL = ".wingbox/system.sexp"
 SYSTEM_CACHE_REL = ".wingbox/cache.system.json"
-SYSTEM_CACHE_VERSION = "v1"
+SYSTEM_CACHE_VERSION = "v2"
 
 _URL_RE = re.compile(r"""\b((?:https?|wss?|grpc)://[A-Za-z0-9._:-]{2,120})""")
 _LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1", "example.com", "example.org"})
@@ -287,6 +287,7 @@ def build_system_graph(
     next_cached_files: dict[str, Any] = {}
 
     event_edges: list[system_events.EventEdge] = []
+    grpc_entries: list[system_events.GrpcEntry] = []
     env_accesses: list[system_env.EnvAccess] = []
     unresolved_dynamic = 0
     cache_hits = 0
@@ -298,6 +299,7 @@ def build_system_graph(
         and (
             os.path.splitext(f)[1].lower() in system_events.SUPPORTED_EXTS
             or os.path.splitext(f)[1].lower() in system_env.CODE_EXTS
+            or os.path.splitext(f)[1].lower() == ".proto"
             or system_env.is_env_template_file(f)
         )
     ]
@@ -318,6 +320,17 @@ def build_system_graph(
                         direction=str(ev[4]),
                     )
                 )
+            for ge in hit.get("grpc", ()):
+                grpc_entries.append(
+                    system_events.GrpcEntry(
+                        file=rel,
+                        line=int(ge[0]),
+                        service=str(ge[1]),
+                        method=str(ge[2]),
+                        kind=str(ge[3]),
+                        framework=str(ge[4]),
+                    )
+                )
             for ea in hit.get("envs", ()):
                 env_accesses.append(
                     system_env.EnvAccess(
@@ -335,8 +348,10 @@ def build_system_graph(
         if text is None:
             continue
         ev_list, dyn_count = system_events.extract_events_from_text(rel, text)
+        ge_list = system_events.extract_grpc_from_text(rel, text)
         env_list = system_env.extract_env_from_text(rel, text)
         event_edges.extend(ev_list)
+        grpc_entries.extend(ge_list)
         env_accesses.extend(env_list)
         unresolved_dynamic += dyn_count
 
@@ -344,6 +359,7 @@ def build_system_graph(
             next_cached_files[rel] = {
                 "sha": sha,
                 "events": [[e.line, e.kind, e.transport, e.channel, e.direction] for e in ev_list],
+                "grpc": [[g.line, g.service, g.method, g.kind, g.framework] for g in ge_list],
                 "envs": [[a.line, a.var_name, a.kind] for a in env_list],
                 "unresolved": dyn_count,
             }
@@ -447,6 +463,35 @@ def build_system_graph(
             for ext_id, proto, host in _extract_external_targets(finding.evidence):
                 add_node(ext_id, "external", {"proto": proto, "host": host})
                 add_edge(_code_id(rel), ext_id, "calls-external", file=rel, line=finding.line)
+
+    # gRPC services & RPCs (.proto definitions + Rust tonic / Go / Python / C++ server impls)
+    proto_services_by_short: dict[str, list[str]] = defaultdict(list)
+    for ge in grpc_entries:
+        if ge.kind == "defines-rpc" and ge.method == "*":
+            short = ge.service.rsplit(".", 1)[-1].lower()
+            proto_services_by_short[short].append(ge.service)
+
+    for ge in grpc_entries:
+        if ge.kind == "defines-rpc":
+            rid = ge.route_id
+            add_node(
+                rid,
+                "route",
+                {"method": "GRPC", "service": ge.service, "rpc": ge.method, "framework": ge.framework},
+            )
+            add_edge(_code_id(ge.file), rid, "defines-rpc", file=ge.file, line=ge.line)
+        else:
+            # Resolve short tonic/Go/Python service name to full proto package service when unambiguous
+            short = ge.service.rsplit(".", 1)[-1].lower()
+            matches = sorted(set(proto_services_by_short.get(short, ())))
+            canonical_svc = matches[0] if len(matches) == 1 else ge.service
+            rid = f"route:GRPC:{canonical_svc}"
+            add_node(
+                rid,
+                "route",
+                {"method": "GRPC", "service": canonical_svc, "framework": ge.framework},
+            )
+            add_edge(_code_id(ge.file), rid, "exposes", file=ge.file, line=ge.line)
 
     # Events & Queues
     queue_transports: dict[str, str] = {}

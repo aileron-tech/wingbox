@@ -42,6 +42,8 @@ _CODE_ENV_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Rust
     re.compile(r"""\b(?:std::)?env::(?:var|var_os)\s*\(\s*"([A-Z][A-Z0-9_]{1,80})" """.strip()),
     re.compile(r"""\b(?:option_)?env!\s*\(\s*"([A-Z][A-Z0-9_]{1,80})" """.strip()),
+    re.compile(r"""\.env\s*\(\s*"([A-Z][A-Z0-9_]{1,80})" """.strip()),
+    re.compile(r"""\benv\s*=\s*"([A-Z][A-Z0-9_]{1,80})" """.strip()),
     # C / C++
     re.compile(r"""\bgetenv\s*\(\s*"([A-Z][A-Z0-9_]{1,80})" """.strip()),
 )

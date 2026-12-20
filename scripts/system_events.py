@@ -31,6 +31,12 @@ _DOM_EVENTS: frozenset[str] = frozenset({
     "finish", "pipe", "unpipe", "sigint", "sigterm",
 })
 
+_PG_NOTIFY_STOPWORDS: frozenset[str] = frozenset({
+    "on", "to", "for", "at", "in", "by", "of", "the", "a", "an", "all",
+    "connection", "connections", "client", "clients", "socket", "port", "address",
+    "server", "host", "unix", "tcp", "udp", "http", "https", "grpc", "errors",
+})
+
 _HOOK_FILENAME_RE = re.compile(r"^\$(?:tool)?hook_([A-Za-z0-9_.-]+)\.[A-Za-z0-9]+$")
 
 # Each rule: (compiled_regex, node_kind, transport, direction)
@@ -47,9 +53,9 @@ _LITERAL_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     (re.compile(r"""\b(?:eventBus|bus|emitter|events)\.(?:emit|publish)\s*\(\s*["'`]([A-Za-z0-9_.:/-]{2,64})["'`]"""), "event", "bus", "publishes"),
     (re.compile(r"""\b(?:eventBus|bus|emitter|events)\.(?:on|once|subscribe)\s*\(\s*["'`]([A-Za-z0-9_.:/-]{2,64})["'`]"""), "event", "bus", "subscribes"),
     (re.compile(r"""\b(?:runHook|callHook|emitHook|invokeHook|runToolHook)\s*\(\s*["'`]([A-Za-z0-9_.:/-]{2,64})["'`]"""), "event", "hook", "publishes"),
-    # PostgreSQL NOTIFY / LISTEN
-    (re.compile(r"""\bNOTIFY\s+["']?([A-Za-z_][A-Za-z0-9_]{1,63})["']?""", re.IGNORECASE), "event", "pg-notify", "publishes"),
-    (re.compile(r"""\bLISTEN\s+["']?([A-Za-z_][A-Za-z0-9_]{1,63})["']?""", re.IGNORECASE), "event", "pg-notify", "subscribes"),
+    # PostgreSQL NOTIFY / LISTEN (require uppercase SQL keyword inside quotes)
+    (re.compile(r"""["'`]\s*NOTIFY\s+["']?([A-Za-z_][A-Za-z0-9_]{1,63})["']?"""), "event", "pg-notify", "publishes"),
+    (re.compile(r"""["'`]\s*LISTEN\s+["']?([A-Za-z_][A-Za-z0-9_]{1,63})["']?"""), "event", "pg-notify", "subscribes"),
     # RabbitMQ / AMQP
     (re.compile(r"""\b(?:sendToQueue|publishToQueue)\s*\(\s*["'`]([A-Za-z0-9_.:/-]{2,80})["'`]"""), "queue", "amqp", "publishes"),
     (re.compile(r"""\b(?:assertQueue|consume)\s*\(\s*["'`]([A-Za-z0-9_.:/-]{2,80})["'`]"""), "queue", "amqp", "subscribes"),
@@ -65,8 +71,8 @@ _LITERAL_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     # Industrial / SDV: ROS2 topics and Eclipse Kuksa VSS signal paths
     (re.compile(r"""\bcreate_publisher\s*(?:<[^>]+>)?\s*\(\s*["']([A-Za-z0-9_./-]{2,96})["']"""), "queue", "ros2", "publishes"),
     (re.compile(r"""\bcreate_subscription\s*(?:<[^>]+>)?\s*\(\s*["']([A-Za-z0-9_./-]{2,96})["']"""), "queue", "ros2", "subscribes"),
-    (re.compile(r"""\b(?:set_target_values|publish_value|provide_actuation)\s*\([^)]*["'](Vehicle\.[A-Za-z0-9_.]{2,96})["']"""), "queue", "vss", "publishes"),
-    (re.compile(r"""\b(?:get_current_values|subscribe_current_values|subscribe_target_values)\s*\([^)]*["'](Vehicle\.[A-Za-z0-9_.]{2,96})["']"""), "queue", "vss", "subscribes"),
+    (re.compile(r"""\b(?:set_target_values|publish_value|publish_values|provide_actuation|actuate|batch_actuate)\s*\([^)]*["'](Vehicle\.[A-Za-z0-9_.]{2,96})["']"""), "queue", "vss", "publishes"),
+    (re.compile(r"""\b(?:get_current_values|get_value|get_values|subscribe_current_values|subscribe_target_values|subscribe_actuation|subscribe)\s*\([^)]*["'](Vehicle\.[A-Za-z0-9_.]{2,96})["']"""), "queue", "vss", "subscribes"),
 )
 
 _DYNAMIC_CALL_RE = re.compile(
@@ -141,6 +147,8 @@ def extract_events_from_text(rel_path: str, text: str) -> tuple[list[EventEdge],
                     continue
                 if channel.lower() in _DOM_EVENTS:
                     continue
+                if transport == "pg-notify" and channel.lower() in _PG_NOTIFY_STOPWORDS:
+                    continue
                 key = (kind, transport, channel, direction, line_no)
                 if key not in seen:
                     seen.add(key)
@@ -164,3 +172,112 @@ def extract_events_from_text(rel_path: str, text: str) -> tuple[list[EventEdge],
 
 def iter_supported_files(files: Iterable[str]) -> list[str]:
     return [f for f in files if os.path.splitext(f)[1].lower() in SUPPORTED_EXTS]
+
+
+# ---------------------------------------------------------------------------
+# gRPC / Protobuf surface extractor (SDV / microservices)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GrpcEntry:
+    file: str
+    line: int
+    service: str    # e.g. "yoriito.viss.v1.Consumer" or "Val"
+    method: str     # RPC method name or "*" for whole-service server impl
+    kind: str       # "defines-rpc" | "exposes"
+    framework: str  # "proto" | "tonic" | "grpc-go" | "grpc-py" | "grpc-cpp"
+
+    @property
+    def route_id(self) -> str:
+        if self.method and self.method != "*":
+            return f"route:GRPC:{self.service}/{self.method}"
+        return f"route:GRPC:{self.service}"
+
+
+_PROTO_PKG_RE = re.compile(r"^\s*package\s+([A-Za-z0-9_.]+)\s*;")
+_PROTO_SVC_RE = re.compile(r"^\s*service\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+_PROTO_RPC_RE = re.compile(r"^\s*rpc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+_TONIC_IMPL_RE = re.compile(r"\bimpl\s+(?:[A-Za-z0-9_]+::)*([A-Za-z0-9_]+)_server::([A-Za-z_][A-Za-z0-9_]*)\s+for\b")
+_TONIC_ADD_SVC_RE = re.compile(r"\.add_service\s*\(\s*(?:[A-Za-z0-9_]+::)*([A-Za-z_][A-Za-z0-9_]*)Server::(?:new|with_interceptor)\b")
+_GRPC_GO_REG_RE = re.compile(r"\bRegister([A-Za-z_][A-Za-z0-9_]*)Server\s*\(")
+_GRPC_PY_REG_RE = re.compile(r"\badd_([A-Za-z_][A-Za-z0-9_]*)Servicer_to_server\s*\(")
+_GRPC_CPP_SVC_RE = re.compile(r"\bclass\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*public\s+(?:[A-Za-z0-9_]+::)*([A-Za-z_][A-Za-z0-9_]*)::Service\b")
+
+
+def extract_grpc_from_text(rel_path: str, text: str) -> list[GrpcEntry]:
+    """Extract gRPC service/RPC definitions from .proto files and server impls from code."""
+    norm = rel_path.replace("\\", "/")
+    ext = os.path.splitext(norm)[1].lower()
+    entries: list[GrpcEntry] = []
+    seen: set[tuple[str, str, str, int]] = set()
+
+    def add(line_no: int, service: str, method: str, kind: str, framework: str) -> None:
+        key = (service, method, kind, line_no)
+        if key not in seen:
+            seen.add(key)
+            entries.append(
+                GrpcEntry(
+                    file=norm,
+                    line=line_no,
+                    service=service,
+                    method=method,
+                    kind=kind,
+                    framework=framework,
+                )
+            )
+
+    if ext == ".proto":
+        pkg = ""
+        current_svc: str | None = None
+        brace_depth = 0
+        for line_no, raw in enumerate(text.splitlines(), start=1):
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("//"):
+                continue
+            m_pkg = _PROTO_PKG_RE.match(raw)
+            if m_pkg:
+                pkg = m_pkg.group(1)
+                continue
+            m_svc = _PROTO_SVC_RE.match(raw)
+            if m_svc:
+                svc_name = m_svc.group(1)
+                current_svc = f"{pkg}.{svc_name}" if pkg else svc_name
+                brace_depth = raw.count("{") - raw.count("}")
+                add(line_no, current_svc, "*", "defines-rpc", "proto")
+                continue
+            if current_svc is not None:
+                m_rpc = _PROTO_RPC_RE.match(raw)
+                if m_rpc:
+                    add(line_no, current_svc, m_rpc.group(1), "defines-rpc", "proto")
+                brace_depth += raw.count("{") - raw.count("}")
+                if brace_depth <= 0:
+                    current_svc = None
+        return entries
+
+    if ext not in SUPPORTED_EXTS:
+        return entries
+
+    for line_no, raw in enumerate(text.splitlines(), start=1):
+        if len(raw) > 2000:
+            continue
+        stripped = raw.strip()
+        if _is_comment_line(stripped, ext):
+            continue
+        if ext == ".rs":
+            for m in _TONIC_IMPL_RE.finditer(raw):
+                add(line_no, m.group(2), "*", "exposes", "tonic")
+            for m in _TONIC_ADD_SVC_RE.finditer(raw):
+                add(line_no, m.group(1), "*", "exposes", "tonic")
+        elif ext == ".go":
+            for m in _GRPC_GO_REG_RE.finditer(raw):
+                add(line_no, m.group(1), "*", "exposes", "grpc-go")
+        elif ext == ".py":
+            for m in _GRPC_PY_REG_RE.finditer(raw):
+                add(line_no, m.group(1), "*", "exposes", "grpc-py")
+        elif ext in (".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"):
+            for m in _GRPC_CPP_SVC_RE.finditer(raw):
+                add(line_no, m.group(1), "*", "exposes", "grpc-cpp")
+
+    return entries

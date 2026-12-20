@@ -110,6 +110,34 @@ client.set_target_values("Vehicle.Chassis.Brake.PedalPosition", val);
         self.assertIn(("queue:ros2:/vehicle/brake_cmd", "publishes"), cpp_ids)
         self.assertIn(("queue:vss:Vehicle.Chassis.Brake.PedalPosition", "publishes"), cpp_ids)
 
+        # English help strings must not trigger pg-notify false positives
+        help_rs = 'let help = "Listen on TCP port and notify connection state";\n'
+        fp_edges, _ = system_events.extract_events_from_text("src/main.rs", help_rs)
+        self.assertEqual(fp_edges, [])
+
+    def test_extracts_grpc_proto_and_tonic_server_impls(self) -> None:
+        proto_text = """
+syntax = "proto3";
+package yoriito.viss.v1;
+service Consumer {
+  rpc Read (ReadRequest) returns (ReadResponse);
+  rpc Subscribe (SubRequest) returns (stream SubResponse);
+}
+"""
+        proto_entries = system_events.extract_grpc_from_text("proto/consumer.proto", proto_text)
+        route_ids = {e.route_id for e in proto_entries}
+        self.assertIn("route:GRPC:yoriito.viss.v1.Consumer", route_ids)
+        self.assertIn("route:GRPC:yoriito.viss.v1.Consumer/Read", route_ids)
+        self.assertIn("route:GRPC:yoriito.viss.v1.Consumer/Subscribe", route_ids)
+
+        rust_srv = """
+#[tonic::async_trait]
+impl proto::val_server::Val for broker::DataBroker {}
+Server::builder().add_service(ValServer::new(broker));
+"""
+        rs_entries = system_events.extract_grpc_from_text("src/grpc/val.rs", rust_srv)
+        self.assertIn("route:GRPC:Val", {e.route_id for e in rs_entries})
+
     def test_env_extractor_reads_names_and_blocks_real_dotenv(self) -> None:
         self.assertTrue(system_env.is_forbidden_secret_env_file(".env"))
         self.assertTrue(system_env.is_forbidden_secret_env_file("apps/api/.env.production"))
@@ -128,6 +156,10 @@ const key = Bun.env["OPENAI_API_KEY"];
 """
         reads = system_env.extract_env_from_text("src/db.ts", code)
         self.assertEqual({e.var_name for e in reads}, {"DATABASE_URL", "OPENAI_API_KEY"})
+
+        rust_clap = 'Arg::new("port").env("KUKSA_DATABROKER_PORT");\n#[arg(env = "KUKSA_DATABROKER_ADDR")]\n'
+        rs_reads = system_env.extract_env_from_text("src/main.rs", rust_clap)
+        self.assertEqual({e.var_name for e in rs_reads}, {"KUKSA_DATABROKER_PORT", "KUKSA_DATABROKER_ADDR"})
 
 
 class TestSystemGraphEndToEnd(unittest.TestCase):
