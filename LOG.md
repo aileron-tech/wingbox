@@ -1,5 +1,16 @@
 # Completion Log
 
+## 2026-12-20 - `wingbox audit` and the Docker image for read-only evaluation (v0.29.0)
+
+An evaluation of a repository on a machine without network needs a report that a CTO can open from a
+file and that leaves the repository as it was. `wingbox audit PATH --out DIR` copies the sources into a
+work folder inside DIR (`git ls-files` for the file list, a Git directory with `objects/info/alternates`
+for the history, so that no object is copied and PATH is only read), builds the graph there, runs the
+gate with every family, and writes `index.html`, `map.html`, `gate.json` and `audit-summary.json`.
+Every Git call goes through `scripts/git_safe.py`. The image runs as uid 10001 and the new workflow
+`docker-ghcr.yml` publishes it for two architectures. `tests/test_audit_command.py` and REQ-ZONE-021 in
+`tests/test_write_zones.py` check that PATH, the home folder and the temporary folder do not change.
+
 ## 2026-11-25 - Fixes after a review of 0.19.1; version 0.19.2 prepared
 
 A review of the whole of 0.19.1 (eight readers by area, every top finding reproduced on a fixture
