@@ -73,6 +73,7 @@ DEFAULT_RULE_DESCRIPTIONS: dict[str, tuple[str, str, str]] = {
     "RISK003": ("New third-party dependency in restricted layer", "risk", "error"),
     "RISK004": ("Missing historically co-changed companion file", "risk", "warning"),
     "RISK005": ("High-churn hotspot with elevated blast radius", "risk", "warning"),
+    "RISK006": ("Undeclared external dependency import missing from manifest", "risk", "warning"),
     "COMP001": ("Complex mixed boolean precedence expression", "quality", "warning"),
     "COMP002": ("High cyclomatic complexity or deep nesting", "quality", "warning"),
     "DUP001": ("Structural duplicate code block", "quality", "warning"),
@@ -1066,6 +1067,15 @@ def _markdown_fix_example(
             "bash",
             f"# Review all transitive dependents of this churn hotspot before merge:\n"
             f"wingbox impact {fpath}\n",
+        )
+
+    if rid == "RISK006":
+        pkg = sym or "missing-package"
+        return (
+            "toml",
+            f"# Either declare '{pkg}' in pyproject.toml / package.json (or dev-dependencies),\n"
+            f"# or replace it with a standard-library module (e.g. unittest instead of pytest):\n"
+            f"dependencies = [\"{pkg}\"]\n",
         )
 
     if rid == "COMP001":

@@ -44,6 +44,7 @@ if __package__:
     from . import coverage as _coverage
     from . import git_risk_gates as _git_risk_gates
     from . import infra_gates as _infra_gates
+    from . import manifest_deps as _manifest_deps
     from . import quality_metrics as _quality_metrics
     from . import security_graph_gates as _security_graph_gates
     from .architecture import arch_engine as _arch_engine
@@ -58,6 +59,7 @@ else:
     import coverage as _coverage  # type: ignore[no-redef]
     import git_risk_gates as _git_risk_gates  # type: ignore[no-redef]
     import infra_gates as _infra_gates  # type: ignore[no-redef]
+    import manifest_deps as _manifest_deps  # type: ignore[no-redef]
     import quality_metrics as _quality_metrics  # type: ignore[no-redef]
     import security_graph_gates as _security_graph_gates  # type: ignore[no-redef]
     from architecture import arch_engine as _arch_engine  # type: ignore[no-redef]
@@ -225,6 +227,12 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "severity": "warning",
         "title": "High-churn hotspot with elevated blast radius",
         "description": "Changed file has elevated recent commit churn and substantial downstream blast radius.",
+    },
+    "RISK006": {
+        "family": "risk",
+        "severity": "warning",
+        "title": "Undeclared external dependency import",
+        "description": "Changed production or test file imports a third-party package not declared in the repository manifest (pyproject.toml, requirements*.txt, package.json, Cargo.toml, or go.mod).",
     },
     "TEST001": {
         "family": "test-integrity",
@@ -5706,6 +5714,18 @@ def run_quality_gates(
             overlay_ctx, text_cache, base_cache, sym_cache,
             max_blast_radius=max_blast_radius, has_config=has_config,
         ))
+        risk006_candidates = sorted(set(changed_prod_files) | set(scoped_test_files))
+        if risk006_candidates:
+            all_findings.extend(
+                _manifest_deps.evaluate_undeclared_dependency_rules(
+                    abs_root=abs_root,
+                    candidate_files=risk006_candidates,
+                    manifests=None,
+                    make_fingerprint=make_fingerprint,
+                    finding_cls=QualityGateFinding,
+                    text_cache=text_cache,
+                )
+            )
 
     if "test-integrity" in checks_run:
         all_findings.extend(_evaluate_test_integrity_family(
