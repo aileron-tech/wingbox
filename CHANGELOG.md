@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.27.0 - 2026-12-20
+
+### Features
+
+- **Offline 3D Surfaces Visualization (`src/wingbox/map_page.py`, `src/wingbox/assets/map_template.html`, `src/wingbox/cli.py`):** embeds three-surface cross-stack contract data (Frontend API calls, Backend routes, Data tables/models) directly into `.wingbox/map.html` during `wingbox build` with zero external CDN/runtime dependencies (`REQ-SEC-002`).
+- **Interactive 3D Canvas Viewport & Inspector (`src/wingbox/assets/map_template.html`):** pure HTML5 Canvas 2D perspective projection engine supporting drag-to-orbit, Shift+drag/right-drag pan, scroll-to-zoom, hover tooltips, click-to-inspect side panel, camera presets (3D Isometric, Top-Down, Front), auto-orbit toggle, and keyboard shortcuts (`1`/`2`/`3` view modes, `R` reset camera, `O` orbit, `Esc` clear selection).
+- **Surface Findings Highlighting (`SURF001` / `SURF003`):** visually flags orphan frontend calls (`SURF001`, with closest route hints) and direct data-access leaks (`SURF003`, with reason details) across 3D planes, plus deterministic plane/link bounding that preserves findings and linked nodes first on large repositories.
+- **Automatic `3D Layers` Fallback (`src/wingbox/map_page.py`, `src/wingbox/assets/map_template.html`):** when a repository has no frontend/backend/data API surfaces (e.g., CLI tools, libraries, or filesystem-only projects), `map.html` automatically activates `3D Layers` mode to render architecture layers as stacked 3D planes with cross-layer violation edges.
+
 ## 0.26.3 - 2026-12-20
 
 ### Features
