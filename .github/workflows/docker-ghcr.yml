@@ -1,6 +1,7 @@
-# Publishes the Wingbox container image to GitHub Container Registry for linux/amd64 and linux/arm64.
-# A tag `vX.Y.Z` pushes ghcr.io/aileron-tech/wingbox:X.Y.Z, X.Y and latest; a manual run pushes the branch name
-# and the short commit (set `push` to false to build both architectures without publishing).
+# Publishes the Wingbox CLI container image to GitHub Container Registry for linux/amd64 and linux/arm64.
+# Uses the package name wingbox-cli so it does not conflict with an existing private package named wingbox.
+# A tag `vX.Y.Z` pushes ghcr.io/aileron-tech/wingbox-cli:X.Y.Z, X.Y and latest; a manual run pushes the branch
+# name and the short commit (pass `version` to also tag that version and latest; set `push` to false to build only).
 name: docker-ghcr
 
 on:
@@ -13,12 +14,16 @@ on:
         description: "Publish the image to ghcr.io (false: build only)"
         type: boolean
         default: true
+      version:
+        description: "Optional version tag to publish on manual dispatch (e.g. 0.29.0); also tags latest"
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/aileron-tech/wingbox
+  IMAGE: ghcr.io/aileron-tech/wingbox-cli
 
 jobs:
   image:
@@ -48,7 +53,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || inputs.version != '' }}
             type=ref,event=branch
             type=sha
       - name: Build and push
