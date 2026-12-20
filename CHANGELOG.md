@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.26.2 - 2026-12-20
+
+### Features
+
+- **Polyglot Undeclared Dependency Import Gate (`RISK006`, `scripts/manifest_deps.py`):** checks external imports across both production and test files against `pyproject.toml`/`requirements*.txt`, `package.json` (+ `tsconfig.json` path aliases), `Cargo.toml`, and `go.mod`, ignoring stdlib/builtins, local modules, PyPI distribution-to-import aliases (`pyyaml -> yaml`), and `try:`-guarded optional imports. Catches local-only imports (such as undeclared `pytest`) before clean CI runs.
+- **Full CLI `--block-rules` Support (`src/wingbox/cli.py`):** added `RISK004`--`RISK006`, `COMP001`--`COMP002`, `DUP001`, and `DEAD001` to `_GATE_ALLOWED_RULES` (all 42 rules across 9 families).
+
+### Fixes
+
+- **CI Compatibility (`tests/`):** migrated `test_dispatch_roots.py`, `test_git_risk_gates.py`, and `test_infra_gates.py` to pure stdlib `unittest.TestCase` with explicit `PYTHONPATH=src` so the full suite runs under `python -m unittest discover` with zero third-party test runner dependencies.
+
 ## 0.26.1 - 2026-12-20
 
 ### Fixes

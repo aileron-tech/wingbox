@@ -1,6 +1,6 @@
 # Wingbox Quality Gate for GitLab CI
 
-Deterministic, offline code-graph quality gates for GitLab merge requests and branch pipelines (Wingbox `v0.25.0+`). Evaluates all 8 rule families and 37 rules (`arch`: `ARCH001`--`ARCH007`; `surfaces`: `SURF001`--`SURF005`; `coverage`: `COV001`--`COV003`; `wiring`: `INSP001`/`INSP002`/`INSP004`; `risk`: `RISK001`--`RISK005`; `test-integrity`: `TEST001`--`TEST003`; `security`: `SEC001`--`SEC007`; `infra`: `INFRA001`--`INFRA004`) with tiered `--block-rules`/`--fail-on` enforcement and emits native GitLab Code Quality reports (`gl-code-quality-report.json`) alongside JSON and Markdown MR summaries with collapsible code-fix examples.
+Deterministic, offline code-graph quality gates for GitLab merge requests and branch pipelines (Wingbox `v0.26.2+`). Evaluates all 9 rule families and 42 rules (`arch`: `ARCH001`--`ARCH007`; `surfaces`: `SURF001`--`SURF005`; `coverage`: `COV001`--`COV003`; `wiring`: `INSP001`/`INSP002`/`INSP004`; `risk`: `RISK001`--`RISK006`; `test-integrity`: `TEST001`--`TEST003`; `security`: `SEC001`--`SEC007`; `infra`: `INFRA001`--`INFRA004`; `quality`: `COMP001`/`COMP002`/`DUP001`/`DEAD001`) with tiered `--block-rules`/`--fail-on` enforcement and emits native GitLab Code Quality reports (`gl-code-quality-report.json`) alongside JSON and Markdown MR summaries with collapsible code-fix examples.
 
 ## Usage: Monorepo Root
 
