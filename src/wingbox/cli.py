@@ -1298,6 +1298,111 @@ def editor_command(editor: str, windows: bool) -> list[str]:
     return [part.strip('"') for part in shlex.split(editor, posix=False)]
 
 
+def _extract_map_surfaces(root: str, view: Any, graph: Any, search: Any) -> dict[str, object]:
+    """Extract bounded 3-surface contract data for map.html quickly and read-only."""
+    from wingbox import map_page
+
+    abs_root = os.path.abspath(root)
+    if not os.path.isdir(abs_root):
+        return map_page.empty_surfaces_data()
+    try:
+        load_script("architecture")
+        from architecture import surfaces
+        qg = load_script("quality_gates")
+        gc = load_script("gate_cache")
+    except Exception:
+        return map_page.empty_surfaces_data()
+
+    try:
+        mod_files = [surfaces._norm_rel(m.file) for m in view.modules if m.file]
+        skip_dirs = surfaces._SKIP_DIRS | frozenset({".runtime", ".test-tmp"})
+        extra_files: list[str] = []
+        for rel in surfaces.list_files(abs_root, skip_dirs, frozenset()):
+            low = rel.lower()
+            if low.endswith((".sql", ".prisma")) or surfaces._is_openapi_candidate_path(rel):
+                extra_files.append(rel)
+        all_files = sorted(set(mod_files) | set(extra_files))
+        if not all_files:
+            return map_page.empty_surfaces_data()
+
+        cache = gc.GateCache.load(abs_root, enabled=True)
+        filtered = qg._prefilter_surface_candidates(
+            abs_root,
+            all_files,
+            set(),
+            need_backend=True,
+            need_frontend=True,
+            need_data_def=True,
+            need_data_query=True,
+            route_tokens=frozenset(),
+            table_tokens=frozenset(),
+            caps_by_file={},
+            gate_cache=cache,
+        )
+        if not filtered:
+            return map_page.empty_surfaces_data()
+
+        configured_roots = [p.path for p in getattr(view, "parts", ()) if getattr(p, "path", "") not in ("", ".")]
+        svc_resolver = surfaces.make_service_resolver(configured_roots)
+
+        jobs = min(4, max(1, _platform().worker_count()))
+
+        inventory, caps_by_file = surfaces.extract_surfaces(
+            filtered,
+            surfaces._disk_reader(abs_root),
+            service_for_file=svc_resolver,
+            jobs=jobs,
+            gate_cache=cache,
+            abs_root=abs_root,
+        )
+
+        # Resolve layer & capability rules quickly from the already-loaded graph (no slow full-repo plan scan).
+        layer_by_file: dict[str, tuple[str, str, bool]] = {}
+        rules_by_part: dict[str, dict[str, Any]] = {}
+        if getattr(graph, "labels", None):
+            for nid, lbl in graph.labels.items():
+                fpath = surfaces._norm_rel(search.module_file(graph, nid))
+                if lbl.layer and lbl.layer not in ("none", "unplaced", "other"):
+                    layer_by_file[fpath] = (
+                        lbl.part,
+                        lbl.layer,
+                        bool(getattr(lbl, "composition_root", getattr(lbl, "root", False))),
+                    )
+        if getattr(graph, "arch_capabilities", None):
+            for part_path, cap_map in graph.arch_capabilities.items():
+                target_map = rules_by_part.setdefault(part_path, {})
+                for cap_name, fact in cap_map.items():
+                    target_map[cap_name] = surfaces.CapabilityRule(
+                        capability=cap_name,
+                        allowed_in=tuple(x for x in fact.allowed if x),
+                        forbidden_in=tuple(x for x in fact.forbidden if x),
+                        fix=fact.fix,
+                    )
+        cfg_path = os.path.join(abs_root, surfaces.CONFIG_FILE)
+        if not rules_by_part and os.path.isfile(cfg_path):
+            try:
+                cfg_text = open(cfg_path, "r", encoding="utf-8", errors="replace").read()
+                if any(tok in cfg_text for tok in ("capabilities", "style:", "arch:", "layers:", "forbid", "allow")):
+                    cfg_layers, cfg_rules, _ = surfaces._resolve_layer_and_capability_context(
+                        abs_root, filtered, graph=graph
+                    )
+                    for k, v in cfg_layers.items():
+                        layer_by_file.setdefault(k, v)
+                    rules_by_part.update(cfg_rules)
+            except Exception:
+                pass
+
+        findings = surfaces.inspect_surfaces(
+            inventory,
+            caps_by_file,
+            layer_by_file=layer_by_file,
+            capability_rules_by_part=rules_by_part,
+        )
+        return map_page.build_surfaces_data(inventory, findings, view=view)
+    except Exception:
+        return map_page.empty_surfaces_data()
+
+
 def write_outputs(root: str, graph_path: str) -> OutputsResult:
     """Write .wingbox/REPORT.md and .wingbox/map.html from a built code graph."""
     from wingbox import freshness, map_page, overview
@@ -1316,6 +1421,7 @@ def write_outputs(root: str, graph_path: str) -> OutputsResult:
         skipped_languages=_skipped_languages(load_script("build_code_graph"), root),
         not_parsed=_not_parsed_languages(root),
     )
+    surfaces_data = _extract_map_surfaces(root, view, graph, search)
     generated = date.today().isoformat()
     report = freshness.report_path(root)
     page = freshness.map_path(root)
@@ -1327,7 +1433,9 @@ def write_outputs(root: str, graph_path: str) -> OutputsResult:
         with portable.open_unlinked(report, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(overview.render_report(view, generated, _version()))
         with portable.open_unlinked(page, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(map_page.render_map(view, generated, _version(), map_page.read_assets()))
+            handle.write(
+                map_page.render_map(view, generated, _version(), map_page.read_assets(), surfaces=surfaces_data)
+            )
     except OSError as error:
         return OutputsFailed(f"cannot write {directory}: {error}")
     return OutputsWritten(report=report, page=page)

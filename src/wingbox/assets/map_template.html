@@ -60,8 +60,32 @@ h1 { margin: 8px 0 2px; font-size: 44px; line-height: 1.05; font-weight: 700; le
 #panel h2 { font-family: var(--mono); font-size: 11px; letter-spacing: 3px; text-transform: uppercase; color: var(--sky); margin: 18px 0 8px; font-weight: 500; }
 #panel h2:first-child { margin-top: 0; }
 .card { border: 1px solid rgba(251,191,36,.55); background: rgba(251,191,36,.07); border-radius: 12px; padding: 12px; margin-bottom: 6px; }
+.card.surf { border-color: rgba(56,189,248,.55); background: rgba(56,189,248,.07); }
+.card.err { border-color: rgba(248,113,113,.7); background: rgba(248,113,113,.09); }
 .card .name { font-family: var(--mono); font-size: 13px; color: var(--core); overflow-wrap: anywhere; }
-.card .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.card.surf .name { color: var(--text); }
+.card.err .name { color: #fecaca; }
+.card .meta { font-size: 12px; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; align-items: center; }
+.badge { font-family: var(--mono); font-size: 10px; letter-spacing: 1px; text-transform: uppercase; border-radius: 999px; padding: 2px 8px; border: 1px solid rgba(125,211,252,.45); color: var(--ice); background: rgba(56,189,248,.12); }
+.badge.fe { border-color: rgba(167,139,250,.65); color: #ddd6fe; background: rgba(167,139,250,.15); }
+.badge.be { border-color: rgba(56,189,248,.65); color: #bae6fd; background: rgba(56,189,248,.15); }
+.badge.da { border-color: rgba(52,211,153,.65); color: #a7f3d0; background: rgba(52,211,153,.15); }
+.badge.err { border-color: rgba(248,113,113,.8); color: #fecaca; background: rgba(248,113,113,.22); }
+.badge.ok { border-color: rgba(52,211,153,.65); color: #a7f3d0; background: rgba(52,211,153,.16); }
+.sgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 6px 0 10px; }
+.stile { border: 1px solid rgba(125,211,252,.22); background: rgba(15,34,66,.55); border-radius: 10px; padding: 8px 9px; }
+.stile.fe { border-color: rgba(167,139,250,.38); }
+.stile.be { border-color: rgba(56,189,248,.38); }
+.stile.da { border-color: rgba(52,211,153,.38); }
+.stile.err { border-color: rgba(248,113,113,.6); background: rgba(248,113,113,.11); }
+.stile b { display: block; font-family: var(--mono); font-size: 18px; color: var(--text); font-weight: 650; line-height: 1.15; }
+.stile.err b { color: #fecaca; }
+.stile span { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.issue-box { font-size: 12px; color: #fecaca; background: rgba(248,113,113,.12); border: 1px solid rgba(248,113,113,.45); border-radius: 8px; padding: 8px 9px; margin: 8px 0 4px; line-height: 1.4; overflow-wrap: anywhere; }
+.issue-box small { display: block; color: #fca5a5; margin-top: 4px; font-size: 11px; }
+.jump-btn { font-family: var(--mono); font-size: 11.5px; color: var(--ice); background: var(--pill); border: 1px solid rgba(56,189,248,.48); border-radius: 8px; padding: 5px 9px; cursor: pointer; margin-top: 8px; display: inline-block; }
+.jump-btn:hover { background: rgba(56,189,248,.22); color: var(--text); }
 .stats { display: flex; gap: 14px; margin: 10px 0 8px; }
 .stat b { display: block; font-size: 22px; color: var(--text); font-weight: 650; line-height: 1.1; }
 .stat span { font-size: 11px; color: var(--muted); }
@@ -131,6 +155,19 @@ __WINGBOX_D3_LICENSE__
 "use strict";
 const DATA = JSON.parse(document.getElementById("wingbox-data").textContent);
 const MODS = DATA.modules, EDGES = DATA.edges, LAYERS = DATA.layers, N = MODS.length;
+const SURF_RAW = DATA.surfaces || { frontend: [], backend: [], data: [], links: [], summary: {} };
+const SURF_SUMMARY = Object.assign(
+  { frontend: 0, backend: 0, data: 0, frontendTotal: 0, backendTotal: 0, dataTotal: 0, links: 0, matched: 0, orphans: 0, leaks: 0, truncated: false },
+  SURF_RAW.summary || {}
+);
+const HAS_SURFACES = ((SURF_RAW.frontend || []).length + (SURF_RAW.backend || []).length + (SURF_RAW.data || []).length) > 0;
+const SURF_COLORS = {
+  frontend: { stroke: "#a78bfa", light: "#ddd6fe", fill: "#1d153b", plane: "rgba(167,139,250,0.085)", rim: "rgba(196,181,253,0.62)", grid: "rgba(167,139,250,0.16)", title: "FRONTEND API" },
+  backend:  { stroke: "#38bdf8", light: "#bae6fd", fill: "#0c2742", plane: "rgba(56,189,248,0.085)",  rim: "rgba(125,211,252,0.66)", grid: "rgba(56,189,248,0.16)",  title: "BACKEND API" },
+  data:     { stroke: "#34d399", light: "#a7f3d0", fill: "#092d24", plane: "rgba(52,211,153,0.085)",  rim: "rgba(110,231,183,0.62)", grid: "rgba(52,211,153,0.16)",  title: "DATA ACCESS" },
+};
+const SURF_DEFAULT_YAW = -0.48, SURF_DEFAULT_PITCH = 0.44;
+const LAYERS_DEFAULT_YAW = -0.55, LAYERS_DEFAULT_PITCH = 0.5;
 const REDUCED = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const C = {
   blue: "#38bdf8", sky: "#7dd3fc", ice: "#bae6fd", navy: "#0b1730", amber: "#fbbf24", amber2: "#f59e0b",
@@ -219,11 +256,151 @@ const groupColor = new Map(groupRank.map(([g], i) => [g, i < PACKAGE_COLORS.leng
 // ---------- state ----------
 const state = {
   layout: "graph", color: "wire", depth: Math.min(4, Math.max(1, DATA.depth || 2)),
-  yaw: -0.55, pitch: 0.5, spin: true,
+  yaw: LAYERS_DEFAULT_YAW, pitch: LAYERS_DEFAULT_PITCH, roll: 0, spin: true,
   expanded: new Set(), violations: false, hover: null, focus: null, sel: null,
+  surfSel: null, surfHover: null, surfFilter: "all",
 };
 if (N <= OPEN_ALL_BELOW) for (const key of packages.keys()) state.expanded.add(key);
 let interacted = false;
+
+// ---------- 3-Surface 3D model ----------
+const surfNodes = [], surfLinks = [], surfById = new Map(), surfAdj = new Map();
+const surfStage = { width: 880, depth: 560, gap: 190, focal: 3100, radius: 540, top: 190 };
+const surfPlanes = [];
+
+function initSurfaces() {
+  surfNodes.length = 0; surfLinks.length = 0; surfById.clear(); surfAdj.clear();
+  const addPlane = (items, plane, planeIdx) => {
+    for (const raw of (items || [])) {
+      const node = Object.assign({}, raw, { plane, planeIdx, deg: 0, x: 0, z: 0, h: 0, r: 7, px: 0, py: 0, pr: 7, pz: 0 });
+      surfNodes.push(node);
+      surfById.set(node.id, node);
+      surfAdj.set(node.id, []);
+    }
+  };
+  addPlane(SURF_RAW.frontend, "frontend", 0);
+  addPlane(SURF_RAW.backend, "backend", 1);
+  addPlane(SURF_RAW.data, "data", 2);
+  for (const raw of (SURF_RAW.links || [])) {
+    const a = surfById.get(raw.from), b = surfById.get(raw.to);
+    if (!a || !b) continue;
+    const link = { from: a, to: b, kind: raw.kind || "fe-be", status: raw.status || "ok", via: raw.via || "" };
+    surfLinks.push(link);
+    a.deg++; b.deg++;
+    surfAdj.get(a.id).push({ other: b, link, dir: "out" });
+    surfAdj.get(b.id).push({ other: a, link, dir: "in" });
+  }
+  layoutSurfaces();
+}
+
+function layoutSurfaces() {
+  const fe = surfNodes.filter((n) => n.plane === "frontend");
+  const be = surfNodes.filter((n) => n.plane === "backend");
+  const da = surfNodes.filter((n) => n.plane === "data");
+  for (const n of fe) n.r = 5.6 + (n.orphan ? 1.5 : 0) + Math.min(4.2, Math.sqrt(n.deg) * 1.45);
+  for (const n of be) n.r = 7.4 + Math.min(5.0, Math.sqrt(n.deg) * 1.6);
+  for (const n of da) n.r = 5.2 + Math.min(7.5, Math.sqrt(n.count || 1) * 1.1) + (n.leak ? 1.8 : 0);
+
+  const maxCount = Math.max(fe.length, be.length, da.length, 6);
+  surfStage.width = Math.max(660, Math.min(1180, 520 + Math.sqrt(maxCount) * 58));
+  surfStage.depth = surfStage.width * 0.62;
+  surfStage.gap = Math.max(170, Math.min(235, surfStage.width * 0.23));
+  surfStage.top = surfStage.gap;
+  surfStage.radius = Math.hypot(surfStage.width / 2, surfStage.depth / 2);
+  surfStage.focal = Math.hypot(surfStage.radius, surfStage.top) * 3.5;
+
+  const hw = surfStage.width / 2, hd = surfStage.depth / 2;
+  const placeGrid = (list, h, padX, padZ) => {
+    if (!list.length) return;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(list.length * (surfStage.width / surfStage.depth))));
+    const rows = Math.max(1, Math.ceil(list.length / cols));
+    const spanX = (hw - padX) * 2, spanZ = (hd - padZ) * 2;
+    list.forEach((n, idx) => {
+      const col = idx % cols, row = Math.floor(idx / cols);
+      const inRow = row === rows - 1 ? list.length - row * cols : cols;
+      const fx = inRow <= 1 ? 0 : (col / (inRow - 1)) - 0.5;
+      const fz = rows <= 1 ? 0 : (row / (rows - 1)) - 0.5;
+      const stagger = (row % 2 === 1 && inRow > 1) ? (spanX / Math.max(2, cols)) * 0.16 : 0;
+      n.x = Math.max(-hw + padX, Math.min(hw - padX, fx * spanX * 0.88 + stagger));
+      n.z = Math.max(-hd + padZ, Math.min(hd - padZ, fz * spanZ * 0.84));
+      n.h = h;
+    });
+  };
+
+  // Middle plane: backend routes ordered cleanly by path prefix
+  const beOrdered = be.slice().sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.method < b.method ? -1 : 1));
+  placeGrid(beOrdered, 0, 64, 54);
+
+  // Top plane: frontend calls (matched calls align vertically over their backend routes; orphans form clean grid)
+  const feMatched = [], feUnmatched = [];
+  for (const n of fe) {
+    const targets = surfAdj.get(n.id).filter((e) => e.other.plane === "backend").map((e) => e.other);
+    if (targets.length) feMatched.push([n, targets]);
+    else feUnmatched.push(n);
+  }
+  placeGrid(feUnmatched.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line)), surfStage.gap, 56, 48);
+  feMatched.forEach(([n, targets], i) => {
+    let sx = 0, sz = 0;
+    for (const t of targets) { sx += t.x; sz += t.z; }
+    const angle = (i * 2.39996) % 6.2832;
+    const jitter = targets.length > 0 ? 18 + (i % 3) * 10 : 0;
+    n.x = sx / targets.length + Math.cos(angle) * jitter;
+    n.z = sz / targets.length + Math.sin(angle) * jitter;
+    n.h = surfStage.gap;
+  });
+
+  // Bottom plane: data nodes (linked tables align under backend/frontend; remaining sorted by leak + count)
+  const daLinked = [], daFree = [];
+  for (const n of da) {
+    const callers = surfAdj.get(n.id).filter((e) => e.other.plane !== "data").map((e) => e.other);
+    if (callers.length) daLinked.push([n, callers]);
+    else daFree.push(n);
+  }
+  placeGrid(daFree.sort((a, b) => (b.leak ? 1 : 0) - (a.leak ? 1 : 0) || (b.count || 1) - (a.count || 1) || (a.label < b.label ? -1 : 1)), -surfStage.gap, 54, 46);
+  daLinked.forEach(([n, callers], i) => {
+    let sx = 0, sz = 0;
+    for (const c of callers) { sx += c.x; sz += c.z; }
+    const angle = (i * 2.39996) % 6.2832;
+    n.x = sx / callers.length + Math.cos(angle) * 20;
+    n.z = sz / callers.length + Math.sin(angle) * 20;
+    n.h = -surfStage.gap;
+  });
+
+  // Deterministic collision relaxation within each plane
+  const relaxPlane = (list) => {
+    const pad = 16;
+    for (let iter = 0; iter < 24; iter++) {
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        for (let j = i + 1; j < list.length; j++) {
+          const b = list[j];
+          let dx = b.x - a.x, dz = b.z - a.z;
+          let dist = Math.hypot(dx, dz);
+          const minD = a.r + b.r + 14;
+          if (dist < minD) {
+            if (dist < 0.01) { dx = Math.cos((i + j) * 1.7); dz = Math.sin((i + j) * 1.7); dist = 1; }
+            const push = (minD - dist) * 0.45;
+            const ux = dx / dist, uz = dz / dist;
+            a.x -= ux * push; a.z -= uz * push;
+            b.x += ux * push; b.z += uz * push;
+          }
+        }
+        const mx = hw - a.r - pad, mz = hd - a.r - pad;
+        a.x = Math.max(-mx, Math.min(mx, a.x));
+        a.z = Math.max(-mz, Math.min(mz, a.z));
+      }
+    }
+  };
+  relaxPlane(fe); relaxPlane(be); relaxPlane(da);
+
+  surfPlanes.length = 0;
+  surfPlanes.push(
+    { key: "data",     h: -surfStage.gap, nodes: da, total: SURF_SUMMARY.dataTotal || da.length, issues: SURF_SUMMARY.leaks || da.filter((n) => n.leak).length, issueTag: "SURF003" },
+    { key: "backend",  h: 0,              nodes: be, total: SURF_SUMMARY.backendTotal || be.length, issues: 0, issueTag: "" },
+    { key: "frontend", h:  surfStage.gap, nodes: fe, total: SURF_SUMMARY.frontendTotal || fe.length, issues: SURF_SUMMARY.orphans || fe.filter((n) => n.orphan).length, issueTag: "SURF001" },
+  );
+}
+initSurfaces();
 
 // ---------- visible graph: a node is a module, or a closed package ----------
 let nodes = [], links = [], nodeByKey = new Map(), bands = new Map(), bandWidth = 0;
@@ -375,6 +552,7 @@ function blastForce(alpha) {
 // In the layers view the layout is brought to rest before it is drawn, so nothing
 // moves on screen; the graph view keeps its live settling.
 function settle(alpha) {
+  if (state.layout === "surfaces") { sim.stop(); if (autoFit) fit(0); requestDraw(); return; }
   if (state.layout !== "layers") { sim.alpha(alpha).restart(); return; }
   sim.stop();
   sim.alpha(alpha);
@@ -557,11 +735,13 @@ function frame(now) {
     slowFrames = gap > 48 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
     if (slowFrames > 40) lite = true;
   }
-  const turning = state.layout === "layers" && state.spin && !REDUCED;
+  const is3d = state.layout === "layers" || state.layout === "surfaces";
+  const turning = is3d && state.spin && !REDUCED;
   // a slow frame still turns the stack; only the step after a pause is capped
   if (turning) state.yaw += (Math.min(gap, 400) / 1000) * 0.11;
   draw(now);
-  if (!REDUCED && (state.sel || state.violations || turning)) requestDraw();
+  const surfAnimating = state.layout === "surfaces" && (state.surfSel || state.surfHover || SURF_SUMMARY.leaks > 0);
+  if (!REDUCED && (state.sel || state.violations || turning || surfAnimating)) requestDraw();
 }
 function viewport() {
   const panel = document.getElementById("panel").getBoundingClientRect();
@@ -572,18 +752,24 @@ function viewport() {
     : { x0: 28, y0: top, x1: panel.left - 28, y1: H - 52 };
 }
 function fit(duration) {
-  if (!nodes.length) return;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const n of nodes) {
-    if (n.x === undefined) continue;
-    x0 = Math.min(x0, n.x - n.r); x1 = Math.max(x1, n.x + n.r);
-    y0 = Math.min(y0, n.y - n.r); y1 = Math.max(y1, n.y + n.r);
-  }
-  if (state.layout === "layers") {
-    // the stack turns, so fit the circle its planes sweep, not the planes as they stand now
-    const reach = stage.radius * 1.1;
-    const tall = stage.top * Math.cos(state.pitch) + stage.radius * Math.sin(state.pitch) * 1.05;
-    x0 = -reach - 110; x1 = reach; y0 = -tall; y1 = tall;
+  if (state.layout === "surfaces") {
+    const reach = surfStage.radius * 1.08;
+    const tall = surfStage.top * Math.cos(state.pitch) + surfStage.radius * Math.sin(state.pitch) * 1.08;
+    x0 = -reach - 155; x1 = reach + 40; y0 = -tall - 34; y1 = tall + 28;
+  } else {
+    if (!nodes.length) return;
+    for (const n of nodes) {
+      if (n.x === undefined) continue;
+      x0 = Math.min(x0, n.x - n.r); x1 = Math.max(x1, n.x + n.r);
+      y0 = Math.min(y0, n.y - n.r); y1 = Math.max(y1, n.y + n.r);
+    }
+    if (state.layout === "layers") {
+      // the stack turns, so fit the circle its planes sweep, not the planes as they stand now
+      const reach = stage.radius * 1.1;
+      const tall = stage.top * Math.cos(state.pitch) + stage.radius * Math.sin(state.pitch) * 1.05;
+      x0 = -reach - 120; x1 = reach; y0 = -tall; y1 = tall;
+    }
   }
   if (!isFinite(x0)) return;
   const v = viewport();
@@ -594,7 +780,7 @@ function fit(duration) {
 }
 function focusOn(node, duration = 750) {
   autoFit = false;
-  if (state.layout === "layers") { fit(duration); return; }
+  if (state.layout === "layers" || state.layout === "surfaces") { fit(duration); return; }
   const v = viewport();
   const sel = state.sel;
   const reach = sel ? sel.rings[sel.rings.length - 1] + 110 : 260;
@@ -629,20 +815,26 @@ function dimmed(n) {
   return !sel.nodeDepth.has(n.key) && !sel.usesNodes.has(n.key);
 }
 
-// Layers view: every layer is a plane, the planes are stacked and seen in perspective.
-// project() turns (across, height, depth) into the flat coordinates the drawing code uses.
-function projector() {
-  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw), cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
-  const focal = stage.focal;
+// 3D perspective projector: yaw, pitch, optional roll + perspective division returning [px, py, scale, depth].
+function projector3D(st) {
+  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+  const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+  const cr = Math.cos(state.roll || 0), sr = Math.sin(state.roll || 0);
+  const focal = st.focal;
   return (x, h, z) => {
     const x1 = x * cy - z * sy, z1 = x * sy + z * cy;
-    const scale = focal / (focal + z1 * cp - h * sp);
-    return [x1 * scale, -(h * cp + z1 * sp) * scale, scale];
+    const y2 = h * cp + z1 * sp;
+    const z2 = z1 * cp - h * sp;
+    const xr = sr === 0 ? x1 : x1 * cr - y2 * sr;
+    const yr = sr === 0 ? y2 : x1 * sr + y2 * cr;
+    const scale = focal / Math.max(80, focal + z2);
+    return [xr * scale, -yr * scale, scale, z2];
   };
 }
+function projector() { return projector3D(stage); }
 function place() {
   if (state.layout !== "layers") {
-    for (const n of nodes) { n.px = n.x; n.py = n.y; n.pr = n.r; }
+    for (const n of nodes) { n.px = n.x; n.py = n.y; n.pr = n.r; n.pz = 0; }
     return;
   }
   const project = projector();
@@ -650,16 +842,17 @@ function place() {
     if (n.x === undefined) { n.px = undefined; continue; }
     const band = bands.get(n.layer);
     const p = project(n.x, band.h, n.y - band.mid);
-    n.px = p[0]; n.py = p[1]; n.pr = Math.max(1.3, n.r * p[2]);
+    n.px = p[0]; n.py = p[1]; n.pr = Math.max(1.3, n.r * p[2]); n.pz = p[3];
   }
 }
 function draw(now) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.clearRect(0, 0, W, H);
+  if (state.layout === "surfaces") { drawSurfaces(now); return; }
   if (!nodes.length) return;
   place();
   const k = tf.k, sel = state.sel;
-  const elapsed = sel ? now - sel.t0 : 0;
+  const elapsed = sel ? Math.max(0, now - sel.t0) : 0;
   const shown = sel ? (REDUCED ? 99 : elapsed / STEP) : 0;   // hops revealed so far (fractional)
   ctx.save();
   ctx.translate(tf.x, tf.y); ctx.scale(k, k);
@@ -674,10 +867,342 @@ function draw(now) {
   if (sel) drawCallout(k, sel);
 }
 
+// ---------- 3D Surfaces renderer ----------
+function surfActiveSet() {
+  const focusId = state.surfSel || (state.surfHover && state.surfHover.id) || null;
+  if (!focusId) return null;
+  const active = new Set([focusId]);
+  // Collect 2-hop cross-surface path (Frontend -> Backend -> Data)
+  const first = surfAdj.get(focusId) || [];
+  for (const e of first) {
+    active.add(e.other.id);
+    for (const e2 of (surfAdj.get(e.other.id) || [])) {
+      if (e2.other.plane !== surfById.get(focusId).plane) active.add(e2.other.id);
+    }
+  }
+  return active;
+}
+function surfVisibleNode(n) {
+  if (state.surfFilter === "all") return true;
+  if (state.surfFilter === "issues") {
+    if (n.orphan || n.leak) return true;
+    const adj = surfAdj.get(n.id) || [];
+    return adj.some((e) => e.link.status === "leak" || e.other.orphan || e.other.leak);
+  }
+  if (state.surfFilter === "contracts") {
+    return (surfAdj.get(n.id) || []).length > 0;
+  }
+  return true;
+}
+function drawSurfaces(now) {
+  const k = tf.k;
+  const project = projector3D(surfStage);
+  for (const n of surfNodes) {
+    const p = project(n.x, n.h, n.z);
+    n.px = p[0]; n.py = p[1]; n.pr = Math.max(2.2, n.r * p[2]); n.pz = p[3];
+  }
+  const active = surfActiveSet();
+  ctx.save();
+  ctx.translate(tf.x, tf.y); ctx.scale(k, k);
+  drawSurfacePlanes(k, project);
+  drawSurfaceLinks(now, k, project, active);
+  drawSurfaceNodes(now, k, project, active);
+  ctx.restore();
+  drawSurfaceLabels(k, active);
+}
+function drawSurfacePlanes(k, project) {
+  const hw = surfStage.width / 2, hd = surfStage.depth / 2;
+  const cornerCoords = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
+  // Subtle vertical pillar lines at the 4 corners connecting Data -> Backend -> Frontend
+  ctx.save();
+  ctx.lineWidth = 0.85 / k;
+  ctx.strokeStyle = "rgba(148,163,184,0.18)";
+  ctx.setLineDash([4 / k, 6 / k]);
+  for (const [cx, cz] of cornerCoords) {
+    const bot = project(cx, -surfStage.gap, cz);
+    const top = project(cx, surfStage.gap, cz);
+    seg(bot[0], bot[1], top[0], top[1]);
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  const leftScores = cornerCoords.map(([x, z]) => x * Math.cos(state.yaw) - z * Math.sin(state.yaw));
+  const named = leftScores.indexOf(Math.min(...leftScores));
+  ctx.lineJoin = "round";
+  for (const plane of surfPlanes) {
+    const style = SURF_COLORS[plane.key];
+    const corners = cornerCoords.map(([x, z]) => project(x, plane.h, z));
+    ctx.beginPath();
+    ctx.moveTo(corners[0][0], corners[0][1]);
+    for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
+    ctx.closePath();
+    // Translucent glass gradient for crisp depth
+    const grad = ctx.createLinearGradient(corners[0][0], corners[0][1], corners[2][0], corners[2][1]);
+    grad.addColorStop(0, style.plane);
+    grad.addColorStop(1, "rgba(7,11,22,0.18)");
+    ctx.fillStyle = grad;
+    ctx.fill();
+    // Perspective grid lines (both X and Z)
+    ctx.lineWidth = 0.65 / k;
+    ctx.strokeStyle = style.grid;
+    for (let i = 1; i < 6; i++) {
+      const gx = -hw + (surfStage.width * i) / 6;
+      const a = project(gx, plane.h, -hd), b = project(gx, plane.h, hd);
+      seg(a[0], a[1], b[0], b[1]);
+    }
+    for (let j = 1; j < 4; j++) {
+      const gz = -hd + (surfStage.depth * j) / 4;
+      const a = project(-hw, plane.h, gz), b = project(hw, plane.h, gz);
+      seg(a[0], a[1], b[0], b[1]);
+    }
+    // Crisp luminous outer edge
+    ctx.beginPath();
+    ctx.moveTo(corners[0][0], corners[0][1]);
+    for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
+    ctx.closePath();
+    ctx.lineWidth = 1.65 / k;
+    ctx.strokeStyle = style.rim;
+    ctx.stroke();
+    plane.label = [corners[named][0], corners[named][1]];
+  }
+}
+function drawSurfaceLinks(now, k, project, active) {
+  // 1. Cross-surface 3D quadratic Bezier arcs (Frontend -> Backend -> Data)
+  surfLinks.forEach((l, idx) => {
+    if (!surfVisibleNode(l.from) && !surfVisibleNode(l.to)) return;
+    const isHot = !active || (active.has(l.from.id) && active.has(l.to.id));
+    const isLeak = l.status === "leak";
+    const a = l.from, b = l.to;
+    // Compute 3D curved control point with graceful outward bow
+    const mx = (a.x + b.x) * 0.5, mh = (a.h + b.h) * 0.5, mz = (a.z + b.z) * 0.5;
+    const horiz = Math.hypot(b.x - a.x, b.z - a.z);
+    const bow = Math.min(62, 20 + horiz * 0.14);
+    const ang = Math.atan2(mz || (idx % 2 ? 1 : -1), mx || (idx % 2 ? -1 : 1));
+    const p0 = project(a.x, a.h, a.z);
+    const pm = project(mx + Math.cos(ang) * bow, mh, mz + Math.sin(ang) * bow);
+    const p1 = project(b.x, b.h, b.z);
+
+    ctx.beginPath();
+    ctx.moveTo(p0[0], p0[1]);
+    ctx.quadraticCurveTo(pm[0], pm[1], p1[0], p1[1]);
+    if (isLeak) {
+      ctx.strokeStyle = rgba(C.red, isHot ? 0.94 : 0.28);
+      ctx.lineWidth = (isHot ? 2.4 : 1.3) / Math.sqrt(k);
+      ctx.setLineDash([7 / k, 5 / k]);
+      ctx.lineDashOffset = REDUCED ? 0 : -(now / 45) / k;
+      ctx.stroke();
+      ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    } else {
+      const baseColor = l.kind === "be-da" ? C.green : C.sky;
+      ctx.strokeStyle = rgba(baseColor, isHot ? (active ? 0.92 : 0.58) : 0.12);
+      ctx.lineWidth = (isHot && active ? 2.3 : 1.35) / Math.sqrt(k);
+      ctx.stroke();
+    }
+    // Animated flow pulse along active arcs
+    if (!REDUCED && isHot && (active || isLeak)) {
+      const t = ((now / 1600) + idx * 0.29) % 1;
+      const omt = 1 - t;
+      const dx = omt * omt * p0[0] + 2 * omt * t * pm[0] + t * t * p1[0];
+      const dy = omt * omt * p0[1] + 2 * omt * t * pm[1] + t * t * p1[1];
+      ctx.fillStyle = isLeak ? "#fecaca" : (l.kind === "be-da" ? "#a7f3d0" : "#e0f2fe");
+      dot(dx, dy, 2.2 / Math.sqrt(k));
+    }
+  });
+
+  // 2. SURF001 orphan indicator: short translucent red dashed drop stub below unmatched frontend calls
+  const dropH = surfStage.gap * 0.34;
+  ctx.lineWidth = 1.15 / Math.sqrt(k);
+  ctx.setLineDash([3.5 / k, 4.5 / k]);
+  for (const n of surfNodes) {
+    if (n.plane !== "frontend" || !n.orphan || !surfVisibleNode(n)) continue;
+    const isHot = !active || active.has(n.id);
+    const tip = project(n.x, n.h - dropH, n.z);
+    ctx.strokeStyle = rgba(C.red, isHot ? 0.52 : 0.12);
+    seg(n.px, n.py, tip[0], tip[1]);
+    ctx.setLineDash([]);
+    const cr = 2.4 / Math.sqrt(k);
+    ctx.strokeStyle = rgba(C.red, isHot ? 0.72 : 0.16);
+    seg(tip[0] - cr, tip[1] - cr, tip[0] + cr, tip[1] + cr);
+    seg(tip[0] - cr, tip[1] + cr, tip[0] + cr, tip[1] - cr);
+    ctx.setLineDash([3.5 / k, 4.5 / k]);
+  }
+  ctx.setLineDash([]);
+}
+function drawSurfaceNodes(now, k, project, active) {
+  // Painter's algorithm Z-sort: farthest camera depth first
+  const ordered = surfNodes.slice().sort((a, b) => b.pz - a.pz);
+  const pulse = REDUCED ? 0.5 : (0.5 + 0.5 * Math.sin(now / 380));
+  for (const n of ordered) {
+    if (!surfVisibleNode(n)) continue;
+    const isSel = state.surfSel === n.id;
+    const isHover = state.surfHover && state.surfHover.id === n.id;
+    const isHot = !active || active.has(n.id);
+    const isIssue = !!(n.orphan || n.leak);
+    const style = SURF_COLORS[n.plane];
+    const alpha = isHot ? 1 : 0.22;
+
+    ctx.globalAlpha = alpha;
+    // Soft grounded shadow ellipse on the glass plane
+    ctx.fillStyle = "rgba(4,8,18,0.42)";
+    ctx.beginPath();
+    ctx.ellipse(n.px, n.py + n.pr * 0.45, n.pr * 0.95, n.pr * 0.48, 0, 0, 6.2832);
+    ctx.fill();
+
+    // Red glow halo for SURF001 orphans & SURF003 leaks
+    if (isIssue && isHot) {
+      const haloR = n.pr * (isSel ? 3.2 : 2.35 + pulse * 0.35);
+      const halo = ctx.createRadialGradient(n.px, n.py, n.pr * 0.3, n.px, n.py, haloR);
+      halo.addColorStop(0, rgba(C.red, isSel ? 0.58 : 0.38));
+      halo.addColorStop(1, rgba(C.red, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(n.px, n.py, haloR, 0, 6.2832); ctx.fill();
+    }
+    if (isSel) {
+      const halo = ctx.createRadialGradient(n.px, n.py, n.pr * 0.4, n.px, n.py, n.pr * 3.4 + 14);
+      halo.addColorStop(0, rgba(isIssue ? C.red : C.amber, 0.55));
+      halo.addColorStop(1, rgba(isIssue ? C.red : C.amber, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(n.px, n.py, n.pr * 3.4 + 14, 0, 6.2832); ctx.fill();
+    }
+
+    // Main node disc
+    ctx.beginPath();
+    ctx.arc(n.px, n.py, isSel ? n.pr + 2.5 : n.pr, 0, 6.2832);
+    ctx.fillStyle = isSel ? (isIssue ? "#fca5a5" : C.core) : (isIssue ? "#3b0d17" : style.fill);
+    ctx.fill();
+    ctx.lineWidth = (isSel ? 2.4 : isIssue ? 2.1 : 1.75) / Math.sqrt(k);
+    ctx.strokeStyle = isSel ? "#ffffff" : (isIssue ? C.red : style.stroke);
+    ctx.stroke();
+
+    // Schema/model definitions carry a crisp inner ring on Data Access plane
+    if (n.plane === "data" && n.role === "definition" && !isSel) {
+      ctx.beginPath();
+      ctx.arc(n.px, n.py, Math.max(1.5, n.pr - 2.8), 0, 6.2832);
+      ctx.lineWidth = 0.9 / Math.sqrt(k);
+      ctx.strokeStyle = isIssue ? "#fca5a5" : style.light;
+      ctx.stroke();
+    }
+
+    if (isHover) {
+      ctx.beginPath();
+      ctx.arc(n.px, n.py, n.pr + 4.5 / k, 0, 6.2832);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5 / k;
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+function drawSurfaceLabels(k, active) {
+  const placed = [];
+  for (const id of ["head", "panel", "hint"]) {
+    const elNode = document.getElementById(id);
+    if (!elNode) continue;
+    const box = elNode.getBoundingClientRect();
+    if (box.width > 0 && box.height > 0) placed.push({ x0: box.left, x1: box.right, y0: box.top, y1: box.bottom });
+  }
+  // 1. Plane side titles at farthest-left corner (collision-spaced cleanly)
+  ctx.textAlign = "right";
+  const rows = surfPlanes.filter((p) => p.label)
+    .map((plane) => ({ plane, want: tf.applyY(plane.label[1]) + 4 })).sort((a, b) => a.want - b.want);
+  let prevY = -Infinity, drift = 0;
+  for (const row of rows) { row.y = Math.max(row.want, prevY + 42); prevY = row.y; drift += row.y - row.want; }
+  drift /= rows.length || 1;
+  const v = viewport();
+  for (const { plane, y: spread } of rows) {
+    const style = SURF_COLORS[plane.key];
+    const rawX = tf.applyX(plane.label[0]) - 14;
+    const x = Math.max(152, Math.min(v.x1 - 24, rawX));
+    const y = Math.max(v.y0 + 14, Math.min(v.y1 - 22, spread - drift));
+    ctx.font = `600 12px ${MONO}`;
+    const title = style.title.split("").join("\u200a");
+    ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(7,11,22,0.9)"; ctx.lineJoin = "round";
+    ctx.strokeText(title, x, y);
+    ctx.fillStyle = style.light;
+    ctx.fillText(title, x, y);
+    const noun = plane.key === "frontend" ? "call" : plane.key === "backend" ? "route" : "table";
+    const sub = plane.issues > 0
+      ? `${plural(plane.total, noun)} / ${fmt(plane.issues)} ${plane.issueTag}`
+      : plural(plane.total, noun);
+    ctx.font = `11px ${MONO}`;
+    ctx.strokeText(sub, x, y + 16);
+    ctx.fillStyle = plane.issues > 0 ? "#fca5a5" : "rgba(148,163,184,0.92)";
+    ctx.fillText(sub, x, y + 16);
+    placed.push({ x0: x - 165, x1: x + 6, y0: y - 14, y1: y + 22 });
+  }
+  ctx.textAlign = "left";
+
+  // 2. Culled node labels (hovered -> selected + hops -> top issues -> top landmarks per plane)
+  const tryLabel = (n, color, size) => {
+    if (!surfVisibleNode(n)) return false;
+    const sx = tf.applyX(n.px), sy = tf.applyY(n.py), r = n.pr * k;
+    if (sx < 10 || sx > v.x1 - 12 || sy < v.y0 + 4 || sy > v.y1 - 4) return false;
+    ctx.font = `${size}px ${MONO}`;
+    const text = n.label.length > 30 ? n.label.slice(0, 28) + "…" : n.label;
+    const width = ctx.measureText(text).width;
+    const padX = 5, padY = 2.5;
+    const box = { x0: sx + r + 6, y0: sy - size * 0.72 - padY, x1: sx + r + 6 + width + padX * 2, y1: sy + size * 0.48 + padY };
+    if (box.x1 > v.x1 - 6) return false;
+    for (const p of placed) {
+      if (box.x0 < p.x1 + 8 && box.x1 > p.x0 - 8 && box.y0 < p.y1 + 5 && box.y1 > p.y0 - 5) return false;
+    }
+    placed.push(box);
+    ctx.beginPath();
+    ctx.roundRect(box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0, 4);
+    ctx.fillStyle = "rgba(7,11,22,0.78)";
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.fillText(text, box.x0 + padX, sy + size * 0.32);
+    return true;
+  };
+
+  if (state.surfHover) tryLabel(state.surfHover, "#ffffff", 12);
+  if (state.surfSel) {
+    const sn = surfById.get(state.surfSel);
+    if (sn) {
+      if (sn !== state.surfHover) tryLabel(sn, "#ffffff", 12);
+      for (const e of (surfAdj.get(sn.id) || []).slice(0, 14)) {
+        tryLabel(e.other, e.other.orphan || e.other.leak ? "#fecaca" : SURF_COLORS[e.other.plane].light, 11);
+      }
+    }
+  }
+  const budgetPerPlane = k > 1.35 ? 12 : 7;
+  for (const plane of surfPlanes) {
+    const style = SURF_COLORS[plane.key];
+    const ranked = plane.nodes.slice().sort((a, b) =>
+      ((b.orphan || b.leak) ? 1 : 0) - ((a.orphan || a.leak) ? 1 : 0)
+      || b.deg - a.deg
+      || (b.count || 1) - (a.count || 1)
+      || a.pz - b.pz
+    );
+    let shownCount = 0;
+    for (const n of ranked) {
+      if (shownCount >= budgetPerPlane) break;
+      if (active && !active.has(n.id)) continue;
+      if (n.id === state.surfSel || n === state.surfHover) continue;
+      const col = (n.orphan || n.leak) ? "#fecaca" : style.light;
+      if (tryLabel(n, col, 10.5)) shownCount++;
+    }
+  }
+}
+
 function drawPlanes(k) {
   const project = projector();
   const hw = stage.width / 2, hd = stage.depth / 2;
   const planes = [...bands.values()].sort((x, y) => x.h - y.h);     // lowest first, so upper planes lie over it
+  if (planes.length >= 2) {
+    const loH = planes[0].h, hiH = planes[planes.length - 1].h;
+    ctx.save();
+    ctx.lineWidth = 0.75 / k;
+    ctx.strokeStyle = "rgba(148,163,184,0.14)";
+    ctx.setLineDash([4 / k, 6 / k]);
+    for (const [cx, cz] of [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]]) {
+      const bot = project(cx, loH, cz), top = project(cx, hiH, cz);
+      seg(bot[0], bot[1], top[0], top[1]);
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
   // names sit on the corner farthest to the left, the same corner on every plane so that they keep the order of the stack
   const left = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([x, z]) => x * Math.cos(state.yaw) - z * Math.sin(state.yaw));
   const named = left.indexOf(Math.min(...left));
@@ -689,17 +1214,22 @@ function drawPlanes(k) {
     ctx.moveTo(corners[0][0], corners[0][1]);
     for (let i = 1; i < 4; i++) ctx.lineTo(corners[i][0], corners[i][1]);
     ctx.closePath();
-    ctx.fillStyle = core ? "rgba(52,211,153,0.13)" : "rgba(56,189,248,0.07)";
+    ctx.fillStyle = core ? "rgba(52,211,153,0.13)" : "rgba(56,189,248,0.075)";
     ctx.fill();
-    ctx.lineWidth = (core ? 1.8 : 1.2) / k;
-    ctx.strokeStyle = core ? "rgba(52,211,153,0.9)" : "rgba(125,211,252,0.5)";
+    ctx.lineWidth = (core ? 1.8 : 1.25) / k;
+    ctx.strokeStyle = core ? "rgba(52,211,153,0.9)" : "rgba(125,211,252,0.52)";
     ctx.stroke();
-    // a few ribs across the plane, like the wing panel in the Wingbox image
+    // perspective ribs & cross-grid across each glass plane
     ctx.lineWidth = 0.6 / k;
     ctx.strokeStyle = core ? "rgba(52,211,153,0.22)" : "rgba(125,211,252,0.13)";
     for (let i = 1; i < 6; i++) {
       const x = -hw + (stage.width * i) / 6;
       const from = project(x, plane.h, -hd), to = project(x, plane.h, hd);
+      seg(from[0], from[1], to[0], to[1]);
+    }
+    for (let j = 1; j < 4; j++) {
+      const z = -hd + (stage.depth * j) / 4;
+      const from = project(-hw, plane.h, z), to = project(hw, plane.h, z);
       seg(from[0], from[1], to[0], to[1]);
     }
     plane.label = [corners[named][0], corners[named][1]];
@@ -745,28 +1275,40 @@ function drawHulls(k) {
 }
 
 function seg(x0, y0, x1, y1) { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); }
+function arcSeg(a, b, bow) {
+  if (!bow) { seg(a.px, a.py, b.px, b.py); return; }
+  const mx = (a.px + b.px) * 0.5, my = (a.py + b.py) * 0.5;
+  const dx = b.px - a.px, dy = b.py - a.py, len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len, ny = dx / len;
+  ctx.beginPath();
+  ctx.moveTo(a.px, a.py);
+  ctx.quadraticCurveTo(mx + nx * bow, my + ny * bow, b.px, b.py);
+  ctx.stroke();
+}
 function dot(x, y, r) { ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill(); }
 function drawLinks(now, k, sel, shown) {
   const fade = sel ? 0.5 : 1;
   const hover = state.hover;
+  const isLayers = state.layout === "layers";
   const tiers = [
     { test: (l) => l.w === 1, width: 0.9, alpha: 0.26 },
     { test: (l) => l.w > 1 && l.w <= 5, width: 1.4, alpha: 0.40 },
     { test: (l) => l.w > 5, width: 2.3, alpha: 0.58 },
   ];
-  const dense = (links.length > 6000 ? 0.6 : 1) * (state.layout === "layers" ? 0.55 : 1);
+  const dense = (links.length > 6000 ? 0.6 : 1) * (isLayers ? 0.55 : 1);
   for (const tier of tiers) {
     ctx.strokeStyle = rgba(C.blue, tier.alpha * fade * dense);
     ctx.lineWidth = tier.width / Math.sqrt(k);
     for (const l of links) {
       if (!tier.test(l)) continue;
       if (state.focus && (focusKeyOf(l.source) !== state.focus || focusKeyOf(l.target) !== state.focus)) continue;
-      seg(l.source.px, l.source.py, l.target.px, l.target.py);
+      const bow = isLayers && l.source.layer !== l.target.layer ? 16 : 0;
+      arcSeg(l.source, l.target, bow);
     }
   }
   if (hover) {
     ctx.strokeStyle = rgba(C.ice, 0.85); ctx.lineWidth = 1.5 / Math.sqrt(k);
-    for (const l of links) if (l.source === hover || l.target === hover) seg(l.source.px, l.source.py, l.target.px, l.target.py);
+    for (const l of links) if (l.source === hover || l.target === hover) arcSeg(l.source, l.target, isLayers && l.source.layer !== l.target.layer ? 18 : 0);
   }
   if (sel) {
     // what the selection uses: outgoing dependencies
@@ -802,7 +1344,7 @@ function drawLinks(now, k, sel, shown) {
   if (state.violations) {
     ctx.strokeStyle = rgba(C.red, 0.95); ctx.lineWidth = 2.2 / Math.sqrt(k);
     ctx.setLineDash([7 / k, 5 / k]); ctx.lineDashOffset = REDUCED ? 0 : -(now / 45) / k;
-    for (const l of links) if (l.bad) seg(l.source.px, l.source.py, l.target.px, l.target.py);
+    for (const l of links) if (l.bad) arcSeg(l.source, l.target, isLayers && l.source.layer !== l.target.layer ? 24 : 0);
     ctx.setLineDash([]); ctx.lineDashOffset = 0;
     ctx.fillStyle = C.red;
     for (const l of links) {
@@ -842,8 +1384,9 @@ function drawRings(now, k, sel, shown, elapsed) {
     ctx.beginPath(); ctx.arc(root.px, root.py, outer, 0, 6.2832); ctx.fill();
   }
   if (!REDUCED && sel.total) {
-    const phase = (elapsed % 2600) / 2600;
-    ctx.beginPath(); ctx.arc(root.px, root.py, root.pr + phase * (outer - root.pr), 0, 6.2832);
+    const phase = (Math.max(0, elapsed) % 2600) / 2600;
+    const pulseR = Math.max(0.5, root.pr + phase * (outer - root.pr));
+    ctx.beginPath(); ctx.arc(root.px, root.py, pulseR, 0, 6.2832);
     ctx.strokeStyle = rgba(C.core, (1 - phase) * 0.5); ctx.lineWidth = 1.6 / k; ctx.stroke();
   }
 }
@@ -1030,6 +1573,7 @@ function drawCallout(k, sel) {
 }
 
 // ---------- pointer ----------
+const is3dLayout = () => state.layout === "layers" || state.layout === "surfaces";
 function nodeAt(px, py) {
   const [x, y] = tf.invert([px, py]);
   let best = null, score = Infinity;
@@ -1041,9 +1585,20 @@ function nodeAt(px, py) {
   }
   return best;
 }
+function surfNodeAt(px, py) {
+  const [x, y] = tf.invert([px, py]);
+  let best = null, bestDepth = Infinity;
+  for (const n of surfNodes) {
+    if (!surfVisibleNode(n)) continue;
+    const reach = n.pr + 7 / tf.k;
+    const d = Math.hypot(n.px - x, n.py - y);
+    if (d <= reach && n.pz < bestDepth) { best = n; bestDepth = n.pz; }
+  }
+  return best;
+}
 const zoom = d3.zoom().scaleExtent([0.03, 9])
-  // in the layers view a drag turns the stack, so only the wheel is left to zoom
-  .filter((ev) => (state.layout === "layers" ? ev.type === "wheel" : (!ev.ctrlKey || ev.type === "wheel") && !ev.button))
+  // in 3D views left-drag orbits and right/shift-drag pans, so only wheel drives d3 zoom directly
+  .filter((ev) => (is3dLayout() ? ev.type === "wheel" : (!ev.ctrlKey || ev.type === "wheel") && !ev.button))
   .on("zoom", (ev) => {
   tf = ev.transform;
   if (ev.sourceEvent) { autoFit = false; interacted = true; }
@@ -1052,7 +1607,7 @@ const zoom = d3.zoom().scaleExtent([0.03, 9])
 const drag = d3.drag()
   .container(canvas)
   .subject((ev) => {
-    const n = state.layout === "layers" ? null : nodeAt(ev.x, ev.y);
+    const n = is3dLayout() ? null : nodeAt(ev.x, ev.y);
     return n ? { node: n, x: tf.applyX(n.px), y: tf.applyY(n.py) } : null;
   })
   .on("start", (ev) => { interacted = true; autoFit = false; if (!ev.active) sim.alphaTarget(0.25).restart(); })
@@ -1064,27 +1619,60 @@ const drag = d3.drag()
   });
 d3.select(canvas).call(drag).call(zoom).on("dblclick.zoom", null);
 
-let turn = null, skipClick = false;
+let turn = null, pan3d = null, skipClick = false;
+canvas.addEventListener("contextmenu", (ev) => { if (is3dLayout()) ev.preventDefault(); });
 canvas.addEventListener("pointerdown", (ev) => {
-  if (state.layout === "layers" && !ev.button) turn = { x: ev.clientX, y: ev.clientY, moved: 0 };
+  if (!is3dLayout()) return;
+  if (ev.button === 2 || ev.button === 1 || (ev.button === 0 && ev.shiftKey)) {
+    pan3d = { x: ev.clientX, y: ev.clientY, moved: 0 };
+  } else if (!ev.button) {
+    turn = { x: ev.clientX, y: ev.clientY, moved: 0 };
+  }
 });
 window.addEventListener("pointermove", (ev) => {
+  if (pan3d) {
+    const dx = ev.clientX - pan3d.x, dy = ev.clientY - pan3d.y;
+    pan3d.x = ev.clientX; pan3d.y = ev.clientY; pan3d.moved += Math.abs(dx) + Math.abs(dy);
+    if (pan3d.moved < 4) return;
+    interacted = true; autoFit = false;
+    const next = d3.zoomIdentity.translate(tf.x + dx, tf.y + dy).scale(tf.k);
+    d3.select(canvas).call(zoom.transform, next);
+    return;
+  }
   if (!turn) return;
   const dx = ev.clientX - turn.x, dy = ev.clientY - turn.y;
   turn.x = ev.clientX; turn.y = ev.clientY; turn.moved += Math.abs(dx) + Math.abs(dy);
   if (turn.moved < 5) return;
   state.spin = false; interacted = true; autoFit = false;
   state.yaw -= dx * 0.006;
-  state.pitch = Math.max(0.1, Math.min(1.35, state.pitch + dy * 0.004));
+  state.pitch = Math.max(0.12, Math.min(1.35, state.pitch + dy * 0.0045));
   requestDraw();
 });
 window.addEventListener("pointerup", () => {
+  if (pan3d && pan3d.moved >= 4) skipClick = true;
   if (turn && turn.moved >= 5) { skipClick = true; writeHash(); }
-  turn = null;
+  pan3d = null; turn = null;
 });
 
 const tip = document.getElementById("tip");
 canvas.addEventListener("mousemove", (ev) => {
+  if (state.layout === "surfaces") {
+    const sn = surfNodeAt(ev.clientX, ev.clientY);
+    if (sn !== state.surfHover) { state.surfHover = sn; canvas.classList.toggle("over", !!sn); requestDraw(); }
+    if (!sn) { tip.style.display = "none"; return; }
+    tip.replaceChildren();
+    const planeTag = SURF_COLORS[sn.plane].title;
+    const issueTag = sn.orphan ? " / SURF001 orphan call" : sn.leak ? " / SURF003 data-access leak" : "";
+    const detail = sn.plane === "data"
+      ? `${planeTag} / ${sn.kind}${sn.count > 1 ? " / " + plural(sn.count, "ref") : ""} / ${sn.file}:${sn.line}${issueTag}`
+      : `${planeTag} / ${sn.client || sn.framework || "endpoint"} / ${sn.file}:${sn.line}${issueTag}`;
+    tip.append(sn.label, el("small", { text: detail }));
+    tip.style.display = "block";
+    const box = tip.getBoundingClientRect();
+    tip.style.left = Math.min(W - box.width - 8, ev.clientX + 14) + "px";
+    tip.style.top = Math.min(H - box.height - 8, ev.clientY + 14) + "px";
+    return;
+  }
   const n = nodeAt(ev.clientX, ev.clientY);
   if (n !== state.hover) { state.hover = n; canvas.classList.toggle("over", !!n); requestDraw(); }
   if (!n) { tip.style.display = "none"; return; }
@@ -1100,14 +1688,20 @@ canvas.addEventListener("mousemove", (ev) => {
   tip.style.left = Math.min(W - box.width - 8, ev.clientX + 14) + "px";
   tip.style.top = Math.min(H - box.height - 8, ev.clientY + 14) + "px";
 });
-canvas.addEventListener("mouseleave", () => { state.hover = null; tip.style.display = "none"; requestDraw(); });
+canvas.addEventListener("mouseleave", () => { state.hover = null; state.surfHover = null; tip.style.display = "none"; requestDraw(); });
 canvas.addEventListener("click", (ev) => {
   if (skipClick) { skipClick = false; return; }
   interacted = true;
+  if (state.layout === "surfaces") {
+    const sn = surfNodeAt(ev.clientX, ev.clientY);
+    if (sn) selectSurface(sn.id); else if (state.surfSel) selectSurface(null);
+    return;
+  }
   const n = nodeAt(ev.clientX, ev.clientY);
   if (n) select(n.key, true); else if (state.sel) select(null);
 });
 canvas.addEventListener("dblclick", (ev) => {
+  if (state.layout === "surfaces") return;
   const n = nodeAt(ev.clientX, ev.clientY);
   if (!n || packages.size < 2) return;
   interacted = true; autoFit = false;
@@ -1116,19 +1710,63 @@ canvas.addEventListener("dblclick", (ev) => {
   rebuild(); renderPills(); renderPanel(true); writeHash();
 });
 window.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") { state.focus = null; select(null); document.getElementById("hits").classList.remove("on"); }
-  else if (ev.key === "/" && document.activeElement.id !== "search") { ev.preventDefault(); document.getElementById("search").focus(); }
+  const typing = document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA");
+  if (ev.key === "Escape") {
+    state.focus = null;
+    if (state.layout === "surfaces") selectSurface(null); else select(null);
+    const hits = document.getElementById("hits");
+    if (hits) hits.classList.remove("on");
+  } else if (ev.key === "/" && !typing) {
+    ev.preventDefault();
+    const s = document.getElementById("search");
+    if (s) s.focus();
+  } else if (!typing && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+    if (ev.key === "2") setLayout("graph");
+    else if (ev.key === "3") setLayout(HAS_SURFACES ? "surfaces" : "layers");
+    else if (ev.key === "r" || ev.key === "R") reset3D();
+  }
 });
 window.addEventListener("resize", () => {
   resize();
   if (interacted) return;
   // keep the framing the page chose: a fit of the whole graph would freeze a blast that is still unfolding
-  const n = !autoFit && state.sel && nodeByKey.get(state.sel.key);
+  const n = !autoFit && state.layout !== "surfaces" && state.sel && nodeByKey.get(state.sel.key);
   if (n) focusOn(n, 0); else fit(0);
 });
 
 // ---------- actions ----------
+function updateHint() {
+  const hint = document.getElementById("hint");
+  if (!hint) return;
+  if (state.layout === "surfaces") {
+    hint.textContent = "drag: orbit  /  right-drag or shift+drag: pan  /  scroll: zoom  /  click: inspect surface  /  2: 2D graph  /  R: reset  /  esc: clear";
+  } else if (state.layout === "layers") {
+    hint.textContent = "drag: orbit  /  right-drag or shift+drag: pan  /  scroll: zoom  /  click: blast radius  /  2: 2D graph  /  R: reset  /  esc: clear";
+  } else {
+    hint.textContent = "click: blast radius  /  double-click: open or close a package  /  drag: move  /  scroll: zoom  /  3: 3D view  /  R: fit  /  esc: clear";
+  }
+}
+function selectSurface(id) {
+  state.surfSel = id && surfById.has(id) ? id : null;
+  renderPanel(true);
+  writeHash();
+  requestDraw();
+}
+function reset3D() {
+  if (state.layout === "surfaces") {
+    state.yaw = SURF_DEFAULT_YAW; state.pitch = SURF_DEFAULT_PITCH; state.roll = 0; state.spin = false;
+    state.surfFilter = "all";
+    renderPills();
+  } else if (state.layout === "layers") {
+    state.yaw = LAYERS_DEFAULT_YAW; state.pitch = LAYERS_DEFAULT_PITCH; state.roll = 0; state.spin = true;
+  }
+  autoFit = false;
+  fit(450);
+  writeHash();
+  requestDraw();
+}
 function selectModule(i, quiet) {
+  if (state.layout === "surfaces") setLayout("graph");
   if (!state.expanded.has(pkgOf[i])) {
     state.expanded.add(pkgOf[i]);
     rebuild(); renderPills();
@@ -1137,16 +1775,24 @@ function selectModule(i, quiet) {
   select("m" + i, quiet);
 }
 function setLayout(layout) {
+  if (layout === "surfaces" && !HAS_SURFACES) layout = "layers";
   if (state.layout === layout) return;
   state.layout = layout;
+  tip.style.display = "none"; state.hover = null; state.surfHover = null;
   const root = state.sel && nodeByKey.get(state.sel.key);
   if (root) { if (layout === "graph") { root.fx = root.x; root.fy = root.y; } else { root.fx = null; root.fy = null; } }
+  if (layout === "surfaces") {
+    state.yaw = SURF_DEFAULT_YAW; state.pitch = SURF_DEFAULT_PITCH; state.roll = 0; state.spin = false;
+  } else if (layout === "layers") {
+    state.yaw = LAYERS_DEFAULT_YAW; state.pitch = LAYERS_DEFAULT_PITCH; state.roll = 0; state.spin = true;
+  }
+  autoFit = is3dLayout() || !state.sel; interacted = false;
+  updateHint();
+  renderPills(); renderPanel(true);
   layoutBands(); applyForces();
   settle(0.9);
-  state.spin = layout === "layers";
-  autoFit = layout === "layers" || !state.sel; interacted = false;
-  renderPills(); writeHash();
-  if (state.sel) setTimeout(() => { const n = state.sel && nodeByKey.get(state.sel.key); if (n) focusOn(n); }, 900);
+  writeHash();
+  if (layout !== "surfaces" && state.sel) setTimeout(() => { const n = state.sel && nodeByKey.get(state.sel.key); if (n) focusOn(n); }, 900);
 }
 function setAllExpanded(open) {
   state.expanded = new Set(open ? packages.keys() : []);
@@ -1165,12 +1811,32 @@ function renderPills() {
     el("span", { class: "cap", text: caption }),
     options.map(([value, label]) => el("button", { type: "button", "aria-pressed": String(current === value), text: label, onclick: () => pick(value) })));
   const allOpen = state.expanded.size === packages.size;
+  const isSurf = state.layout === "surfaces";
   const hits = el("div", { id: "hits" });
-  const search = el("input", { id: "search", type: "search", placeholder: "find a file  /", autocomplete: "off", "aria-label": "Find a file" });
+  const search = el("input", {
+    id: "search", type: "search",
+    placeholder: isSurf ? "find route / table  /" : "find a file  /",
+    autocomplete: "off", "aria-label": isSurf ? "Find a surface node" : "Find a file",
+  });
   search.addEventListener("input", () => {
     const q = search.value.trim().toLowerCase();
     hits.replaceChildren();
     if (q.length < 2) { hits.classList.remove("on"); return; }
+    if (state.layout === "surfaces") {
+      const found = [];
+      for (const sn of surfNodes) {
+        if (found.length >= 12) break;
+        if (sn.label.toLowerCase().includes(q) || sn.file.toLowerCase().includes(q) || (sn.path || "").toLowerCase().includes(q) || (sn.target || "").toLowerCase().includes(q)) {
+          found.push(sn);
+        }
+      }
+      for (const sn of found) {
+        hits.append(surfaceRow(sn, () => { hits.classList.remove("on"); search.value = ""; }));
+      }
+      if (!found.length) hits.append(el("div", { class: "more", text: "no surface matches" }));
+      hits.classList.add("on");
+      return;
+    }
     const found = [];
     for (let i = 0; i < N && found.length < 12; i++) if (MODS[i].file.toLowerCase().includes(q)) found.push(i);
     for (const i of found) hits.append(fileRow(i, fmt(MODS[i].in), () => { hits.classList.remove("on"); search.value = ""; }));
@@ -1178,18 +1844,178 @@ function renderPills() {
     hits.classList.add("on");
   });
   search.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && hits.firstChild && hits.firstChild.click) hits.firstChild.click(); });
-  const pills = [
-    seg("view", [["graph", "graph"], ["layers", "layers"]], state.layout, setLayout),
-    seg("colour", [["wire", "wireframe"], ["layers", "layers"], ["packages", "packages"]], state.color, (v) => { state.color = v; state.focus = null; renderPills(); renderPanel(); writeHash(); requestDraw(); }),
-    seg("hops", [1, 2, 3, 4].map((d) => [d, String(d)]), state.depth, setDepth),
-    el("button", { class: DATA.violations.length ? "pill warn" : "pill", type: "button", "aria-pressed": String(state.violations), disabled: DATA.violations.length === 0,
-      text: `${plural(DATA.violations.length, "boundary violation")}`, onclick: () => { state.violations = !state.violations; renderPills(); writeHash(); requestDraw(); } }),
-    packages.size > 1 && (N <= EXPAND_ALL_LIMIT || allOpen)
-      ? el("button", { class: "pill", type: "button", text: allOpen ? "close packages" : "open all packages", onclick: () => setAllExpanded(!allOpen) }) : null,
-    el("button", { class: "pill", type: "button", text: "fit", onclick: () => { autoFit = false; fit(600); } }),
-    el("div", { id: "searchbox" }, search, hits),
-  ];
+
+  const viewOptions = HAS_SURFACES
+    ? [["graph", "2D Graph"], ["surfaces", "3D Surfaces"], ["layers", "3D Layers"]]
+    : [["graph", "2D Graph"], ["layers", "3D Layers"]];
+
+  let pills;
+  if (isSurf) {
+    const totalIssues = (SURF_SUMMARY.orphans || 0) + (SURF_SUMMARY.leaks || 0);
+    const filterOpts = [["all", "all"]];
+    if (totalIssues > 0) filterOpts.push(["issues", `issues (${fmt(totalIssues)})`]);
+    if (surfLinks.length > 0) filterOpts.push(["contracts", `linked (${fmt(surfLinks.length)})`]);
+    pills = [
+      seg("view", viewOptions, state.layout, setLayout),
+      filterOpts.length > 1 ? seg("show", filterOpts, state.surfFilter, (v) => { state.surfFilter = v; renderPills(); requestDraw(); }) : null,
+      totalIssues > 0 ? el("button", {
+        class: "pill warn", type: "button", "aria-pressed": String(state.surfFilter === "issues"),
+        text: `${SURF_SUMMARY.orphans ? fmt(SURF_SUMMARY.orphans) + " SURF001" : ""}${SURF_SUMMARY.orphans && SURF_SUMMARY.leaks ? " / " : ""}${SURF_SUMMARY.leaks ? fmt(SURF_SUMMARY.leaks) + " SURF003" : ""}`,
+        onclick: () => { state.surfFilter = state.surfFilter === "issues" ? "all" : "issues"; renderPills(); requestDraw(); },
+      }) : null,
+      el("button", { class: "pill", type: "button", text: state.spin ? "pause orbit" : "orbit", "aria-pressed": String(state.spin), onclick: () => { state.spin = !state.spin; renderPills(); requestDraw(); } }),
+      el("button", { class: "pill", type: "button", text: "reset", onclick: reset3D }),
+      el("div", { id: "searchbox" }, search, hits),
+    ];
+  } else {
+    pills = [
+      seg("view", viewOptions, state.layout, setLayout),
+      seg("colour", [["wire", "wireframe"], ["layers", "layers"], ["packages", "packages"]], state.color, (v) => { state.color = v; state.focus = null; renderPills(); renderPanel(); writeHash(); requestDraw(); }),
+      seg("hops", [1, 2, 3, 4].map((d) => [d, String(d)]), state.depth, setDepth),
+      el("button", { class: DATA.violations.length ? "pill warn" : "pill", type: "button", "aria-pressed": String(state.violations), disabled: DATA.violations.length === 0,
+        text: `${plural(DATA.violations.length, "boundary violation")}`, onclick: () => { state.violations = !state.violations; renderPills(); writeHash(); requestDraw(); } }),
+      packages.size > 1 && (N <= EXPAND_ALL_LIMIT || allOpen)
+        ? el("button", { class: "pill", type: "button", text: allOpen ? "close packages" : "open all packages", onclick: () => setAllExpanded(!allOpen) }) : null,
+      state.layout === "layers"
+        ? el("button", { class: "pill", type: "button", text: "reset", onclick: reset3D })
+        : el("button", { class: "pill", type: "button", text: "fit", onclick: () => { autoFit = false; fit(600); } }),
+      el("div", { id: "searchbox" }, search, hits),
+    ];
+  }
   document.getElementById("pills").replaceChildren(...pills.filter(Boolean));
+}
+
+// ---------- surface inspector panel ----------
+function surfaceRow(sn, after) {
+  const col = (sn.orphan || sn.leak) ? C.red : SURF_COLORS[sn.plane].stroke;
+  const tag = sn.orphan ? "SURF001" : sn.leak ? "SURF003" : (sn.plane === "data" && sn.count > 1 ? fmt(sn.count) : (sn.deg ? fmt(sn.deg) : ""));
+  return el("button", {
+    class: "row" + (state.surfSel === sn.id ? " on" : ""), type: "button",
+    title: `${sn.label} (${sn.file}:${sn.line})`,
+    onclick: () => { interacted = true; if (after) after(); selectSurface(sn.id); },
+  },
+    el("span", { class: "sw", style: `border-color:${col}` }),
+    el("span", { class: "f" }, el("bdi", { text: sn.label })),
+    tag ? el("span", { class: "n", text: tag }) : null);
+}
+function surfaceSelectionCard(sn) {
+  const isIssue = !!(sn.orphan || sn.leak);
+  const planeCls = sn.plane === "frontend" ? "fe" : sn.plane === "backend" ? "be" : "da";
+  const badges = [el("span", { class: `badge ${planeCls}`, text: SURF_COLORS[sn.plane].title })];
+  if (sn.orphan) badges.push(el("span", { class: "badge err", text: "SURF001 orphan" }));
+  else if (sn.leak) badges.push(el("span", { class: "badge err", text: "SURF003 leak" }));
+  else if (sn.plane === "frontend" && sn.deg > 0) badges.push(el("span", { class: "badge ok", text: "matched" }));
+
+  const metaParts = [`${sn.file}:${sn.line}`];
+  if (sn.client) metaParts.push(sn.client);
+  if (sn.framework) metaParts.push(sn.framework);
+  if (sn.source) metaParts.push(sn.source);
+  if (sn.service && sn.service !== "root") metaParts.push(`service: ${sn.service}`);
+  if (sn.count > 1) metaParts.push(plural(sn.count, "reference"));
+
+  const card = el("div", { class: isIssue ? "card err" : "card surf" },
+    el("button", { class: "close", type: "button", "aria-label": "Clear surface selection", text: "esc ×", onclick: () => selectSurface(null) }),
+    el("div", { class: "badges" }, ...badges),
+    el("div", { class: "name", text: sn.label }),
+    el("div", { class: "meta", text: metaParts.join("  /  ") }),
+  );
+
+  if (sn.orphan) {
+    const issue = el("div", { class: "issue-box", text: `SURF001: Frontend call "${sn.method} ${sn.path}" has no matching backend route or OpenAPI endpoint.` });
+    if (sn.hint) issue.append(el("small", { text: sn.hint }));
+    card.append(issue);
+  }
+  if (sn.leak) {
+    const issue = el("div", { class: "issue-box", text: sn.leakReason || `SURF003: Data-access boundary leak at ${sn.file}:${sn.line}.` });
+    if (sn.hint) issue.append(el("small", { text: sn.hint }));
+    card.append(issue);
+  }
+
+  const surfCmd = `wingbox surfaces --files ${shellWord(sn.file)}`;
+  const copyBtn = el("button", { type: "button", text: "copy", onclick: () => {
+    const done = () => { copyBtn.textContent = "copied"; setTimeout(() => { copyBtn.textContent = "copy"; }, 1400); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(surfCmd).then(done, () => {});
+  } });
+  card.append(el("div", { class: "cmd" }, el("code", { text: surfCmd }), copyBtn));
+
+  if (sn.module >= 0 && sn.module < N) {
+    card.append(el("button", {
+      class: "jump-btn", type: "button", text: "Inspect module in 2D Graph ->",
+      onclick: () => { selectModule(sn.module); },
+    }));
+  }
+
+  const hops = surfAdj.get(sn.id) || [];
+  if (hops.length) {
+    const outHops = hops.filter((h) => h.dir === "out");
+    const inHops = hops.filter((h) => h.dir === "in");
+    if (inHops.length) {
+      card.append(el("div", { class: "sub", text: `called by (${fmt(inHops.length)})` }), ...inHops.slice(0, 12).map((h) => surfaceRow(h.other)));
+    }
+    if (outHops.length) {
+      card.append(el("div", { class: "sub dep", text: `connects to (${fmt(outHops.length)})` }), ...outHops.slice(0, 12).map((h) => surfaceRow(h.other)));
+    }
+  } else if (!sn.orphan) {
+    card.append(el("div", { class: "note", text: "No direct cross-surface hops detected for this node." }));
+  }
+
+  if (sn.files && sn.files.length > 1) {
+    card.append(el("div", { class: "sub dep", text: `locations (${fmt(sn.files.length)}${sn.count > sn.files.length ? " shown of " + fmt(sn.count) : ""})` }));
+    for (const loc of sn.files) card.append(el("div", { class: "more", text: loc }));
+  }
+  return card;
+}
+function renderSurfacePanel(toTop) {
+  const panel = document.getElementById("panel");
+  const parts = [];
+  const selNode = state.surfSel ? surfById.get(state.surfSel) : null;
+  if (selNode) parts.push(el("h2", { text: "Surface inspector" }), surfaceSelectionCard(selNode));
+
+  parts.push(el("h2", { text: "3-Surface overview" }), el("div", { class: "sgrid" },
+    el("div", { class: "stile fe" }, el("b", { text: fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend) }), el("span", { text: "frontend calls" })),
+    el("div", { class: "stile be" }, el("b", { text: fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend) }), el("span", { text: "backend routes" })),
+    el("div", { class: "stile da" }, el("b", { text: fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data) }), el("span", { text: "data targets" })),
+    el("div", { class: "stile" }, el("b", { text: fmt(SURF_SUMMARY.matched || 0) }), el("span", { text: "matched APIs" })),
+    el("div", { class: SURF_SUMMARY.orphans ? "stile err" : "stile" }, el("b", { text: fmt(SURF_SUMMARY.orphans || 0) }), el("span", { text: "SURF001 orphans" })),
+    el("div", { class: SURF_SUMMARY.leaks ? "stile err" : "stile" }, el("b", { text: fmt(SURF_SUMMARY.leaks || 0) }), el("span", { text: "SURF003 leaks" })),
+  ));
+  if (SURF_SUMMARY.truncated) {
+    parts.push(el("div", { class: "note", text: `Showing top ${fmt(surfNodes.length)} highest-priority surface nodes for interactive clarity.` }));
+  }
+
+  const issues = surfNodes.filter((n) => n.orphan || n.leak);
+  parts.push(el("h2", { text: `Cross-surface findings (${fmt(issues.length)})` }));
+  if (issues.length) {
+    for (const sn of issues.slice(0, 18)) parts.push(surfaceRow(sn));
+    if (issues.length > 18) parts.push(el("div", { class: "more", text: `+ ${fmt(issues.length - 18)} more: wingbox surfaces` }));
+  } else {
+    parts.push(el("div", { class: "note", text: "Clean: no SURF001 orphan calls or SURF003 data-access leaks detected." }));
+  }
+
+  const beNodes = surfNodes.filter((n) => n.plane === "backend");
+  if (beNodes.length) {
+    parts.push(el("h2", { text: `Backend API (${fmt(beNodes.length)})` }), ...beNodes.slice(0, 12).map((sn) => surfaceRow(sn)));
+    if (beNodes.length > 12) parts.push(el("div", { class: "more", text: `+ ${fmt(beNodes.length - 12)} more routes` }));
+  }
+  const daNodes = surfNodes.filter((n) => n.plane === "data");
+  if (daNodes.length) {
+    parts.push(el("h2", { text: `Data Access (${fmt(daNodes.length)})` }), ...daNodes.slice(0, 14).map((sn) => surfaceRow(sn)));
+    if (daNodes.length > 14) parts.push(el("div", { class: "more", text: `+ ${fmt(daNodes.length - 14)} more targets` }));
+  }
+  const feNodes = surfNodes.filter((n) => n.plane === "frontend");
+  if (feNodes.length) {
+    parts.push(el("h2", { text: `Frontend API (${fmt(feNodes.length)})` }), ...feNodes.slice(0, 12).map((sn) => surfaceRow(sn)));
+    if (feNodes.length > 12) parts.push(el("div", { class: "more", text: `+ ${fmt(feNodes.length - 12)} more calls` }));
+  }
+
+  parts.push(el("div", { class: "foot" },
+    el("div", {}, "table view: ", el("a", { href: "REPORT.md", text: "REPORT.md" })),
+    el("div", { text: `generated ${DATA.generated} by wingbox ${DATA.version}` }),
+    el("div", {}, el("a", { href: "https://github.com/aileron-tech/wingbox", rel: "noopener", text: "github.com/aileron-tech/wingbox" })),
+    el("div", { text: "static 3-surface extraction: offline canvas 3D" })));
+  const scroll = panel.scrollTop;
+  panel.replaceChildren(...parts.flat());
+  panel.scrollTop = toTop ? 0 : scroll;
 }
 
 // ---------- panel ----------
@@ -1274,6 +2100,7 @@ function matrix() {
   return el("table", { class: "mx" }, el("thead", {}, head), el("tbody", {}, body));
 }
 function renderPanel(toTop) {
+  if (state.layout === "surfaces") { renderSurfacePanel(toTop); return; }
   const panel = document.getElementById("panel");
   const top = MODS.map((m, i) => i).filter((i) => MODS[i].in > 0 && layerName(i) !== "test")
     .sort((a, b) => MODS[b].in - MODS[a].in || MODS[b].reach - MODS[a].reach || (MODS[a].file < MODS[b].file ? -1 : 1)).slice(0, 12);
@@ -1307,18 +2134,24 @@ function renderPanel(toTop) {
   panel.scrollTop = toTop ? 0 : scroll;
 }
 
-// ---------- link state: map.html#select=src/file.ts&view=layers ----------
+// ---------- link state: map.html#select=src/file.ts&view=surfaces ----------
 function writeHash() {
   const parts = [];
-  if (state.sel) {
-    const n = nodeByKey.get(state.sel.key);
-    if (n && n.type === "m") parts.push("select=" + encodeURIComponent(MODS[n.i].file));
-  } else if (interacted) parts.push("select=none");
-  if (state.layout !== "graph") parts.push("view=" + state.layout);
-  if (state.layout === "layers" && !state.spin) parts.push("yaw=" + state.yaw.toFixed(2), "pitch=" + state.pitch.toFixed(2));
-  if (state.color !== "wire") parts.push("colour=" + state.color);
-  if (state.depth !== DATA.depth) parts.push("hops=" + state.depth);
-  if (state.violations) parts.push("violations=1");
+  if (state.layout === "surfaces") {
+    parts.push("view=surfaces");
+    if (state.surfSel) parts.push("surface=" + encodeURIComponent(state.surfSel));
+    if (!state.spin) parts.push("yaw=" + state.yaw.toFixed(2), "pitch=" + state.pitch.toFixed(2));
+  } else {
+    if (state.sel) {
+      const n = nodeByKey.get(state.sel.key);
+      if (n && n.type === "m") parts.push("select=" + encodeURIComponent(MODS[n.i].file));
+    } else if (interacted) parts.push("select=none");
+    if (state.layout !== "graph") parts.push("view=" + state.layout);
+    if (state.layout === "layers" && !state.spin) parts.push("yaw=" + state.yaw.toFixed(2), "pitch=" + state.pitch.toFixed(2));
+    if (state.color !== "wire") parts.push("colour=" + state.color);
+    if (state.depth !== DATA.depth) parts.push("hops=" + state.depth);
+    if (state.violations) parts.push("violations=1");
+  }
   try { history.replaceState(null, "", parts.length ? "#" + parts.join("&") : location.pathname + location.search); } catch (error) { /* file:// may refuse; the map still works */ }
 }
 function readHash() {
@@ -1332,22 +2165,32 @@ function readHash() {
 
 // ---------- start ----------
 document.getElementById("title").textContent = DATA.project;
+const surfSummaryBits = HAS_SURFACES
+  ? `, ${fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend)} frontend / ${fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend)} backend / ${fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data)} data surfaces`
+  : "";
 document.getElementById("lede").textContent =
-  `${plural(N, "module")}, ${dependencies(EDGES.length)}, ${plural(DATA.violations.length, "boundary violation")}`;
+  `${plural(N, "module")}, ${dependencies(EDGES.length)}, ${plural(DATA.violations.length, "boundary violation")}${surfSummaryBits}`;
 const opts = readHash();
-if (opts.view === "layers") state.layout = "layers";
+if (opts.view === "surfaces") {
+  state.layout = HAS_SURFACES ? "surfaces" : "layers";
+  if (state.layout === "surfaces") { state.yaw = SURF_DEFAULT_YAW; state.pitch = SURF_DEFAULT_PITCH; state.spin = false; }
+} else if (opts.view === "layers") {
+  state.layout = "layers";
+}
+if (opts.surface && surfById.has(opts.surface)) state.surfSel = opts.surface;
 if (opts.yaw !== undefined && isFinite(+opts.yaw)) { state.yaw = +opts.yaw; state.spin = false; }
-if (opts.pitch !== undefined && isFinite(+opts.pitch)) state.pitch = Math.max(0.1, Math.min(1.35, +opts.pitch));
+if (opts.pitch !== undefined && isFinite(+opts.pitch)) state.pitch = Math.max(0.12, Math.min(1.35, +opts.pitch));
 if (["layers", "packages"].includes(opts.colour)) state.color = opts.colour;
 if (+opts.hops >= 1 && +opts.hops <= 4) state.depth = +opts.hops;
 if (opts.violations === "1" && DATA.violations.length) state.violations = true;
 resize();
 rebuild();
+updateHint();
 renderPills(); renderPanel(true);
 const wanted = opts.select && opts.select !== "none" ? MODS.findIndex((m) => m.file === opts.select) : -1;
 const first = wanted >= 0 ? wanted : opts.select === "none" ? -1 : DATA.start;
-if (first >= 0) {
-  setTimeout(() => { if (!interacted || wanted >= 0) selectModule(first); }, REDUCED ? 0 : Math.min(2600, 900 + nodes.length * 2));
+if (first >= 0 && state.layout !== "surfaces") {
+  setTimeout(() => { if ((!interacted || wanted >= 0) && state.layout !== "surfaces") selectModule(first); }, REDUCED ? 0 : Math.min(2600, 900 + nodes.length * 2));
 }
 })();
 </script>
