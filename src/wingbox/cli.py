@@ -2957,6 +2957,191 @@ def _inspect_command(rest: list[str], cwd: str) -> int:
     return result.exit_code
 
 
+SYSTEM_USAGE = """Usage:
+  wingbox system build [ROOT] [--root DIR] [--deterministic] [--no-cache] [--json | --human]
+  wingbox system trace <TARGET> [--direction in|out|both] [--depth N] [--max-paths N] [--root DIR] [--no-auto-build] [--json | --human]
+  wingbox system slice [TARGET ...] [--diff [REF]] [--depth N] [--root DIR] [--no-auto-build] [--json | --human]
+
+Build and query the unified System Graph (.wingbox/system.sexp):
+  build   Extract routes, tables, events/queues, env names, external URLs, and infra topology
+  trace   Traverse end-to-end chains across code imports and system nodes
+  slice   Compute minimal runnable subgraph, required_infra, affected_tests, and cut_edges"""
+
+
+def _load_code_graph_optional(root: str) -> Any:
+    """Load `.wingbox/index.sexp` if present, otherwise return None."""
+    idx_path = os.path.join(root, ".wingbox", "index.sexp")
+    if not os.path.isfile(idx_path):
+        return None
+    search = load_script("code_graph_search")
+    graph = search.CodeGraph()
+    graph.load(idx_path)
+    return graph
+
+
+def _system_command(rest: list[str], cwd: str) -> int:
+    """Dispatch `wingbox system {build,trace,slice}`."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    if not rest or rest[0] in ("-h", "--help", "help"):
+        print(SYSTEM_USAGE)
+        return 0 if rest else 2
+
+    sub = rest[0]
+    sub_rest = rest[1:]
+    if sub not in ("build", "trace", "slice"):
+        print(f"[wingbox system] ERROR: unknown subcommand {sub!r}\n{SYSTEM_USAGE}", file=sys.stderr)
+        return 2
+    if any(a in ("-h", "--help", "help") for a in sub_rest):
+        print(SYSTEM_USAGE)
+        return 0
+
+    fmt, fmt_err = _parse_output_format(sub_rest, f"wingbox system {sub}")
+    if fmt_err:
+        return fmt_err
+
+    root_arg: Optional[str] = None
+    direction = "both"
+    depth = 4 if sub == "trace" else 2
+    max_paths = 40
+    diff_ref: Optional[str] = None
+    deterministic = False
+    use_cache = True
+    auto_build = True
+    positionals: list[str] = []
+
+    idx = 0
+    while idx < len(sub_rest):
+        tok = sub_rest[idx]
+        if tok == "--root":
+            if idx + 1 >= len(sub_rest):
+                print(f"[wingbox system {sub}] ERROR: --root requires a directory", file=sys.stderr)
+                return 2
+            root_arg = os.path.normpath(os.path.join(cwd, sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--format":
+            idx += 2
+            continue
+        if tok in ("--json", "--sexp", "--human"):
+            idx += 1
+            continue
+        if tok == "--deterministic":
+            deterministic = True
+            idx += 1
+            continue
+        if tok == "--no-cache":
+            use_cache = False
+            idx += 1
+            continue
+        if tok == "--no-auto-build":
+            auto_build = False
+            idx += 1
+            continue
+        if tok == "--direction":
+            if idx + 1 >= len(sub_rest) or sub_rest[idx + 1] not in ("in", "out", "both"):
+                print(f"[wingbox system {sub}] ERROR: --direction must be in, out, or both", file=sys.stderr)
+                return 2
+            direction = sub_rest[idx + 1]
+            idx += 2
+            continue
+        if tok == "--depth":
+            if idx + 1 >= len(sub_rest) or not sub_rest[idx + 1].isdigit():
+                print(f"[wingbox system {sub}] ERROR: --depth requires a positive integer", file=sys.stderr)
+                return 2
+            depth = max(1, int(sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--max-paths":
+            if idx + 1 >= len(sub_rest) or not sub_rest[idx + 1].isdigit():
+                print(f"[wingbox system {sub}] ERROR: --max-paths requires a positive integer", file=sys.stderr)
+                return 2
+            max_paths = max(1, int(sub_rest[idx + 1]))
+            idx += 2
+            continue
+        if tok == "--diff":
+            if idx + 1 < len(sub_rest) and not sub_rest[idx + 1].startswith("-"):
+                diff_ref = sub_rest[idx + 1]
+                idx += 2
+            else:
+                diff_ref = "HEAD"
+                idx += 1
+            continue
+        if tok.startswith("-"):
+            print(f"[wingbox system {sub}] ERROR: unknown option {tok!r}\n{SYSTEM_USAGE}", file=sys.stderr)
+            return 2
+        positionals.append(tok)
+        idx += 1
+
+    if sub == "build" and positionals and root_arg is None:
+        root_arg = os.path.normpath(os.path.join(cwd, positionals[0]))
+
+    root = root_arg or _find_root(cwd) or cwd
+    sys_mod = load_script("system_graph")
+
+    if sub == "build":
+        _, stats = sys_mod.build_system_graph(
+            _Path(root),
+            use_cache=use_cache,
+            deterministic=deterministic,
+            write_artifact=True,
+        )
+        if fmt == "json":
+            print(_json.dumps(stats, indent=2, sort_keys=True))
+        else:
+            print(sys_mod.format_build_human(stats))
+        return 0
+
+    try:
+        sys_graph = sys_mod.load_or_build_system_graph(
+            _Path(root),
+            auto_build=auto_build,
+            use_cache=use_cache,
+        )
+    except FileNotFoundError as exc:
+        print(f"[wingbox system {sub}] ERROR: {exc}", file=sys.stderr)
+        return 3
+
+    code_graph = _load_code_graph_optional(root)
+
+    if sub == "trace":
+        if not positionals:
+            print(f"[wingbox system trace] ERROR: target is required\n{SYSTEM_USAGE}", file=sys.stderr)
+            return 2
+        result = sys_mod.trace_system(
+            sys_graph,
+            code_graph,
+            positionals[0],
+            direction=direction,
+            depth=depth,
+            max_paths=max_paths,
+        )
+        if fmt == "json":
+            print(_json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print(sys_mod.format_trace_human(result))
+        return 0
+
+    # sub == "slice"
+    if not positionals and diff_ref is None:
+        print(f"[wingbox system slice] ERROR: specify target(s) or --diff\n{SYSTEM_USAGE}", file=sys.stderr)
+        return 2
+    result = sys_mod.slice_system(
+        sys_graph,
+        code_graph,
+        targets=positionals,
+        diff_ref=diff_ref,
+        depth=depth,
+        root=_Path(root),
+    )
+    if fmt == "json":
+        print(_json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(sys_mod.format_slice_human(result))
+    return 0
+
+
 def _surfaces_command(rest: list[str], cwd: str) -> int:
     """Dispatch `wingbox surfaces`."""
     if any(a in ("-h", "--help", "help") for a in rest):
@@ -3973,6 +4158,8 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _inspect_command(rest, cwd)
     if command == "surfaces":
         return _surfaces_command(rest, cwd)
+    if command == "system":
+        return _system_command(rest, cwd)
     if command == "affected-tests":
         return _affected_tests_command(rest, cwd)
     if command == "coverage":

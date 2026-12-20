@@ -47,6 +47,26 @@ SKIP_DIRS: frozenset[str] = frozenset(
 KUSTOMIZE_FILENAMES: tuple[str, ...] = ("kustomization.yaml", "kustomization.yml")
 HELM_CHART_FILENAME = "Chart.yaml"
 TERRAFORM_MAIN_FILENAME = "main.tf"
+COMPOSE_FILENAMES: tuple[str, ...] = (
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yml",
+    "compose.yaml",
+)
+
+_IMAGE_ROLE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(r"(?:^|/)(?:postgres|postgis|timescaledb|pgvector)\b", re.IGNORECASE), "postgres", "tcp"),
+    (re.compile(r"(?:^|/)(?:mysql|mariadb)\b", re.IGNORECASE), "mysql", "tcp"),
+    (re.compile(r"(?:^|/)(?:redis|valkey|dragonfly)\b", re.IGNORECASE), "redis", "tcp"),
+    (re.compile(r"(?:^|/)rabbitmq\b", re.IGNORECASE), "rabbitmq", "amqp"),
+    (re.compile(r"(?:^|/)(?:kafka|redpanda|cp-kafka)\b", re.IGNORECASE), "kafka", "tcp"),
+    (re.compile(r"(?:^|/)nats\b", re.IGNORECASE), "nats", "tcp"),
+    (re.compile(r"(?:^|/)(?:eclipse-mosquitto|mosquitto|emqx)\b", re.IGNORECASE), "mqtt", "tcp"),
+    (re.compile(r"(?:^|/)minio\b", re.IGNORECASE), "minio", "http"),
+    (re.compile(r"(?:^|/)vault\b", re.IGNORECASE), "vault", "http"),
+    (re.compile(r"(?:^|/)mongo(?:db)?\b", re.IGNORECASE), "mongo", "tcp"),
+    (re.compile(r"(?:^|/)(?:kuksa|databroker)\b", re.IGNORECASE), "vss", "grpc"),
+]
 
 # Env-var heuristic patterns: (compiled_regex, inferred_dep_kind, transport)
 # The dep_kind is either a generic service hint or a named infrastructure type.
@@ -697,6 +717,145 @@ def parse_terraform(root: Path) -> TopologyResult:
     return result
 
 
+def _infer_role_from_image(image: str) -> Optional[tuple[str, str]]:
+    """Infer an infrastructure role and transport from a container image string."""
+    if not image:
+        return None
+    for pattern, role, transport in _IMAGE_ROLE_PATTERNS:
+        if pattern.search(image):
+            return (role, transport)
+    return None
+
+
+def _extract_compose_port(ports: object) -> int:
+    """Extract the first numeric container or host port from a Compose ports list."""
+    if not isinstance(ports, list):
+        return 0
+    for entry in ports:
+        if isinstance(entry, int):
+            return entry
+        if isinstance(entry, dict):
+            target = entry.get("target") or entry.get("published")
+            if isinstance(target, int):
+                return target
+            if isinstance(target, str) and target.isdigit():
+                return int(target)
+        if isinstance(entry, str):
+            raw = entry.split("/", 1)[0]
+            parts = raw.split(":")
+            for candidate in reversed(parts):
+                cleaned = candidate.strip()
+                if cleaned.isdigit():
+                    return int(cleaned)
+    return 0
+
+
+def _extract_compose_env_names(environment: object) -> list[str]:
+    """Extract only environment variable names (never values) from a Compose service."""
+    names: list[str] = []
+    if isinstance(environment, dict):
+        for key in environment:
+            if isinstance(key, str) and key.strip():
+                names.append(key.strip())
+    elif isinstance(environment, list):
+        for item in environment:
+            if isinstance(item, str) and item.strip():
+                key = item.split("=", 1)[0].strip()
+                if key:
+                    names.append(key)
+    return names
+
+
+def parse_compose(root: Path) -> TopologyResult:
+    """Walk root for Docker Compose manifests and emit infra nodes and edges."""
+    result = TopologyResult()
+    seen_files: set[Path] = set()
+    for directory in _walk_dirs(root):
+        for fname in COMPOSE_FILENAMES:
+            compose_path = directory / fname
+            if not compose_path.is_file() or compose_path in seen_files:
+                continue
+            seen_files.add(compose_path)
+            data = _safe_load_yaml(compose_path, result.warnings)
+            if not data:
+                continue
+            services = data.get("services")
+            if not isinstance(services, dict):
+                continue
+            try:
+                rel_source = str(compose_path.relative_to(root)).replace("\\", "/")
+            except ValueError:
+                rel_source = str(compose_path).replace("\\", "/")
+
+            for svc_name, svc_cfg in sorted(services.items(), key=lambda kv: str(kv[0])):
+                if not isinstance(svc_name, str) or not isinstance(svc_cfg, dict):
+                    continue
+                try:
+                    image = _text(svc_cfg.get("image"), "image")
+                except _SHAPE_ERRORS as exc:
+                    result.warnings.append(_shape_warning(compose_path, exc))
+                    image = ""
+                port = _extract_compose_port(svc_cfg.get("ports"))
+                role_match = _infer_role_from_image(image)
+                component = role_match[0] if role_match else ""
+                src_id = _infra_id(svc_name)
+
+                result.nodes.append(
+                    InfraNode(
+                        id=src_id,
+                        kind="compose-service",
+                        image=image,
+                        port=port,
+                        component=component,
+                        source_file=rel_source,
+                    )
+                )
+
+                depends_on = svc_cfg.get("depends_on")
+                dep_names: list[str] = []
+                if isinstance(depends_on, list):
+                    dep_names = [str(d) for d in depends_on if isinstance(d, str) and d]
+                elif isinstance(depends_on, dict):
+                    dep_names = [str(d) for d in depends_on.keys() if isinstance(d, str) and d]
+                for dep in sorted(set(dep_names)):
+                    result.edges.append(
+                        InfraEdge(
+                            source=src_id,
+                            target=_infra_id(dep),
+                            edge_type="compose-depends",
+                            via="depends_on",
+                            transport="",
+                        )
+                    )
+
+                env_names = _extract_compose_env_names(svc_cfg.get("environment"))
+                for env_name in sorted(set(env_names)):
+                    result.edges.append(
+                        InfraEdge(
+                            source=src_id,
+                            target=f"env:{env_name}",
+                            edge_type="infra-env",
+                            via="compose-env",
+                            transport="",
+                        )
+                    )
+                    inferred = _infer_dep_from_env(env_name)
+                    if inferred is not None:
+                        dep_kind, transport = inferred
+                        tgt_id = _infra_id(dep_kind)
+                        if tgt_id != src_id and dep_kind != component:
+                            result.edges.append(
+                                InfraEdge(
+                                    source=src_id,
+                                    target=tgt_id,
+                                    edge_type="compose-depends",
+                                    via="env",
+                                    transport=transport,
+                                )
+                            )
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Sexp writer
 # ---------------------------------------------------------------------------
@@ -795,6 +954,12 @@ def render_sexp(nodes: list[InfraNode], edges: list[InfraEdge]) -> list[str]:
         elif edge.edge_type == "infra-maps":
             lines.append(
                 f"(infra-maps {_atom(edge.source)} {_atom(edge.target)} :via {edge.via})"
+            )
+        elif edge.edge_type == "compose-depends":
+            transport_str = f" :transport {edge.transport}" if edge.transport else ""
+            lines.append(
+                f"(compose-depends {_atom(edge.source)} {_atom(edge.target)}"
+                f" :via {edge.via}{transport_str})"
             )
 
     return [_escape_control(line) for line in lines]
