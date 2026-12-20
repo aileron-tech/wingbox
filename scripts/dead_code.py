@@ -296,6 +296,44 @@ def _has_framework_decorator(ent: _cgs.EntityFact) -> bool:
 
 
 _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_AMBIENT_TYPE_KINDS = frozenset({"typ", "ifc", "enm", "type", "interface", "enum"})
+# Matches PascalCase type references in type annotations, generics, heritage, casts, or namespace chains
+# (e.g. `: Context`, `Promise<Session>`, `types.session.Message`, `as User`, `implements Foo`).
+_AMBIENT_TYPE_REF_RE = re.compile(
+    r"(?::|\b(?:extends|implements|as|is|satisfies|instanceof)\b|[<,|&]|\.)"
+    r"\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\.)*"
+    r"([A-Z][A-Za-z0-9_$]*)"
+)
+
+
+def _collect_ambient_type_refs(
+    g: _cgs.CodeGraph,
+    root: str,
+    candidate_types: set[str],
+) -> dict[str, set[str]]:
+    """Map PascalCase type name -> set of modules referencing it in a type/namespace position.
+
+    Handles ambient/global types (TS `declare global` / auto-generated global namespaces,
+    C# `global using`, Java/Kotlin/Go same-package types) without language-specific hacks.
+    """
+    if not candidate_types:
+        return {}
+    refs: dict[str, set[str]] = {}
+    for mod_id in g.nodes:
+        abs_path = _abs_file(g, root, mod_id)
+        if not abs_path or not os.path.isfile(abs_path):
+            continue
+        try:
+            with open(abs_path, "r", encoding="utf-8", errors="replace") as handle:
+                content = handle.read()
+        except OSError:
+            continue
+        stripped = _dispatch_roots._strip_comments_and_strings(content, language=g.module_lang(mod_id))
+        for match in _AMBIENT_TYPE_REF_RE.finditer(stripped):
+            name = match.group(1)
+            if name in candidate_types:
+                refs.setdefault(name, set()).add(mod_id)
+    return refs
 
 
 def _file_ident_counts(
@@ -489,6 +527,23 @@ def find_dead_code(
                     reason=reason,
                 )
             )
+
+    # Filter out ambient/namespace-referenced types (e.g. TS global namespaces, C# global using,
+    # Java/Go same-package types) that are actively referenced in type positions in other modules.
+    ambient_candidates = {
+        d.symbol
+        for d in dead
+        if d.kind.lower() in _AMBIENT_TYPE_KINDS and d.symbol and d.symbol[0].isupper()
+    }
+    if ambient_candidates:
+        ambient_refs = _collect_ambient_type_refs(g, root, ambient_candidates)
+        if ambient_refs:
+            dead = [
+                d
+                for d in dead
+                if d.kind.lower() not in _AMBIENT_TYPE_KINDS
+                or not any(m != d.module for m in ambient_refs.get(d.symbol, ()))
+            ]
 
     dead.sort(key=lambda d: (0 if d.reason == "unreferenced" else 1, d.file, d.line, d.symbol))
     return DeadCodeResult(

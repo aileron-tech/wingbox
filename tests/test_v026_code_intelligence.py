@@ -170,6 +170,34 @@ class DeadCodeDetectorTests(unittest.TestCase):
             self.assertIn("(dead ", dead_code.format_dead_code(res, "sexp"))
             self.assertIn("completelyDead", dead_code.format_dead_code(res, "human"))
 
+    def test_dead_code_excludes_ambient_and_namespace_referenced_types(self) -> None:
+        """/* REQ-DEAD-002: `wingbox dead` excludes PascalCase types/interfaces referenced via ambient or
+        namespace type positions in other modules (e.g. `ctx: GlobalContext`, `types.session.Message`)
+        while still flagging genuinely unreferenced types. */"""
+        files = {
+            "src/types/Session.ts": (
+                "export interface GlobalContext { id: string }\n"
+                "export interface SessionMessage { text: string }\n"
+                "export interface UnusedOrphanType { obsolete: boolean }\n"
+            ),
+            "src/handler.ts": (
+                "export function handle(ctx: GlobalContext, msg: types.session.SessionMessage): string {\n"
+                "  return ctx.id + msg.text;\n"
+                "}\n"
+            ),
+            "src/main.ts": (
+                "import { handle } from './handler';\n"
+                "export function start() { return handle; }\n"
+            ),
+        }
+        with _build_repo(files) as tmp:
+            g = _load_graph(tmp)
+            res = dead_code.find_dead_code(g, tmp)
+            dead_syms = {d.symbol for d in res.dead_symbols}
+            self.assertIn("UnusedOrphanType", dead_syms)
+            self.assertNotIn("GlobalContext", dead_syms)
+            self.assertNotIn("SessionMessage", dead_syms)
+
 
 class ComplexityAndDuplicateQualityTests(unittest.TestCase):
     def test_comp001_comp002_and_dup001_and_quality_gate_family(self) -> None:
