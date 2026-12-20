@@ -1,7 +1,7 @@
 {
   "name": "wingbox",
   "displayName": "Wingbox",
-  "version": "0.26.0",
+  "version": "0.26.1",
   "description": "A map of your codebase for coding agents: what a change touches, where a symbol is used.",
   "author": {
     "name": "Aileron Technologies",
@@ -43,7 +43,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@49119b83e6d802aff3594e3767909a07a3ae24c5",
+              "git+https://github.com/aileron-tech/wingbox@33a6777230a7d303f3492239f107dda793aede70",
               "wingbox",
               "hook",
               "pre-search"
@@ -65,7 +65,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@49119b83e6d802aff3594e3767909a07a3ae24c5",
+              "git+https://github.com/aileron-tech/wingbox@33a6777230a7d303f3492239f107dda793aede70",
               "wingbox",
               "hook",
               "dirty"
@@ -85,7 +85,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@49119b83e6d802aff3594e3767909a07a3ae24c5",
+              "git+https://github.com/aileron-tech/wingbox@33a6777230a7d303f3492239f107dda793aede70",
               "wingbox",
               "hook",
               "git"
@@ -106,7 +106,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@49119b83e6d802aff3594e3767909a07a3ae24c5",
+              "git+https://github.com/aileron-tech/wingbox@33a6777230a7d303f3492239f107dda793aede70",
               "wingbox",
               "hook",
               "session-start"
@@ -124,7 +124,7 @@
       "args": [
         "--quiet",
         "--from",
-        "git+https://github.com/aileron-tech/wingbox@49119b83e6d802aff3594e3767909a07a3ae24c5",
+        "git+https://github.com/aileron-tech/wingbox@33a6777230a7d303f3492239f107dda793aede70",
         "wingbox",
         "mcp"
       ]
