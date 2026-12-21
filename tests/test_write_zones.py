@@ -175,7 +175,7 @@ class WriteZonesTest(unittest.TestCase):
     def test_audit_writes_only_into_its_out_folder(self) -> None:
         """/* REQ-ZONE-021: `wingbox audit PROJECT --out DIR` (with the types family) changes nothing below PROJECT, the Git directory included, nothing in the home folder and nothing in the folder for temporary files: it writes only into DIR, and leaves no work folder there. */"""
         for command in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first"]):
-            subprocess.run(["git", *command], cwd=self.project, check=True, capture_output=True, env=self.environment)
+            subprocess.run(["git", "-c", "maintenance.auto=false", *command], cwd=self.project, check=True, capture_output=True, env=self.environment)
         out = self.base / "out"
 
         def full_state() -> dict:

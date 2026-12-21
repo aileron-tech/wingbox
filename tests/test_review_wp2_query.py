@@ -543,8 +543,8 @@ class IncompleteUsagesTest(TemporaryProject):
         os.environ.pop("WINGBOX_POSITIONS_FILL", None)
 
     def test_an_answer_made_before_the_positions_are_read_says_so_and_names_every_file(self) -> None:
-        """/* REQ-CS-202: while the use file of a graph has no positions and `usages` reads only the files
-        that hold the name (a repository of over 300 files; WINGBOX_POSITIONS_FILL=0 here), the answer says
+        """/* REQ-CS-202: while positions are pending, `usages` locates the default re-export and keeps the
+        aliased consumer without a position (WINGBOX_POSITIONS_FILL=0 here). The answer says
         `:incomplete positions-pending` and lists every file the use lines name: a file that uses the class
         under another name through a barrel is a row without positions, not left out. `--json` carries
         "incomplete" and the text for people says it; once the positions are read the answer is complete and
@@ -556,13 +556,15 @@ class IncompleteUsagesTest(TemporaryProject):
         self.assertEqual(0, status)
         self.assertEqual(
             "(usages Button cls :at src/button.ts:1 :uses 4 :files 3 :incomplete positions-pending\n"
-            " (src/barrel.ts reference)\n"
+            " (src/barrel.ts re-export 1:10)\n"
             " (src/uses_barrel.ts reference)\n"
             " (src/uses_named.ts import 1:8 call 2:45))\n",
             output,
         )
         document = json.loads(run(self.root, "usages", "src/button.ts::Button", "--json")[1])["usages"]
         self.assertEqual("positions-pending", document["incomplete"])
+        barrel = [row for row in document["rows"] if row["file"] == "src/barrel.ts"]
+        self.assertEqual([("re-export", 1, 10)], [(row["kind"], row["line"], row["column"]) for row in barrel])
         self.assertIn(
             {"file": "src/uses_barrel.ts", "line": None, "column": None, "end_col": None, "kind": "reference"},
             document["rows"],

@@ -81,6 +81,8 @@ approval run the command of `:add` in the environment that runs Wingbox, then
 |---|---|
 | `wingbox install [--assistant NAME ...] [--without ITEM,...] [--global-gitignore] [--yes] [--dry-run]` | Set up the assistants in the user's settings: this skill, the always-on block in CLAUDE.md / AGENTS.md, the Claude Code hooks. Items: `skill`, `block`, `search-hook`, `edit-hook`, `session-hook` (refresh a stale graph at session start), `git-hook` (refresh after git switch/pull/merge...); `--without` leaves items out (`ITEM` or `ASSISTANT:ITEM`, comma separated), and the choice is remembered. Select **Global Git ignore** or pass `--global-gitignore` to add `.wingbox/` to Git's global excludes file. The checkbox starts unchecked unless the flag is passed. An agent runs install with `--yes`; it asks only a person at a terminal |
 | `wingbox uninstall [--assistant NAME ...] [--without ITEM,...]` | Remove installed assistant settings (keeps the `--without` items); `--project` removes what versions before 0.9.0 wrote into a repository |
+| `wingbox impact-audit FILE... [--depth N] [--json]` | Collect impact trees for agents (default S-expressions, depth 24). In place of files use `--search TEXT` for candidates with line numbers or `--diff BASE` for tracked changes. Repeat `--repo PATH` for multiple projects. Search matches need review before editing. |
+| `wingbox impact-report audit.json [--output PATH] [--open]` | Render one offline HTML file from audit JSON or stdin (`-`). The same file, search and diff selectors as impact-audit run a fresh analysis. Prints the path, by default `.wingbox/impact.html` in the first project or the current folder for JSON. |
 | `wingbox open [PATH]` | Open `.wingbox/map.html` of the project in the browser (prints its path when there is no browser) |
 | `wingbox add [LANGUAGE ...] [--list]` | Kept for scripts written for 0.12; it adds nothing, because every parser is in the package. `--list` shows each language's parser as installed or not |
 | `wingbox update [--check] [--dry-run]` | Upgrade with pipx, uv or pip, then refresh the installed items only (never adds an item the user left out); warns about files an earlier version left (`.code_graph*`, `wingbox-out/`, `install --project` files) |
@@ -218,6 +220,37 @@ prints the same answer as one JSON object.
 
 `wingbox init` and `wingbox learn` print text (facts with `--sexp`). The commands
 that took `--sexp` up to 0.13 still take it and print the flat facts of that version.
+
+### Review the impact of a change
+
+For a PR, use a clean checkout of its head. Check the target branch and record
+the base and head commits. Build each missing or stale graph, one at a time.
+Compare the working tree with the merge base so the report covers every commit.
+
+```sh
+base=$(git merge-base HEAD origin/main) &&
+wingbox impact-audit --diff "$base" --json > audit.json &&
+wingbox impact-report audit.json --output review.html --open
+```
+
+Replace `origin/main` with the actual target ref. For a local edit use `--diff HEAD`.
+For several projects, repeat `--repo`. Use the same ref only when it selects the
+intended base in each project. For example, when each has one clean commit to review:
+
+```sh
+wingbox impact-report --diff HEAD~1 --repo shop --repo billing --output review.html --open
+```
+
+If bases differ, run the first example in each checkout with its own base and output.
+Check the file list against `git diff --name-status "$base"`. Include deleted and
+unindexed paths in the review. Their impact is unknown. Untracked files need a
+separate check. Follow each changed file to its direct dependents and tests.
+A test link shows a dependency. Run the tests to verify behavior.
+
+When asked to show the report, open the generated HTML in the requested browser.
+For an embedded browser, serve only the report folder on loopback if needed.
+Check project selection, file filtering and a dependency path. The HTML embeds
+the audit, including local paths. Review it before sharing.
 
 ### Use from code
 

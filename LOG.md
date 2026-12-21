@@ -1,5 +1,25 @@
 # Completion Log
 
+## 2026-12-21 - Share impact data between agents and reviewers (v0.31.0)
+
+Added impact-audit and impact-report so a reviewer can explore the same dependency paths
+an agent used, even without the source checkout. Search identifies candidates before editing.
+The Git selector records tracked edits and keeps removed paths visible. The offline page
+shows graph freshness, test references, paths and edge evidence. Project selection now
+stays separate from the file list so large searches keep a bounded set of controls.
+Five or more projects use a selector. The file list shows ten rows per page.
+Each project shows how many changed paths the graph covers. Expand the count to see
+unindexed and removed paths. Stale graph and search warnings stay visible.
+The audit snapshot now writes LF in Git's alternates file. CRLF made Git read a
+carriage return as part of the path and lose the history on Windows (REQ-CLI-070).
+
+REQ-CS-202 now checks the exact TypeScript default re-export position in S-expressions
+and JSON. The consumer using the alias remains a pending reference until the full scan.
+Test repositories disable automatic Git maintenance so lock files cannot disappear
+between listing and changing permissions. The HTTP stream test waits for two heartbeats
+at the client before letting the tool finish, even on a busy runner.
+The linked output test exercises the refusal even on Windows accounts without link privileges.
+
 ## 2026-12-21 - Vue method attribution, Options API local calls, test-resource refs, and render usages (v0.30.1)
 
 Post-release verification of 0.30.0 on Vue 3 SFCs exposed two accuracy gaps and two coverage gaps:
