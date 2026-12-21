@@ -1,7 +1,7 @@
 {
   "name": "wingbox",
   "displayName": "Wingbox",
-  "version": "0.29.0",
+  "version": "0.29.1",
   "description": "A map of your codebase for coding agents: what a change touches, where a symbol is used.",
   "author": {
     "name": "Aileron Technologies",
@@ -43,7 +43,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@06d7d553f4fd0ec99291d820332566a9c329e10e",
+              "git+https://github.com/aileron-tech/wingbox@8d9a02a480c9a4fc1ad5458736f1e97942731739",
               "wingbox",
               "hook",
               "pre-search"
@@ -65,7 +65,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@06d7d553f4fd0ec99291d820332566a9c329e10e",
+              "git+https://github.com/aileron-tech/wingbox@8d9a02a480c9a4fc1ad5458736f1e97942731739",
               "wingbox",
               "hook",
               "dirty"
@@ -85,7 +85,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@06d7d553f4fd0ec99291d820332566a9c329e10e",
+              "git+https://github.com/aileron-tech/wingbox@8d9a02a480c9a4fc1ad5458736f1e97942731739",
               "wingbox",
               "hook",
               "git"
@@ -106,7 +106,7 @@
               "--offline",
               "--quiet",
               "--from",
-              "git+https://github.com/aileron-tech/wingbox@06d7d553f4fd0ec99291d820332566a9c329e10e",
+              "git+https://github.com/aileron-tech/wingbox@8d9a02a480c9a4fc1ad5458736f1e97942731739",
               "wingbox",
               "hook",
               "session-start"
@@ -124,7 +124,7 @@
       "args": [
         "--quiet",
         "--from",
-        "git+https://github.com/aileron-tech/wingbox@06d7d553f4fd0ec99291d820332566a9c329e10e",
+        "git+https://github.com/aileron-tech/wingbox@8d9a02a480c9a4fc1ad5458736f1e97942731739",
         "wingbox",
         "mcp"
       ]
