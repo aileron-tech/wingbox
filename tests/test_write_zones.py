@@ -172,6 +172,26 @@ class WriteZonesTest(unittest.TestCase):
         calls = calls_file.read_text(encoding="utf-8").splitlines()
         self.assertTrue(calls and all(os.path.normcase(line) == os.path.normcase(f"pwd={self.project}") for line in calls), calls)
 
+    def test_audit_writes_only_into_its_out_folder(self) -> None:
+        """/* REQ-ZONE-021: `wingbox audit PROJECT --out DIR` (with the types family) changes nothing below PROJECT, the Git directory included, nothing in the home folder and nothing in the folder for temporary files: it writes only into DIR, and leaves no work folder there. */"""
+        for command in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first"]):
+            subprocess.run(["git", *command], cwd=self.project, check=True, capture_output=True, env=self.environment)
+        out = self.base / "out"
+
+        def full_state() -> dict:
+            found = {}
+            for folder in (self.project, self.home, self.temp):
+                for path in folder.rglob("*"):
+                    status = path.lstat()
+                    found[str(path)] = (status.st_size, status.st_mtime_ns) if path.is_file() else (-1, 0)
+            return found
+
+        before = full_state()
+        done = self.run_command("audit", str(self.project), "--out", str(out))
+        self.assertEqual(0, done.returncode, done.stderr[-2000:])
+        self.assertEqual(before, full_state())
+        self.assertEqual(["audit-summary.json", "gate.json", "index.html", "map.html"], sorted(path.name for path in out.iterdir()))
+
 
 if __name__ == "__main__":
     unittest.main()

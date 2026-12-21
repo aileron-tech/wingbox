@@ -1569,8 +1569,38 @@ docker run --rm --network none -v "${PWD}:/repo" wingbox impact path/to/file.py
 The first `docker run` builds the code graph, the report and the map of the
 mounted project; any other Wingbox command goes after the image name. The
 container needs no network, and `--network none` shows it: nothing leaves the
-machine. On Linux add `--user "$(id -u):$(id -g)"` so that the written files
-belong to you.
+machine. The image runs as the unprivileged user `wingbox` (uid 10001): on Linux
+add `--user "$(id -u):$(id -g)"` so that the written files belong to you.
+
+### Air-gapped, read-only audit: `wingbox audit`
+
+`wingbox audit [PATH] --out DIR` evaluates a repository without writing to it. It
+copies the sources into a work folder inside `DIR`, builds the code graph there,
+runs `wingbox gate` with every family (including `types`; `--no-types` leaves it
+out) and writes four files into `DIR`; the work folder is removed at the end:
+
+| File | Content |
+|---|---|
+| `index.html` | The Executive Audit Report for a CTO or an architect: one page, no script, no external resource. Gate findings by family (the PERF rules are listed apart), the top 10 modules by blast radius, the files changed most in the recent `git log` with the symbols no test reaches, the share of test files that `affected-tests` selects for recent commits (the estimated CI saving), and the architecture map in a frame (`map.html?theme=auto&embed=1`) |
+| `map.html` | The interactive architecture map |
+| `gate.json` | The complete output of `wingbox gate --json` |
+| `audit-summary.json` | The numbers of the report, schema `wingbox-audit/1` |
+
+```bash
+mkdir -p audit
+docker run --rm --network none \
+  -v "$PWD":/repo:ro -v "$PWD/audit":/out \
+  ghcr.io/aileron-tech/wingbox-cli audit /repo --out /out
+```
+
+The project is mounted read-only and the container has no network. `--history N`
+sets how many commits are read for the hot spots (default 200), `--commits N` how
+many recent commits enter the CI estimate (default 20) and `--ci-minutes M` the
+duration of your full test suite, which turns the saved share into minutes per
+run. The estimate assumes that every test file takes the same time. `--out` must
+lie outside `PATH`. The `types` family starts the checker that is installed on the
+machine (the image holds none, so it reports that it could not run); a checker
+that can run code of the repository needs `WINGBOX_TYPES_TRUST_PROJECT=1`.
 
 ### Running the scripts from a clone
 

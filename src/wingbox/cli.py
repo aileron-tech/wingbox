@@ -57,6 +57,10 @@
                                             Bidirectional static + dynamic test coverage: source->tests, test->sources, gaps, and CI coverage gate
     wingbox gate [FILE ...] [--diff [REF]] [--checks LIST] [--from REPORT ...] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--format FMT] [--out PATH] [--root DIR]
                                             Deterministic CI quality gates (arch, surfaces, coverage, wiring, risk, test-integrity, security, infra, quality; opt-in: types)
+    wingbox audit [PATH] --out DIR [--history N] [--commits N] [--ci-minutes M] [--no-types] [--jobs N]
+                                            Read-only evaluation report of a repository (it may be mounted read-only):
+                                            writes index.html (Executive Audit Report), map.html, gate.json and
+                                            audit-summary.json into DIR; nothing is written to PATH
     wingbox watch [DIR] [--checks LIST] [--interval MS] [--format ndjson|json|human|sexp] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--jobs N] [--once] [--no-refresh]
                                             Merkle-backed realtime watcher for IDEs (streams `ready`/`update` events on file edits with 1-hop incremental re-evaluation)
     wingbox callers <TARGET> [--depth N] [--root DIR] [--format sexp|json|human] [--no-refresh]
@@ -4356,6 +4360,10 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _coverage_command(rest, cwd)
     if command == "gate":
         return _gate_command(rest, cwd)
+    if command == "audit":
+        from wingbox import audit
+
+        return audit.main(rest, cwd)
     if command == "watch":
         return _watch_command(rest, cwd)
     if command == "callers":
