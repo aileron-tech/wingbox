@@ -302,7 +302,7 @@ class Running:
         client.connect(("127.0.0.1", self.port))
         return client
 
-    def post(self, message, headers=None, context=None):
+    def post(self, message, headers=None, context=None, read_body=None):
         if context is None:
             connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         else:
@@ -312,7 +312,8 @@ class Running:
         try:
             connection.request("POST", "/mcp", body=json.dumps(message).encode("utf-8"), headers=base)
             response = connection.getresponse()
-            return response.status, response.getheader("Content-Type", ""), response.read().decode("utf-8")
+            body = response.read() if read_body is None else read_body(response)
+            return response.status, response.getheader("Content-Type", ""), body.decode("utf-8")
         finally:
             connection.close()
 
@@ -401,14 +402,25 @@ class ListenerTest(unittest.TestCase):
     def test_a_long_call_is_answered_as_an_event_stream(self) -> None:
         """/* REQ-HTTP-014: a tools/call that takes longer than the first wait is answered as an event stream when the client accepts one: keep-alive comment lines while the tool runs, then one `message` event with the reply; a quick call is answered as plain JSON. */"""
 
+        received = threading.Event()
+
+        def read_stream(response):
+            # Keep the tool busy until the client has received two heartbeats.
+            try:
+                prefix = response.read(2 * len(b": keep-alive\n\n"))
+            finally:
+                received.set()
+            return prefix + response.read()
+
         def slow(line):
             message = json.loads(line)
             if message["params"]["name"] == "slow":
-                time.sleep(0.9)
+                if not received.wait(timeout=15):
+                    raise TimeoutError("client did not receive two heartbeats")
             return {"jsonrpc": "2.0", "id": message["id"], "result": {"content": [], "isError": False}}
 
         with Running(slow, first_wait=0.2, keep_alive=0.2) as running:
-            status, kind, body = running.post(_message("tools/call", 7, {"name": "slow"}))
+            status, kind, body = running.post(_message("tools/call", 7, {"name": "slow"}), read_body=read_stream)
             self.assertEqual((200, "text/event-stream"), (status, kind))
             self.assertGreaterEqual(body.count(": keep-alive\n\n"), 2, body)
             self.assertTrue(body.endswith("\n\n"))

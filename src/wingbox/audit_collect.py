@@ -209,7 +209,7 @@ def _borrow_history(path: str, work: str, environment: Mapping[str, str]) -> str
         return ""
     git_directory = os.path.join(work, ".git")
     os.makedirs(os.path.join(git_directory, "objects", "info"), exist_ok=True)
-    with open(os.path.join(git_directory, "objects", "info", "alternates"), "w", encoding="utf-8") as handle:
+    with open(os.path.join(git_directory, "objects", "info", "alternates"), "w", encoding="utf-8", newline="\n") as handle:
         handle.write(objects + "\n")
     shallow = (_git(path, "rev-parse", ["--path-format=absolute", "--git-path", "shallow"], environment) or "").strip()
     if shallow and os.path.isfile(shallow):

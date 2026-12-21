@@ -24,6 +24,11 @@
     wingbox build [PATH] [build options]    Build the code graph of a project (default: current directory)
                                             into PATH/.wingbox/: index.sexp, REPORT.md and map.html
     wingbox open [PATH]                     Open .wingbox/map.html of the project in the browser
+    wingbox impact-audit FILE... | --search TEXT | --diff BASE
+                                            Collect impact trees for agents (--json or default --sexp)
+    wingbox impact-report AUDIT.json | - | FILE... | --search TEXT | --diff BASE
+                                            Write an offline HTML report [--output PATH] [--open]
+                                            Both accept [--depth N] and [--repo PATH ...] for search or diff
     wingbox <command> [arguments] [--human|--json]
                                             Query the code graph: impact, usages, quick, analyze, search, ...
                                             `wingbox impact a.py b.py 2` answers for several files at once
@@ -3963,6 +3968,10 @@ def _run(argv: Optional[list[str]] = None) -> int:
             print(BUILD_USAGE)
             return 0
         return _build(build_arguments(rest, cwd))
+    if command in ("impact-audit", "impact-report"):
+        from wingbox import impact_audit
+
+        return impact_audit.main(command, rest, cwd)
     if command == "open":
         return _open_command(rest, cwd)
     if command == "mcp":

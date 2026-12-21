@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.31.0 - 2026-12-21
+
+### Changes
+
+- `wingbox impact-audit` collects dependency trees for named files, search matches or Git changes
+  across indexed projects. `wingbox impact-report` renders the same analysis or saved audit JSON
+  as one offline HTML file. Select a project once, then search its file paths or page through
+  the results. Each project remembers its selected file.
+
+### Fixes
+
+- On Windows, `wingbox audit` keeps the Git history it needs to show frequently changed
+  files and estimate CI savings.
+
 ## 0.30.1 - 2026-12-21
 
 ### Features

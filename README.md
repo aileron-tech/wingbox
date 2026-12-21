@@ -1590,7 +1590,7 @@ out) and writes four files into `DIR`; the work folder is removed at the end:
 mkdir -p audit
 docker run --rm --network none \
   -v "$PWD":/repo:ro -v "$PWD/audit":/out \
-  ghcr.io/aileron-tech/wingbox-cli:0.30.1 audit /repo --out /out
+  ghcr.io/aileron-tech/wingbox-cli:0.31.0 audit /repo --out /out
 ```
 
 The project is mounted read-only and the container has no network. `--history N`
@@ -1880,6 +1880,32 @@ source files that are in it (the tool `read_source`), and rebuild the graph
 command, reads a file that is not a source file of the graph, or deletes
 anything.
 
+## Impact trees
+
+Run `wingbox build` in each project first. Before editing, search indexed files for a term.
+The audit lists candidate paths and line numbers. Check the matches to decide what to change.
+After editing, use a Git revision to select tracked changes, or name the files directly.
+
+```sh
+wingbox impact-audit --search price --repo shop --repo billing
+wingbox impact-audit --diff HEAD --repo shop --repo billing --json > audit.json
+wingbox impact-report audit.json --output review.html --open
+wingbox impact-audit shop/price.py billing/tax.py --json | wingbox impact-report -
+wingbox impact-report shop/price.py billing/tax.py --depth 3
+```
+
+`impact-audit` writes S-expressions by default. `--json` saves each project's graph header,
+impact rows, test paths and selection details. Both commands accept `--depth N` (default 24).
+The same Git base applies to all named projects. Deleted paths have unknown dependents.
+Search uses the pattern syntax of `wingbox grep` and omits source text.
+
+`impact-report` reads one audit JSON file or stdin (`-`) offline. With file paths, `--search`
+or `--diff` it collects the audit first. It prints the path to one self-contained HTML file.
+The default is `.wingbox/impact.html` under the first project, or under the current folder
+for saved data. `--output` sets the destination. `--open` asks the browser to open it.
+Select a project, then filter its files by path or test status. Each page lists up to ten files.
+Reports include absolute project paths. Inspect the snapshot before sharing it.
+
 ## Common code searches
 
 | Goal | Command |
@@ -1890,6 +1916,8 @@ anything.
 | See full module context | `analyze path/to/module` |
 | Find files needed for a change | `boundary path/to/module --files-only` |
 | Trace dependencies | `deps path/to/module 2` |
+| Collect trees for an agent | `impact-audit --search price`, `impact-audit --diff HEAD --json` |
+| Explore trees in a browser | `impact-report audit.json --open`, `impact-report path/to/file.py` |
 | See what a change will break | `impact path/to/file.py` |
 | The same for several files in one call | `impact path/to/a.py path/to/b.py 2` |
 | The tests to run for a change, with the CMake targets and tests it reaches | `impact path/to/file.cpp --only tests` |

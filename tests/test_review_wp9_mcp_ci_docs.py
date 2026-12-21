@@ -75,10 +75,10 @@ class SkillTextTest(unittest.TestCase):
         usage = io.StringIO()
         with contextlib.redirect_stdout(usage):
             cli.main(["--help"])
-        known = set(re.findall(r"^\s+wingbox ([a-z_]+)", usage.getvalue(), re.M))
+        known = set(re.findall(r"^\s+wingbox ([a-z_-]+)", usage.getvalue(), re.M))
         listed = re.search(r"; Commands: (.*?)(?:\n[^;]|\Z)", _wingbox(["no_such_command"], self.root), re.S)
         self.assertIsNotNone(listed)
-        known |= set(re.findall(r"[a-z_]+", listed[1].replace("; ", "")))
+        known |= set(re.findall(r"[a-z_-]+", listed[1].replace("; ", "")))
         self.assertGreater(len(known), 30, sorted(known))
         used = {line.split()[1] for line in lines if line.startswith("wingbox ") and len(line.split()) > 1}
         self.assertGreaterEqual(len(used), 8, sorted(used))

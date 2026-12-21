@@ -12,11 +12,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from wingbox import audit_report  # noqa: E402
+from wingbox import audit_collect, audit_report  # noqa: E402
 
 FILES = {
     "shop/__init__.py": "",
@@ -70,7 +71,8 @@ class AuditCommandTest(unittest.TestCase):
         self.git("commit", "-q", "-am", "tax note")
 
     def git(self, *args: str) -> None:
-        subprocess.run(["git", *args], cwd=self.project, env=self.environment, check=True, capture_output=True, text=True)
+        # Do not leave a background Git process changing lock files during the read-only check.
+        subprocess.run(["git", "-c", "maintenance.auto=false", *args], cwd=self.project, env=self.environment, check=True, capture_output=True, text=True)
 
     def audit(self, *args: str, project: Path = None) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -105,6 +107,21 @@ class AuditCommandTest(unittest.TestCase):
             for path in [self.project, *self.project.rglob("*")]:
                 if not path.is_symlink():
                     path.chmod(path.stat().st_mode | 0o700)
+
+    def test_git_reads_the_borrowed_object_path_with_windows_text_defaults(self) -> None:
+        """/* REQ-CLI-070: the audit snapshot keeps Git history when text files default to CRLF. */"""
+        self.write_project()
+        work = self.base / "copy"
+
+        def windows_open(path, mode, **kwargs):
+            if "b" not in mode:
+                kwargs.setdefault("newline", "\r\n")
+            return open(path, mode, **kwargs)
+
+        with patch.object(audit_collect, "open", windows_open, create=True):
+            snapshot = audit_collect.take_snapshot(str(self.project), str(work), self.environment)
+        self.assertNotIn(b"\r", (work / ".git/objects/info/alternates").read_bytes())
+        self.assertEqual(3, len(audit_collect.read_commits(snapshot, 3, self.environment)))
 
     def test_the_report_is_self_contained_and_covers_every_family(self) -> None:
         """/* REQ-CLI-054: index.html loads no external resource, embeds `map.html?theme=auto&embed=1` in a frame, and lists every gate family including `types` and PERF, the top blast radius, the hot spots with coverage gaps and the CI saving; the gate summary of audit-summary.json agrees with gate.json. */"""
