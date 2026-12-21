@@ -29,7 +29,7 @@ def _write(root: Path, rel: str, content: str) -> Path:
 
 
 def _case_rule_catalog_and_finding_contract(tmp_path: Path) -> None:
-    assert set(INFRA_RULE_CATALOG.keys()) == {"INFRA001", "INFRA002", "INFRA003", "INFRA004"}
+    assert set(INFRA_RULE_CATALOG.keys()) == {"INFRA001", "INFRA002", "INFRA003", "INFRA004", "INFRA005"}
     for meta in INFRA_RULE_CATALOG.values():
         assert meta["family"] == INFRA_FAMILY
         assert meta["severity"] in ("error", "warning")
@@ -905,6 +905,7 @@ class InfraGatesTests(unittest.TestCase):
             fn(Path(tmp))
 
     def test_rule_catalog_and_finding_contract(self) -> None:
+        """/* REQ-OPS-004: all infrastructure rules publish severity, title and description. */"""
         self._run_case(_case_rule_catalog_and_finding_contract)
 
     def test_graceful_handling_of_missing_root_empty_scope_malformed_yaml_and_helm(self) -> None:

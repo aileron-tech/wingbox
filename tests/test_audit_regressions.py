@@ -440,7 +440,8 @@ class AuditRegressionTest(unittest.TestCase):
             build_code_graph.detect_source_language("module.pas"), "pascal"
         )
         self.assertIsNone(build_code_graph.detect_source_language("module.swift"))
-        self.assertIsNone(build_code_graph.detect_source_language("bootstrap.sh"))
+        self.assertEqual(build_code_graph.detect_source_language("bootstrap.sh"), "shell")
+        self.assertIsNone(build_code_graph.detect_source_language("bootstrap.cmd"))
 
     def test_empty_infra_result_names_the_supported_formats(self) -> None:
         """/* REQ-CS-015: empty topology must not imply that no infrastructure exists. */"""

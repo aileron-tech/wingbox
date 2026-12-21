@@ -25,7 +25,7 @@ if __package__:
 else:
     import portable as _portable  # type: ignore[no-redef]
 
-GATE_CACHE_VERSION = 6
+GATE_CACHE_VERSION = 7
 GATE_CACHE_REL_PATH = os.path.join(".wingbox", "cache.gate.json")
 GATE_SNAPSHOT_REL_PATH = os.path.join(".wingbox", "cache.gate-snapshot.json")
 DEFAULT_MAX_WORKERS = 8

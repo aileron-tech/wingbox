@@ -54,6 +54,7 @@ if __package__:
     from . import git_risk_gates as _git_risk_gates
     from . import infra_gates as _infra_gates
     from . import manifest_deps as _manifest_deps
+    from . import json_checks as _json_checks
     from . import quality_metrics as _quality_metrics
     from . import security_graph_gates as _security_graph_gates
     from . import type_gates as _type_gates
@@ -71,6 +72,7 @@ else:
     import git_risk_gates as _git_risk_gates  # type: ignore[no-redef]
     import infra_gates as _infra_gates  # type: ignore[no-redef]
     import manifest_deps as _manifest_deps  # type: ignore[no-redef]
+    import json_checks as _json_checks
     import quality_metrics as _quality_metrics  # type: ignore[no-redef]
     import security_graph_gates as _security_graph_gates  # type: ignore[no-redef]
     import type_gates as _type_gates  # type: ignore[no-redef]
@@ -349,6 +351,14 @@ RULE_CATALOG: dict[str, dict[str, str]] = {
         "severity": "warning",
         "title": "Unbatched or uncached Canvas 2D rendering inside loop",
         "description": "Collection loop performs per-item Canvas 2D beginPath()+stroke()/fill(), uncached measureText(), or per-node gradient allocations.",
+    },
+    "JSON001": {
+        "family": "quality", "severity": "warning", "title": "Invalid JSON field access",
+        "description": "A literal field path does not match the loaded JSON structure.",
+    },
+    "PERF003": {
+        "family": "quality", "severity": "warning", "title": "Possible N+1 query",
+        "description": "A loop contains a query that may run once per item.",
     },
     **_infra_gates.INFRA_RULE_CATALOG,
     **_type_gates.TYPE_RULE_CATALOG,
@@ -6656,6 +6666,19 @@ def run_quality_gates(
                 text_cache=text_cache,
                 is_full_repo=(scoped_list is None),
             )
+            consumers = set(checked_files)
+            for path in scoped_list or ():
+                if path.lower().endswith(".json"):
+                    consumers.update(rev_adj.get(path, ()))
+            for issue in _json_checks.issues(abs_root, consumers, known_files,
+                                             lambda f: _read_disk_text(abs_root, f, text_cache)):
+                all_findings.append(QualityGateFinding(
+                    rule_id="JSON001", family="quality", severity="warning", file=issue.file,
+                    line=issue.line, end_line=issue.line, symbol=issue.path,
+                    message=f"Cannot read '{issue.path}' from {issue.reference} (parent type {issue.kind}).",
+                    hint="Check the field name and the structure of the local JSON file.",
+                    fingerprint=make_fingerprint("JSON001", "quality", issue.file,
+                                                 f"{issue.reference}:{issue.path}:{issue.line}")))
             for bh in q_report.boolean_hazards:
                 all_findings.append(
                     QualityGateFinding(

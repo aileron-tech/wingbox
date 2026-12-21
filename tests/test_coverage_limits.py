@@ -19,7 +19,7 @@ SOURCE = ROOT / "src"
 FILES = {
     "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(depot)\ninclude(cmake/flags.cmake)\n",
     "cmake/flags.cmake": "set(CMAKE_CXX_STANDARD 20)\n",
-    "scripts/release.sh": "#!/bin/sh\necho release\n",
+    "scripts/release.cmd": "@echo release\n",
     "docs/guide.md": "# Guide\n",
     "config/formats.yaml": "formats: []\n",
     "depot/__init__.py": "",
@@ -61,8 +61,8 @@ class OutsideTheGraphTest(unittest.TestCase):
             {"file": "CMakeLists.txt", "error": "not-in-graph", "reason": "not-parsed-language", "language": "CMake"},
             document["impact"][0],
         )
-        human = _run(self.root, "impact", "scripts/release.sh", "--human").stdout
-        self.assertIn("scripts/release.sh is not in the graph: Wingbox has no parser for Shell", human)
+        human = _run(self.root, "impact", "scripts/release.cmd", "--human").stdout
+        self.assertIn("scripts/release.cmd is not in the graph: Wingbox has no parser for Batch", human)
         self.assertIn("(error no-match depot/missing", _run(self.root, "impact", "depot/missing.py").stdout)
         self.assertIn("(error no-match cmake/flags.cmake", _run(self.root, "impact", "cmake/flags.cmake", "--sexp").stdout)
 
@@ -82,14 +82,14 @@ class OutsideTheGraphTest(unittest.TestCase):
                 self.assertNotIn("not-in-graph", _run(self.root, command, "depot/shelf.py").stdout)
 
     def test_the_build_counts_the_files_it_has_no_parser_for(self) -> None:
-        """/* REQ-CS-149: a build counts the files of languages it has no parser for, per language, most files first: it prints the count, writes `(not-parsed-language "CMake" :files 2)` lines to `.wingbox/graph-unparsed.sexp`, and the graph fact of an `impact` answer carries `:not-parsed ("CMake" 2 "Shell" 1)`, `graph.not_parsed` in JSON. Files in skipped folders are not counted, documents and data files are not languages, and a repository without such files has no record and no `:not-parsed`. */"""
-        self.assertIn("Not in the graph: 2 CMake files, 1 Shell file (no parser for these languages)", self.build.stdout + self.build.stderr)
+        """/* REQ-CS-149: a build counts the files of languages it has no parser for, per language, most files first: it prints the count, writes `(not-parsed-language "CMake" :files 2)` lines to `.wingbox/graph-unparsed.sexp`, and the graph fact of an `impact` answer carries `:not-parsed ("CMake" 2 "Batch" 1)`, `graph.not_parsed` in JSON. Files in skipped folders are not counted, documents and data files are not languages, and a repository without such files has no record and no `:not-parsed`. */"""
+        self.assertIn("Not in the graph: 2 CMake files, 1 Batch file (no parser for these languages)", self.build.stdout + self.build.stderr)
         record = (self.root / ".wingbox" / "graph-unparsed.sexp").read_text(encoding="utf-8")
-        self.assertEqual('(not-parsed-language "CMake" :files 2)\n(not-parsed-language "Shell" :files 1)\n', record)
+        self.assertEqual('(not-parsed-language "CMake" :files 2)\n(not-parsed-language "Batch" :files 1)\n', record)
         answer = _run(self.root, "impact", "depot/crate.py")
-        self.assertRegex(answer.stdout, r'\(graph :built \S+ :files 3 :stale 0 :not-parsed \("CMake" 2 "Shell" 1\)\)')
+        self.assertRegex(answer.stdout, r'\(graph :built \S+ :files 3 :stale 0 :not-parsed \("CMake" 2 "Batch" 1\)\)')
         document = json.loads(_run(self.root, "impact", "depot/crate.py", "--json").stdout)
-        self.assertEqual([{"language": "CMake", "files": 2}, {"language": "Shell", "files": 1}], document["graph"]["not_parsed"])
+        self.assertEqual([{"language": "CMake", "files": 2}, {"language": "Batch", "files": 1}], document["graph"]["not_parsed"])
         with tempfile.TemporaryDirectory() as directory:
             plain = Path(os.path.realpath(directory))
             _write(plain, {name: text for name, text in FILES.items() if name.endswith((".py", ".md"))})
@@ -101,7 +101,7 @@ class OutsideTheGraphTest(unittest.TestCase):
     def test_the_report_names_what_is_not_covered(self) -> None:
         """/* REQ-OUT-020: REPORT.md lists, under the key findings, the languages of the repository Wingbox has no parser for with their file counts, and says "not checked" in place of a count of boundary violations when no part of the repository was checked by a rule: zero violations is written only for parts that were checked. */"""
         report = (self.root / ".wingbox" / "REPORT.md").read_text(encoding="utf-8")
-        self.assertIn("- Not in this graph: 2 CMake files, 1 Shell file. Wingbox has no parser for these languages", report)
+        self.assertIn("- Not in this graph: 2 CMake files, 1 Batch file. Wingbox has no parser for these languages", report)
         self.assertIn("| Boundary violations | not checked |", report)
         self.assertNotIn("0 boundary violations", report)
         self.assertIn("- Boundary violations: not checked.", report)
