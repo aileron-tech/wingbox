@@ -17,7 +17,7 @@ from .interface import FileResult, UsePayload
 # Languages whose parsers give bindings and use sites, and how a child module is
 # written; None: a member of a module is never a module of its own (TypeScript).
 _SEPARATORS: dict[str, Optional[str]] = {
-    "python": ".", "rust": "::", "typescript": None, "tsx": None, "javascript": None,
+    "python": ".", "rust": "::", "typescript": None, "tsx": None, "javascript": None, "vue": None,
     # C and C++: an include is a glob import of the included file; a namespace is not a module.
     "cpp": None, "c": None,
     # C#: namespaces span files; BoundCSharpLanguage resolves in-scope types, qualified names, and extension methods.

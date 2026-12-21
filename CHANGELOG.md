@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.30.0 - 2026-12-21
+
+### Features
+
+- **Vue Single-File Component (`.vue`) parsing (`scripts/lang/vue/sfc.py`, `template_scan.py`, `template_expr.py`):** indexes `.vue` files as first-class graph modules (`language="vue"`), parses `<script>` and `<script setup>` as JS/JSX/TS/TSX with exact 1-based original file `(line, col)` offsets, follows HTML5 rawtext rules for `<script>` and `<style>` blocks, and emits `(diagnostic ...)` plus `:incomplete template-parse-error` on malformed templates while retaining script facts and keeping the rest of the repository searchable. Bumps `CACHE_SCHEMA_VERSION` to `9`, `FRAGMENTS_SCHEMA_VERSION` to `3`, and `USES_CACHE_SCHEMA_VERSION` to `5`.
+- **Static Vite and Vue CLI alias and extension resolution (`scripts/lang/vue/vite.py`, `scripts/lang/typescript/imports.py`):** reads `resolve.alias` (object and `[{ find, replacement }]` forms, `path.resolve`, `fileURLToPath(new URL(..., import.meta.url))`, `__dirname`, and local helper wrappers) and `resolve.extensions` from `vite.config.{js,mjs,cjs,ts,mts,cts}` and `vue.config.{js,mjs,cjs}` via tree-sitter without executing project code, supporting bidirectional JS/TS <-> `.vue` and `.vue` <-> `.vue` static and dynamic `import(...)` edges with strict case sensitivity even in repositories without `tsconfig.json`.
+- **Distinct template component relations and `v-model` / directive bindings (`scripts/lang/vue/sfc.py`, `template_expr.py`, `scripts/build_code_graph.py`, `scripts/code_graph_search.py`):** distinguishes `(:imports ...)`, `(:registers ...)` (`components: { ... }`), and `(:renders ...)` (`<Tag>` in PascalCase or kebab-case and `<component :is="...">`) on graph edges and deduplicates reverse-impact dependents per file while preserving every reason; records `(template-bind ...)` for `v-model` and `(template-access ...)` for bound directives and `{{ ... }}` interpolations at exact source lines and columns while ignoring HTML comments, string literals, and `v-for` / `v-slot` local variables.
+- **Static Vuex store, namespace, action, and mutation resolution (`scripts/lang/vue/vuex_defs.py`, `vuex_calls.py`, `vuex_store.py`):** traces `createStore` / `new Vuex.Store` module trees and `namespaced: true` flags, resolves literal and constant-propagated `dispatch`, `commit`, `mapActions`, `mapMutations`, and `createNamespacedHelpers` calls (`(:dispatches ...)` / `(:commits ...)`) directly to the target namespace's handler definitions without leaking across sibling namespaces or inferring uncalled service methods by name, and reports non-constant targets explicitly as `(vuex-unresolved ...)`.
+
+### Fixes
+
+- **Subprocess isolation in `wingbox audit` (`src/wingbox/audit_collect.py`):** launches the Python subprocess via `wingbox.launch.module_command` (`python -P`) to enforce `safe_path` (`REQ-SEC-006`).
+- **Claude Code / Codex hook extension coverage (`src/wingbox/hook.py`):** adds `.vue` to `SOURCE_EXTENSIONS` so edit hooks mark modified Vue components dirty immediately (`REQ-INSTALL-027`).
+
 ## 0.29.1 - 2026-12-21
 
 ### Changes

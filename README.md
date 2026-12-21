@@ -20,7 +20,7 @@
 > It works as an agent skill in Claude Code, Codex, Gemini CLI, Cursor and
 > GitHub Copilot, as an MCP server (15 tools, including `quality_gate`) for any
 > MCP client, in CI/CD (GitHub Actions, GitLab CI, Azure DevOps), and from the
-> command line. It supports Python, TypeScript, Rust, C, C++, C#, Java, Go,
+> command line. It supports Python, TypeScript, Vue, Vuex, Rust, C, C++, C#, Java, Go,
 > Ruby, Rails, PHP, Laravel (Blade, Livewire), Dart, Flutter, Free Pascal, and
 > Lazarus.
 >
@@ -52,7 +52,7 @@
 
 Understand a large codebase before you change it. Wingbox is an
 architecture-aware code search and impact analysis tool for Python, TypeScript,
-TSX, Rust, C, C++, C#, Java, Go, Ruby, Ruby on Rails, PHP, Laravel, Blade,
+TSX, Vue, Vuex, Rust, C, C++, C#, Java, Go, Ruby, Ruby on Rails, PHP, Laravel, Blade,
 Livewire, Dart, Flutter, Free Pascal, and Lazarus repositories. It helps developers and
 AI coding agents find the right module, trace dependencies, measure change
 impact, and read only the source files that matter.
@@ -1590,7 +1590,7 @@ out) and writes four files into `DIR`; the work folder is removed at the end:
 mkdir -p audit
 docker run --rm --network none \
   -v "$PWD":/repo:ro -v "$PWD/audit":/out \
-  ghcr.io/aileron-tech/wingbox-cli:0.29.1 audit /repo --out /out
+  ghcr.io/aileron-tech/wingbox-cli:0.30.0 audit /repo --out /out
 ```
 
 The project is mounted read-only and the container has no network. `--history N`

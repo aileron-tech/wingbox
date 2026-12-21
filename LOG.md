@@ -1,5 +1,21 @@
 # Completion Log
 
+## 2026-12-21 - Vue Single-File Components, Vite aliases, and static Vuex support (v0.30.0)
+
+Vue 2/3 repositories using Vite or Vue CLI without a `tsconfig.json` previously had `.vue` files listed
+as unparsed and missed `@/...` component imports and Vuex store dispatch flows. Added a dedicated
+modular `scripts/lang/vue/` package (nine focused submodules, each under 400 lines, zero `wingbox quality`
+findings): `sfc.py`, `template_scan.py`, and `template_expr.py` parse `.vue` `<script>`, `<script setup>`,
+and `<template>` blocks with original 1-based `(line, col)` offsets, HTML5 rawtext `<script>`/`<style>`
+boundaries, malformed-template diagnostics (`:incomplete template-parse-error`), distinct `(:imports ...)`,
+`(:registers ...)`, and `(:renders ...)` edge routes, and `(template-bind ...)` / `(template-access ...)`
+facts; `vite.py` statically evaluates `resolve.alias` and `resolve.extensions` from `vite.config.*` and
+`vue.config.*` via tree-sitter; `vuex_defs.py`, `vuex_calls.py`, and `vuex_store.py` trace `createStore` /
+`new Vuex.Store` module trees and `namespaced: true` boundaries to link `dispatch`, `commit`,
+`mapActions`, `mapMutations`, and `createNamespacedHelpers` calls without cross-namespace or service-name
+guessing, reporting dynamic names as `(vuex-unresolved ...)`. Covered by `REQ-VUE-001` through
+`REQ-VUE-006` in `tests/test_vue_vuex.py`.
+
 ## 2026-12-21 - Actionable `wingbox audit` report (v0.29.1)
 
 Inspecting the first real `wingbox audit` report on `aileron-tech/wingbox` showed that raw counts and

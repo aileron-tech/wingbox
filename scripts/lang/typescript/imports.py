@@ -13,6 +13,7 @@ from ..discovery import (
     retained_directory_names,
 )
 from ..interface import DiscoveryExclusions, FileResult
+from ..vue import VITE_CONFIG_NAMES, load_vite_resolve_options
 from .tsconfig import TsPathOptions, load_ts_path_options, read_json_object
 
 
@@ -26,11 +27,12 @@ class TsPathAlias:
 
 @dataclass(frozen=True)
 class TsPathAliasContext:
-    """Path mappings whose scope starts at a tsconfig directory."""
+    """Path mappings whose scope starts at a tsconfig or Vite config directory."""
 
     config_directory: str
     aliases: tuple[TsPathAlias, ...]
     base_directory: Optional[str] = None   # `baseUrl`: bare specifiers that no alias matches are looked up below it
+    extensions: Optional[tuple[str, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -67,8 +69,8 @@ _DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
 # and the per-format directories that may sit directly inside them.
 _BUILD_OUTPUT_DIRECTORIES = frozenset({"dist", "build", "lib", "out"})
 _BUILD_FORMAT_DIRECTORIES = frozenset({"esm", "cjs", "types"})
-# Extensions a specifier may leave out; .mjs and .cjs are always written in full.
-_IMPLIED_SUFFIXES = (".ts", ".tsx", ".js", ".jsx")
+# Extensions a specifier may leave out; .mjs and .cjs are always written in full unless Vite resolve.extensions overrides.
+_IMPLIED_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".vue")
 # The files that state the path aliases of a project: TypeScript's, and the one editors read for JavaScript.
 _PROJECT_FILE_NAMES = ("tsconfig.json", "jsconfig.json")
 
@@ -105,10 +107,13 @@ def _load_ts_path_aliases(
     # The project files of the tree: every tsconfig.json and jsconfig.json, and the files their
     # `references` name (tsconfig.app.json beside a tsconfig.json that only lists its projects).
     project_files: dict[str, None] = {}
+    vite_files: list[str] = []
     for dirpath, filenames in _walk_tree(root, discovery_exclusions, walked):
         for fname in filenames:
             if fname in _PROJECT_FILE_NAMES:
                 project_files[os.path.normpath(os.path.join(dirpath, fname))] = None
+            elif fname in VITE_CONFIG_NAMES:
+                vite_files.append(os.path.normpath(os.path.join(dirpath, fname)))
     todo = list(reversed(project_files))
     seen: set[str] = set()
     while todo:
@@ -149,6 +154,33 @@ def _load_ts_path_aliases(
                         )
                     ),
                     base_directory=options.base_directory,
+                )
+            )
+
+    for vite_path in sorted(vite_files):
+        if is_excluded_path(discovery_exclusions, vite_path):
+            continue
+        vite_opts = load_vite_resolve_options(vite_path)
+        if vite_opts is None:
+            continue
+        vite_aliases = [
+            TsPathAlias(pattern, targets)
+            for pattern, targets in vite_opts.aliases
+            if targets
+        ]
+        if vite_aliases or vite_opts.extensions is not None:
+            contexts.append(
+                TsPathAliasContext(
+                    config_directory=vite_opts.config_directory,
+                    aliases=tuple(
+                        sorted(
+                            vite_aliases,
+                            key=lambda alias: len(alias.pattern),
+                            reverse=True,
+                        )
+                    ),
+                    base_directory=None,
+                    extensions=vite_opts.extensions,
                 )
             )
 
@@ -273,7 +305,10 @@ def _load_ts_packages(
     return tuple(sorted(packages, key=lambda package: len(package.name), reverse=True))
 
 
-def _typescript_resolution_candidates(resolved: str) -> tuple[str, ...]:
+def _typescript_resolution_candidates(
+    resolved: str,
+    extensions: Optional[tuple[str, ...]] = None,
+) -> tuple[str, ...]:
     """List the files a specifier path may name, the most exact reading first."""
     for suffix in (".jsx", ".js"):
         if resolved.endswith(suffix):
@@ -298,10 +333,11 @@ def _typescript_resolution_candidates(resolved: str) -> tuple[str, ...]:
                 stem + "/index.ts",
                 stem + "/index.tsx",
             )
+    suffixes = extensions if extensions is not None else _IMPLIED_SUFFIXES
     return (
         resolved,
-        *(resolved + suffix for suffix in _IMPLIED_SUFFIXES),
-        *(resolved + "/index" + suffix for suffix in _IMPLIED_SUFFIXES),
+        *(resolved + suffix for suffix in suffixes),
+        *(resolved + "/index" + suffix for suffix in suffixes),
     )
 
 
@@ -309,8 +345,9 @@ def _resolve_typescript_path(
     resolved: str,
     root: str,
     path_to_id: Mapping[str, str],
+    extensions: Optional[tuple[str, ...]] = None,
 ) -> Optional[str]:
-    for candidate in _typescript_resolution_candidates(resolved):
+    for candidate in _typescript_resolution_candidates(resolved, extensions):
         # A specifier joins with "/"; the file system and path_to_id use the system's separator.
         candidate = os.path.normpath(candidate)
         if candidate in path_to_id:
@@ -333,9 +370,10 @@ def _resolve_source_path(
     root: str,
     path_to_id: Mapping[str, str],
     output_roots: tuple[TsOutputRoot, ...],
+    extensions: Optional[tuple[str, ...]] = None,
 ) -> Optional[str]:
     """Find the module of a path: the file itself, else its source behind an outDir."""
-    target_id = _resolve_typescript_path(resolved, root, path_to_id)
+    target_id = _resolve_typescript_path(resolved, root, path_to_id, extensions)
     if target_id:
         return target_id
     for output_root in output_roots:
@@ -350,6 +388,7 @@ def _resolve_source_path(
                 os.path.normpath(os.path.join(source_directory, remainder)),
                 root,
                 path_to_id,
+                extensions,
             )
             if target_id:
                 return target_id
@@ -406,13 +445,18 @@ def _resolve_ts_path_alias(
                     root,
                     path_to_id,
                     output_roots,
+                    context.extensions,
                 )
                 if target_id:
                     return target_id
         if context.base_directory is not None:
             # No `paths` entry names it: TypeScript looks the specifier up below baseUrl.
             target_id = _resolve_source_path(
-                os.path.normpath(os.path.join(context.base_directory, *imp.split("/"))), root, path_to_id, output_roots
+                os.path.normpath(os.path.join(context.base_directory, *imp.split("/"))),
+                root,
+                path_to_id,
+                output_roots,
+                context.extensions,
             )
             if target_id:
                 return target_id
@@ -612,6 +656,17 @@ class BoundTypeScriptLanguage:
                 self.output_roots,
             )
 
+        absolute_source = os.path.normpath(
+            source_path if os.path.isabs(source_path) else os.path.join(self.root, source_path)
+        )
+        scoped_extensions = next(
+            (
+                ctx.extensions
+                for ctx in self.alias_contexts
+                if ctx.extensions is not None and _is_within(absolute_source, ctx.config_directory)
+            ),
+            None,
+        )
         source_directory = os.path.dirname(source_path)
         resolved = os.path.normpath(os.path.join(source_directory, import_name))
         return _resolve_source_path(
@@ -619,6 +674,7 @@ class BoundTypeScriptLanguage:
             self.root,
             self.path_to_id,
             self.output_roots,
+            scoped_extensions,
         )
 
     def resolve_additional_imports(self, result: FileResult) -> tuple[str, ...]:

@@ -49,7 +49,7 @@ from wingbox.facts import atom
 SOURCE_EXTENSIONS = frozenset({
     ".c", ".cc", ".cjs", ".cpp", ".cs", ".cts", ".cxx", ".dart", ".go", ".h", ".hh", ".hpp", ".hxx", ".inc",
     ".inl", ".ipp", ".java", ".js", ".jsx", ".lpr", ".mjs", ".mts", ".pas", ".php", ".pp", ".py", ".rake",
-    ".rb", ".rs", ".ts", ".tsx",
+    ".rb", ".rs", ".ts", ".tsx", ".vue",
 })
 PROJECT_MANIFESTS = (
     "pyproject.toml", "setup.py", "package.json", "tsconfig.json", "Cargo.toml", "go.mod", "pom.xml",

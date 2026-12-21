@@ -34,7 +34,7 @@ class GraphEdge:
     is_mock: bool = False
 
 
-_TS_EXTENSIONS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_TS_EXTENSIONS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue")
 _PY_EXTENSIONS: tuple[str, ...] = (".py", ".pyi")
 _CPP_EXTENSIONS: tuple[str, ...] = (
     ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp", ".m", ".mm",

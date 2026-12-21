@@ -194,6 +194,7 @@ class Node:
     purpose: str
     naming: str = ""   # snake_case, camelCase, PascalCase, kebab-case, mixed
     pkg: str = ""      # repository/package name
+    incomplete: str = ""
 
 
 @dataclass
@@ -678,7 +679,10 @@ def _uses_path(map_path: str) -> str:
     """The use-position file next to a code graph (build_code_graph.uses_path)."""
     return (map_path[: -len(".sexp")] if map_path.endswith(".sexp") else map_path) + ".uses.sexp"
 _USE_POSITION = re.compile(r"(\d+):(\d+)([a-z]?)")
-_USE_KINDS = {"i": "import", "r": "re-export", "c": "call", "t": "type", "e": "extends", "": "reference"}
+_USE_KINDS = {
+    "i": "import", "r": "re-export", "c": "call", "t": "type", "e": "extends",
+    "v": "render", "d": "dispatch", "m": "commit", "b": "v-model", "": "reference",
+}
 UseSite = tuple[str, int, int, str]  # module, line, column, kind of use
 def _keywords(tokens: list[str]) -> dict[str, str]:
     """`:key value` pairs of a fact."""
@@ -759,6 +763,10 @@ class CodeGraph:
         self.declared_unread: dict[str, list[str]] = {}   # part -> its rule files that were not read
         self.exports: dict[str, tuple[str, ...]] = {}     # module -> exported symbol names
         self.abstract_exports: dict[str, tuple[str, ...]] = {}  # module -> exported abstract/port names
+        self.diagnostics: dict[str, list[tuple[int, int, str]]] = {}
+        self.template_binds: dict[str, list[tuple[str, str, int, int, bool]]] = {}
+        self.template_accesses: dict[str, list[tuple[str, str, int, int]]] = {}
+        self.vuex_unresolved: dict[str, list[tuple[str, int, int, str]]] = {}
         self._search_index: Optional[_FuzzyBM25Index] = None
         self._search_index_size: int = -1
         self._root: str = ""
@@ -823,6 +831,10 @@ class CodeGraph:
         self.declared_unread = {}
         self.exports = {}
         self.abstract_exports = {}
+        self.diagnostics = {}
+        self.template_binds = {}
+        self.template_accesses = {}
+        self.vuex_unresolved = {}
         self._search_index = None
         self._search_index_size = -1
         self._root = os.path.abspath(root if root is not None else project_root_of(path))
@@ -952,14 +964,16 @@ class CodeGraph:
             if kind == "node" and len(tokens) >= 4:
                 nid = _resolve(tokens[1])
                 lang, purpose = tokens[2], tokens[3]
-                naming, pkg = "", ""
+                naming, pkg, incomplete = "", "", ""
                 rest = tokens[4:]
                 for i, t in enumerate(rest):
                     if t == ":naming" and i + 1 < len(rest):
                         naming = rest[i + 1]
                     elif t == ":pkg" and i + 1 < len(rest):
                         pkg = rest[i + 1]
-                self.nodes[nid] = Node(nid, lang, purpose, naming, pkg)
+                    elif t == ":incomplete" and i + 1 < len(rest):
+                        incomplete = rest[i + 1]
+                self.nodes[nid] = Node(nid, lang, purpose, naming, pkg, incomplete)
 
             elif kind in ("fn", "cls", "mod", "ifc", "typ", "enm") and len(tokens) >= 4:
                 module = _resolve(tokens[1])
@@ -996,7 +1010,7 @@ class CodeGraph:
                 target = _resolve(tokens[2])
                 flags = [t for t in tokens[3:] if t.startswith(":")]
                 routes = tuple(route for route in map(parse_name_route, tokens[3:]) if route is not None) \
-                    if kind == "imports" else ()
+                    if kind in ("imports", "calls") else ()
                 evidence = ""
                 stated_lines: tuple[int, ...] = ()
                 if kind == "data-flow":
@@ -1006,6 +1020,8 @@ class CodeGraph:
                     # The lines are not a mark of the edge: every output prints the marks as it did before.
                     stated_lines = _read_edge_lines(tokens[3:])
                     flags = [flag for flag in flags if flag not in (":line", ":lines")]
+                elif kind == "calls" and (":line" in flags or ":lines" in flags):
+                    stated_lines = _read_edge_lines(tokens[3:])
                 edge = Edge(kind, source, target, flags, routes, evidence, stated_lines)
                 self.all_edges.append(edge)
                 if kind == "data-flow" and ":pipeline" in flags:
@@ -1106,6 +1122,33 @@ class CodeGraph:
                 target = _resolve(tokens[3])
                 edge = Edge("violation", source, target, [f":rule={tokens[1]}"])
                 self.all_edges.append(edge)
+            elif kind == "diagnostic" and len(tokens) >= 3:
+                values = _keywords(tokens[2:])
+                dline = int(values["line"]) if values.get("line", "").isdecimal() else 0
+                dcol = int(values["col"]) if values.get("col", "").isdecimal() else 1
+                msg = tokens[-1] if not tokens[-1].startswith(":") else ""
+                self.diagnostics.setdefault(_resolve(tokens[1]), []).append((dline, dcol, msg))
+            elif kind == "template-bind" and len(tokens) >= 4:
+                values = _keywords(tokens[4:])
+                tline = int(values["line"]) if values.get("line", "").isdecimal() else 0
+                tcol = int(values["col"]) if values.get("col", "").isdecimal() else 1
+                self.template_binds.setdefault(_resolve(tokens[1]), []).append(
+                    (tokens[2], tokens[3], tline, tcol, ":scoped" in tokens[4:])
+                )
+            elif kind == "template-access" and len(tokens) >= 4:
+                values = _keywords(tokens[4:])
+                tline = int(values["line"]) if values.get("line", "").isdecimal() else 0
+                tcol = int(values["col"]) if values.get("col", "").isdecimal() else 1
+                self.template_accesses.setdefault(_resolve(tokens[1]), []).append(
+                    (tokens[2], tokens[3], tline, tcol)
+                )
+            elif kind == "vuex-unresolved" and len(tokens) >= 3:
+                values = _keywords(tokens[3:])
+                vline = int(values["line"]) if values.get("line", "").isdecimal() else 0
+                vcol = int(values["col"]) if values.get("col", "").isdecimal() else 1
+                self.vuex_unresolved.setdefault(_resolve(tokens[1]), []).append(
+                    (tokens[2], vline, vcol, values.get("expr", ""))
+                )
 
         if declared_node_count != len(self.nodes):
             return MapLoadErr(
@@ -1744,15 +1787,30 @@ def cmd_module(g: CodeGraph, module_id: str, lines: bool = False) -> int:
         node = g.nodes[nid]
         fpath = g.module_to_file(nid)
         mod_lang = g.module_lang(nid)
-        print(f"(node {_q(nid)} :lang {mod_lang} {_q(node.purpose)} :file {_q(fpath)})")
+        inc = f" :incomplete {node.incomplete}" if node.incomplete else ""
+        print(f"(node {_q(nid)} :lang {mod_lang} {_q(node.purpose)} :file {_q(fpath)}{inc})")
         for e in sorted(g.entities.get(nid, []), key=lambda x: x.line):
             print(_entity_sexp(e, mod_lang))
+        _print_vue_module_facts(g, nid)
         for e in sorted(g.edges_from.get(nid, []), key=lambda x: (x.etype, x.target)):
             print(_edge_sexp(e, lines))
         for e in sorted(g.edges_to.get(nid, []), key=lambda x: (x.etype, x.source)):
             if e.source.split("::")[0] != nid:
                 print(_edge_sexp(e, lines))
     return 0
+
+
+def _print_vue_module_facts(g: CodeGraph, nid: str) -> None:
+    shown = _q(nid)
+    for dline, dcol, dmsg in g.diagnostics.get(nid, ()):
+        print(f"(diagnostic {shown} :line {dline} :col {dcol} {_q(dmsg)})")
+    for tkind, ttarget, tline, tcol, tscoped in g.template_binds.get(nid, ()):
+        scoped_mark = " :scoped" if tscoped else ""
+        print(f'(template-bind {shown} {tkind} "{_escaped(ttarget)}" :line {tline} :col {tcol}{scoped_mark})')
+    for tkind, ttarget, tline, tcol in g.template_accesses.get(nid, ()):
+        print(f'(template-access {shown} {tkind} "{_escaped(ttarget)}" :line {tline} :col {tcol})')
+    for vkind, vline, vcol, vexpr in g.vuex_unresolved.get(nid, ()):
+        print(f'(vuex-unresolved {shown} {vkind} :line {vline} :col {vcol} :expr "{_escaped(vexpr)}")')
 
 
 def cmd_deps(g: CodeGraph, module_id: str, max_depth: int) -> int:
@@ -1924,6 +1982,45 @@ class ImpactRow:
 _IMPACT_INCLUDE_NAMES = 3   # as many names as an import edge carries
 
 
+_CANONICAL_ROUTE_ORDER: tuple[str, ...] = (
+    "imports", "registers", "renders", "dispatches", "commits",
+    "use", "reexport", "glob", "member", "macro",
+)
+
+
+def _merged_edge_routes(g: CodeGraph, module: str, through: str) -> tuple[NameRoute, ...]:
+    """Collect and deduplicate NameRoutes across all edges from `module` to `through`."""
+    collected: list[NameRoute] = [
+        route
+        for edge in g.edges_to.get(through, ())
+        if edge.etype in ("imports", "calls") and edge.source.split("::")[0] == module
+        for route in edge.names
+    ]
+    if not collected:
+        return ()
+    if len(collected) == 1:
+        return (collected[0],)
+    grouped: dict[tuple[str, str], tuple[set[str], int]] = {}
+    for route in collected:
+        key = (route.way, route.through)
+        prev_names, prev_extra = grouped.get(key, (set(), 0))
+        prev_names.update(route.names)
+        prev_extra += max(0, route.count - len(route.names))
+        grouped[key] = (prev_names, prev_extra)
+
+    def _order_key(item: tuple[tuple[str, str], tuple[set[str], int]]) -> tuple[int, str, str]:
+        way, thr = item[0]
+        rank = _CANONICAL_ROUTE_ORDER.index(way) if way in _CANONICAL_ROUTE_ORDER else len(_CANONICAL_ROUTE_ORDER)
+        return (rank, way, thr)
+
+    merged: list[NameRoute] = []
+    for (way, thr), (names_set, extra) in sorted(grouped.items(), key=_order_key):
+        ordered = tuple(sorted(names_set))
+        total = len(ordered) + extra
+        merged.append(NameRoute(way, thr, ordered[:_IMPACT_INCLUDE_NAMES], total))
+    return tuple(merged)
+
+
 def _impact_rows(g: CodeGraph, start: str, max_depth: int) -> list[list[ImpactRow]]:
     """The levels of _impact_levels, each dependent with the module it is reached through and its edge to it."""
     levels = _impact_levels(g, start, max_depth)
@@ -1939,8 +2036,7 @@ def _impact_rows(g: CodeGraph, start: str, max_depth: int) -> list[list[ImpactRo
         level_rows = []
         for module, _edge_type in level:
             through, edge_type = reached[module][0]
-            names = next((edge.names for edge in g.edges_to.get(through, ())
-                          if edge.etype == "imports" and edge.source.split("::")[0] == module and edge.names), ())
+            names = _merged_edge_routes(g, module, through)
             if not names and edge_type == "imports" and g.module_lang(through) in ("cpp", "c", "cs"):
                 # An include or namespace using states no single-file names: read them from the use lines.
                 used = g.names_used(through, module)
@@ -1954,7 +2050,8 @@ def _impact_rows(g: CodeGraph, start: str, max_depth: int) -> list[list[ImpactRo
             else:
                 basis = _edge_basis(g, module, through, edge_type)
             level_rows.append(ImpactRow(
-                module, edge_type, through, len(reached[module]) - 1, names if edge_type == "imports" else (), basis,
+                module, edge_type, through, len(reached[module]) - 1,
+                names if edge_type in ("imports", "calls") else (), basis,
             ))
         rows.append(level_rows)
         previous = [module for module, _edge_type in level]
@@ -1984,6 +2081,16 @@ def _route_text(route: NameRoute) -> str:
     names = _ROUTE_NAME_SEPARATOR.join(shown)
     if route.count > len(route.names):
         names += f" and {route.count - len(route.names)} more"
+    if route.way == "imports":
+        return f"imports {names}" if names else "imports it"
+    if route.way == "registers":
+        return f"registers {names}"
+    if route.way == "renders":
+        return f"renders {names}"
+    if route.way == "dispatches":
+        return f"dispatches {names}"
+    if route.way == "commits":
+        return f"commits {names}"
     if route.way == "use":
         return f"imports {names} from it"
     if route.way == "reexport":
@@ -1997,7 +2104,7 @@ def _route_text(route: NameRoute) -> str:
     return f"uses {names}"
 
 
-_RELATION_WORDS = {"imports": "imports it", "generated": "is generated by it or from it", "runs": "runs it"}
+_RELATION_WORDS = {"imports": "imports it", "calls": "calls it", "generated": "is generated by it or from it", "runs": "runs it"}
 ONLY_KINDS = ("tests",)
 
 
@@ -2980,7 +3087,7 @@ def entity_end_line(
     start_idx = ent.line - 1
     if lang == "py":
         return max(ent.line, _python_end_line(lines, start_idx))
-    if lang in ("ts", "tsx", "js", "rs", "go", "cs", "java", "cpp", "c", "php", "dart"):
+    if lang in ("ts", "tsx", "js", "vue", "rs", "go", "cs", "java", "cpp", "c", "php", "dart"):
         found = _brace_end_line(lines, start_idx, lang)
         if found is not None:
             return max(ent.line, found)
@@ -3459,11 +3566,13 @@ def _analyze_sexp(
     shown = _q(nid)   # the module as one atom of a fact line
     # Module header
     lang = g.module_lang(nid)
-    print(f"(analyze {shown} :lang {lang} {_q(node.purpose)} :file {_q(target_file)})")
+    inc = f" :incomplete {node.incomplete}" if node.incomplete else ""
+    print(f"(analyze {shown} :lang {lang} {_q(node.purpose)} :file {_q(target_file)}{inc})")
 
     # Entities
     for e in sorted(ents, key=lambda x: x.line):
         print(_entity_sexp(e, lang))
+    _print_vue_module_facts(g, nid)
 
     # Imports
     for t in sorted(import_targets):

@@ -109,6 +109,8 @@ class SourceRelationPayloadRequired(TypedDict):
 class SourceRelationPayload(SourceRelationPayloadRequired, total=False):
     source_entity: str
     target_entity: str
+    line: int
+    symbol: str
 
 
 @dataclass
@@ -210,6 +212,11 @@ class FileResult:
     generation: list[dict] = field(default_factory=list)
     # Scripts the file launches as a process, by a literal path: {"path": as written, "line": N}.
     launches: list[dict] = field(default_factory=list)
+    # Vue SFC template bindings (v-model and bound field accesses), diagnostics, incomplete reason, and Vuex facts.
+    template_binds: list[dict] = field(default_factory=list)
+    diagnostics: list[dict] = field(default_factory=list)
+    incomplete: str = ""
+    vuex: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

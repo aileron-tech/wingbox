@@ -87,7 +87,7 @@ DEFAULT_TEST_GLOBS: tuple[str, ...] = (
 )
 
 _SHARED_MODULE_NAMES = frozenset({"shared", "common", "core", "types", "utils", "lib", "kernel"})
-_TS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_TS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue")
 _BARREL_NAMES = (
     "src/index.ts",
     "src/index.tsx",
