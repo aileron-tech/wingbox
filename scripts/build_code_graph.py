@@ -307,10 +307,10 @@ def prepare_wingbox_directory(root: str) -> None:
 # 3: Python results carry module_loads and registry_calls.
 # 6: validation is read from the syntax tree and stored with its evidence.
 # 7: results carry the lines of their import statements (import_lines, line of a name) and text_hash.
-CACHE_SCHEMA_VERSION = 8
+CACHE_SCHEMA_VERSION = 9
 RESOLUTION_CONFIGS_FIELD = "resolution_configs"  # in cache.json: resolution_config_digest of the build
 MAP_SCHEMA_VERSION = 2
-BUILDER_CONFIG_VERSION = "2026-11-16-php"
+BUILDER_CONFIG_VERSION = "2026-12-21-vue"
 
 # Default timeout for LSP requests (seconds)
 LSP_REQUEST_TIMEOUT = 15.0
@@ -865,6 +865,8 @@ def _builder_fingerprint(
     ]
     for language in active_languages:
         source_paths.extend(sorted((language_root / language.name).rglob("*.py")))
+        if language.name == "typescript" and (language_root / "vue").is_dir():
+            source_paths.extend(sorted((language_root / "vue").rglob("*.py")))
     for source_path in source_paths:
         digest.update(str(source_path.relative_to(Path(__file__).parent)).encode())
         with open(source_path, "rb") as source:
@@ -1020,9 +1022,13 @@ def decode_cache_entry(entry: object) -> Result[FileResult, str]:
         return Err("cache result field import_forms must be an object")
     if not isinstance(raw_result.get("import_lines", {}), dict):
         return Err("cache result field import_lines must be an object")
-    for field_name in ("bindings", "uses"):
+    for field_name in ("bindings", "uses", "template_binds", "diagnostics"):
         if not isinstance(raw_result.get(field_name, []), list):
             return Err(f"cache result field {field_name} must be a list")
+    if not isinstance(raw_result.get("incomplete", ""), str):
+        return Err("cache result field incomplete must be a string")
+    if not isinstance(raw_result.get("vuex", {}), dict):
+        return Err("cache result field vuex must be an object")
 
     try:
         return Ok(FileResult(**raw_result))
@@ -1299,7 +1305,10 @@ def _resolve_symbol_uses(
 
 
 # The kind of a use, as one letter after its line:column in the graph; none for a plain reference.
-_USE_KIND_LETTERS = {"import": "i", "re-export": "r", "call": "c", "type": "t", "extends": "e"}
+_USE_KIND_LETTERS = {
+    "import": "i", "re-export": "r", "call": "c", "type": "t", "extends": "e",
+    "render": "v", "dispatch": "d", "commit": "m", "v-model": "b",
+}
 
 
 def _symbol_usage_edges(
@@ -1617,6 +1626,12 @@ def module_node(node_id: str, r: FileResult, root: str, purpose: str) -> dict:
         node["exported_names"] = list(r.exported_names)
     if r.exports_abstract:
         node["exports_abstract"] = list(r.exports_abstract)
+    if r.template_binds:
+        node["template_binds"] = list(r.template_binds)
+    if r.diagnostics:
+        node["diagnostics"] = list(r.diagnostics)
+    if r.incomplete:
+        node["incomplete"] = r.incomplete
     return node
 
 
@@ -1708,13 +1723,21 @@ def _module_facts(
                 stated_targets.add(target_id)
     for target_id in inferred_targets - stated_targets:
         resolved_imports[target_id].add("inferred")
+    vue_ways_by_target: dict[str, dict[str, set[str]]] = {}
     for relation in r.relations:
         target_id = bound_language.resolve_import(
             relation["target"],
             r.path,
         )
         if target_id and target_id != node_id:
-            resolved_imports.setdefault(target_id, set()).add(relation["relation"])
+            rel_kind = relation["relation"]
+            resolved_imports.setdefault(target_id, set()).add(rel_kind)
+            rel_line = relation.get("line", 0)
+            if isinstance(rel_line, int) and rel_line > 0:
+                import_lines.setdefault(target_id, set()).add(rel_line)
+            if rel_kind in ("registers", "renders"):
+                sym = str(relation.get("symbol") or target_id.rsplit("/", 1)[-1])
+                vue_ways_by_target.setdefault(target_id, {}).setdefault(rel_kind, set()).add(sym)
     # Rust: the files that define names imported through a module facade (`pub use child::*`); the facade edge
     # stays. A file the module also imports directly keeps its plain edge.
     followed_names: dict[str, list[list[Any]]] = {}
@@ -1733,6 +1756,28 @@ def _module_facts(
             if kept and target_id != node_id:
                 followed_names[target_id] = [
                     [way, through, list(names[:_EDGE_NAME_LIMIT]), len(names)] for way, through, names in kept]
+
+    if vue_ways_by_target:
+        imported_syms_by_target: dict[str, set[str]] = {}
+        for imp_entry in r.imported_names:
+            t_id = bound_language.resolve_import(imp_entry["module"], r.path)
+            if t_id and t_id in vue_ways_by_target:
+                imported_syms_by_target.setdefault(t_id, set()).add(imp_entry["local"])
+        for target_id, ways_map in sorted(vue_ways_by_target.items()):
+            vue_routes: list[list[Any]] = []
+            if target_id in stated_targets or target_id in inferred_targets or target_id in additional_targets:
+                imp_syms = sorted(
+                    imported_syms_by_target.get(target_id)
+                    or {s for syms in ways_map.values() for s in syms}
+                )
+                if imp_syms:
+                    vue_routes.append(["imports", "", imp_syms[:_EDGE_NAME_LIMIT], len(imp_syms)])
+            for way_name in ("registers", "renders"):
+                syms = sorted(ways_map.get(way_name, ()))
+                if syms:
+                    vue_routes.append([way_name, "", syms[:_EDGE_NAME_LIMIT], len(syms)])
+            if vue_routes:
+                followed_names[target_id] = vue_routes
 
     local_entities = {entity["name"] for entity in r.entities}
     for relation in r.relations:
@@ -2098,6 +2143,7 @@ def assemble_graph(
         (edge["source"], edge["target"], edge["type"]) for edge in edges
     }
     edges.extend(_registry_edges(context, edges))
+    edges.extend(_vuex_edges(context, nodes, edges, reused is None))
     edges.extend(_generation_edges(context, results))
     seen_edges.update((edge["source"], edge["target"], edge["type"]) for edge in edges)
     # -- Gap 2: BOUNDARY violation detection --
@@ -2217,7 +2263,7 @@ def build_graph(
     return Ok(assemble_graph(context, results, fragments, reused))
 
 
-FRAGMENTS_SCHEMA_VERSION = 2  # 2: closures and globs, in place of every module behind a glob import in each reader
+FRAGMENTS_SCHEMA_VERSION = 3  # 3: Vue SFC template relations, bindings, diagnostics, and Vuex facts
 
 
 def fragment_record(node_id: str, fragment: ModuleFragment) -> list:
@@ -2421,6 +2467,29 @@ def _generation_edges(context: GraphContext, results: Sequence[FileResult]) -> l
         print(f"[code-graph] WARNING: {item.evidence} names {item.path} as {'an' if item.role != 'run' else 'the'} "
               f"{'generator' if item.role == 'run' else item.role}: no such file in the repository", file=sys.stderr)
     return edges
+
+
+def _vuex_edges(
+    context: GraphContext,
+    nodes: list[dict],
+    edges: list[dict],
+    include_uses: bool,
+) -> list[dict]:
+    """Static Vuex store module, namespace, action, and mutation dispatch/commit edges."""
+    bound_ts = context.bound_languages.get("typescript")
+    if bound_ts is None:
+        return []
+    if __package__:
+        from .lang.vue import enrich_with_vuex
+    else:
+        from lang.vue import enrich_with_vuex
+    return enrich_with_vuex(
+        context.id_to_result,
+        bound_ts.resolve_import,
+        nodes,
+        edges,
+        include_uses=include_uses,
+    )
 
 
 def _registry_edges(context: GraphContext, edges: list[dict]) -> list[dict]:
@@ -3914,7 +3983,9 @@ def _edge_fact_lines(real_edges: Sequence[dict], _pid: Callable[[str], str]) -> 
             fl = edge.get("from_lines", [])
             lns = f" :lines {' '.join(str(line) for line in fl)}" if fl else ""
             flags = (" :registry" if edge.get("registry") else "") + (" :lsp" if edge.get("lsp_verified") else "")
-            lines.append(f"(calls {src} {tgt}{lns}{flags})")
+            if edge.get("vuex"):
+                flags += f" :vuex-{edge['vuex']}"
+            lines.append(f"(calls {src} {tgt}{lns}{flags}{_edge_names_sexp(edge.get('names'))})")
         elif etype == "HTTP_CALLS":
             client = edge.get("client_entity", "")
             client_str = f" :client {client}" if client else ""
@@ -4033,7 +4104,8 @@ def render_sexp(
         inv = node.get("invariant", {})
         naming = inv.get("naming", "mixed")
         pkg = inv.get("package", "")
-        lines.append(f'(node {sid} {lang} "{purpose}" :naming {naming} :pkg {pkg})')
+        inc_mark = f" :incomplete {node['incomplete']}" if node.get("incomplete") else ""
+        lines.append(f'(node {sid} {lang} "{purpose}" :naming {naming} :pkg {pkg}{inc_mark})')
     lines.append("")
 
     # -- Entities (each has a unique eid based on sha(path::name)) --
@@ -4122,6 +4194,36 @@ def render_sexp(
                     f'(generation-unresolved "{_sexp_escape(edge["file"])}" :role {edge["role"]} :{edge["basis"]} '
                     f':stated "{_sexp_escape(edge["evidence"])}")'
                 )
+
+    vue_lines: list[str] = []
+    for node in sorted_nodes:
+        sid = path_to_sid[node["id"]]
+        for diag in node.get("diagnostics", ()):
+            dline = int(diag.get("line", 0))
+            dcol = int(diag.get("column", 1))
+            dmsg = _sexp_escape(str(diag.get("message", "")))
+            vue_lines.append(f'(diagnostic {sid} :line {dline} :col {dcol} "{dmsg}")')
+        for tb in node.get("template_binds", ()):
+            tkind = str(tb.get("kind", ""))
+            ttarget = _sexp_escape(str(tb.get("target", "")))
+            tline = int(tb.get("line", 0))
+            tcol = int(tb.get("col", 1))
+            if tkind == "v-model":
+                scoped_flag = " :scoped" if tb.get("scoped") else ""
+                vue_lines.append(f'(template-bind {sid} v-model "{ttarget}" :line {tline} :col {tcol}{scoped_flag})')
+            elif tkind.startswith("field:"):
+                subkind = tkind.split(":", 1)[1] or "bind"
+                vue_lines.append(f'(template-access {sid} {subkind} "{ttarget}" :line {tline} :col {tcol})')
+        for vu in node.get("vuex_unresolved", ()):
+            vkind = str(vu.get("kind", "dispatch"))
+            vline = int(vu.get("line", 0))
+            vcol = int(vu.get("col", 1))
+            vexpr = _sexp_escape(str(vu.get("expr", "")))
+            vue_lines.append(f'(vuex-unresolved {sid} {vkind} :line {vline} :col {vcol} :expr "{vexpr}")')
+    if vue_lines:
+        lines.append("")
+        lines.append("; --- vue ---")
+        lines.extend(vue_lines)
 
     # -- Architecture: parts, their rules, and the layer of every module --
     if architecture is not None:
@@ -4303,9 +4405,12 @@ def reused_uses_text(reused: ReusedUses, graph_text: str) -> str:
 
 
 def _position_parser(language: str) -> Callable[[str, str], list]:
-    """The full use walk of a language (python_use_positions, typescript_use_positions, ...)."""
-    family = {"python": "python", "rust": "rust", "cpp": "cpp", "c": "cpp", "csharp": "csharp"}.get(language, "typescript")
+    """The full use walk of a language (python_use_positions, typescript_use_positions, vue_use_positions, ...)."""
     package = f"{__package__}.lang" if __package__ else "lang"
+    if language == "vue":
+        module = importlib.import_module(f"{package}.vue")
+        return getattr(module, "vue_use_positions")
+    family = {"python": "python", "rust": "rust", "cpp": "cpp", "c": "cpp", "csharp": "csharp"}.get(language, "typescript")
     module = importlib.import_module(f"{package}.{family}.parser")
     return getattr(module, f"{family}_use_positions")
 
@@ -4318,7 +4423,7 @@ def _position_uses(item: tuple[str, str]) -> tuple[str, list]:
     return path, _position_parser(language)(path, content)
 
 
-USES_CACHE_SCHEMA_VERSION = 4
+USES_CACHE_SCHEMA_VERSION = 5
 
 
 def uses_cache_path(map_path: str) -> str:
@@ -4522,16 +4627,27 @@ def use_position_lines(map_path: str, root: str, name: str) -> Result[list[str],
     chosen = frozenset(id_of[result.path] for result in candidates)
     resolved, unresolved = _resolve_symbol_uses(id_to_result, bound, resolve_import, chosen)
     dispatch_extra = dispatch_roots.dispatch_uses_for_modules(root, id_to_result, sorted(chosen))
+    vuex_extra: dict[str, list[tuple[int, int, str, str, str]]] = {}
+    if any(getattr(r, "vuex", None) for r in id_to_result.values()):
+        if __package__:
+            from .lang.vue import vuex_uses_for_modules
+        else:
+            from lang.vue import vuex_uses_for_modules
+        vuex_extra = vuex_uses_for_modules(
+            id_to_result,
+            lambda spec, src: resolve_import("typescript", spec, src),
+            sorted(chosen),
+        )
     lines: list[str] = []
     for node_id in sorted(chosen):
         uses_list = list(resolved.get(node_id, []))
-        extra_sites = dispatch_extra.get(node_id)
-        if extra_sites:
-            seen_u = {(u[0], u[1], u[2], u[3]) for u in uses_list}
-            for item in extra_sites:
-                if (item[0], item[1], item[2], item[3]) not in seen_u:
-                    seen_u.add((item[0], item[1], item[2], item[3]))
-                    uses_list.append(item)
+        for extra_sites in (dispatch_extra.get(node_id), vuex_extra.get(node_id)):
+            if extra_sites:
+                seen_u = {(u[0], u[1], u[2], u[3]) for u in uses_list}
+                for item in extra_sites:
+                    if (item[0], item[1], item[2], item[3]) not in seen_u:
+                        seen_u.add((item[0], item[1], item[2], item[3]))
+                        uses_list.append(item)
         node: dict[str, Any] = {"id": node_id, "entities": id_to_result[node_id].entities, "uses": uses_list}
         if node_id in unresolved:
             node["unresolved_method_calls"] = unresolved[node_id]
@@ -4677,16 +4793,27 @@ def write_use_positions(map_path: str, root: str) -> Result[UsePositions, str]:
         dispatch_extra = dispatch_roots.dispatch_uses_for_modules(
             root, id_to_result, sorted(id_of[file_path] for file_path in to_resolve)
         )
+        vuex_extra_all: dict[str, list[tuple[int, int, str, str, str]]] = {}
+        if any(getattr(r, "vuex", None) for r in id_to_result.values()):
+            if __package__:
+                from .lang.typescript.vuex import vuex_uses_for_modules
+            else:
+                from lang.typescript.vuex import vuex_uses_for_modules
+            vuex_extra_all = vuex_uses_for_modules(
+                id_to_result,
+                lambda spec, src: resolve_import("typescript", spec, src),
+                sorted(id_of[file_path] for file_path in to_resolve),
+            )
         for file_path in to_resolve:
             node_id = id_of[file_path]
             uses_list = list(resolved.get(node_id, []))
-            extra_sites = dispatch_extra.get(node_id)
-            if extra_sites:
-                seen_u = {(u[0], u[1], u[2], u[3]) for u in uses_list}
-                for item in extra_sites:
-                    if (item[0], item[1], item[2], item[3]) not in seen_u:
-                        seen_u.add((item[0], item[1], item[2], item[3]))
-                        uses_list.append(item)
+            for extra_sites in (dispatch_extra.get(node_id), vuex_extra_all.get(node_id)):
+                if extra_sites:
+                    seen_u = {(u[0], u[1], u[2], u[3]) for u in uses_list}
+                    for item in extra_sites:
+                        if (item[0], item[1], item[2], item[3]) not in seen_u:
+                            seen_u.add((item[0], item[1], item[2], item[3]))
+                            uses_list.append(item)
             node: dict[str, Any] = {"id": node_id, "entities": id_to_result[node_id].entities,
                                     "uses": uses_list}
             if node_id in unresolved:
@@ -4871,6 +4998,10 @@ def _serialize_file_result(result: FileResult) -> dict:
             "module_loads": result.module_loads,
             "registry_calls": result.registry_calls,
             "validation_evidence": result.validation_evidence,
+            "template_binds": result.template_binds,
+            "diagnostics": result.diagnostics,
+            "incomplete": result.incomplete,
+            "vuex": result.vuex,
         },
     }
 

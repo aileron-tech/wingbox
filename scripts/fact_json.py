@@ -21,8 +21,11 @@ from typing import Any, Optional
 
 # Keywords whose value is every atom up to the next keyword: (fact head or "" for any fact, keyword).
 LIST_KEYS = frozenset({("", "suggestions"), ("", "others"), ("analyze-dependent", "via")})
-# The ways a name arrives over an import edge, and those whose first item is the module it comes through.
-ROUTE_WAYS = frozenset({"use", "reexport", "glob", "member", "macro"})
+# The ways a name arrives over an import or call edge, and those whose first item is the module it comes through.
+ROUTE_WAYS = frozenset({
+    "use", "reexport", "glob", "member", "macro",
+    "imports", "registers", "renders", "dispatches", "commits",
+})
 ROUTES_WITH_THROUGH = frozenset({"reexport", "glob", "member"})
 
 _NUMBER = re.compile(r"-?\d+\Z")

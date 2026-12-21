@@ -90,9 +90,11 @@ def child_environment(home: str, temp: str) -> dict[str, str]:
 
 def run_wingbox(args: Sequence[str], environment: Mapping[str, str], cwd: str, timeout: int) -> tuple[int, str, str]:
     """(exit status, stdout, stderr) of one `wingbox` command; a timeout is status 124."""
+    from wingbox.launch import module_command
+
     try:
         done = subprocess.run(
-            [sys.executable, "-m", "wingbox.cli", *args], cwd=cwd, env=dict(environment), capture_output=True,
+            [*module_command(sys.executable, "wingbox.cli"), *args], cwd=cwd, env=dict(environment), capture_output=True,
             text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired:

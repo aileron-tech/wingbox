@@ -8,7 +8,7 @@ description: >
   on each other; before a refactor, a cross-package change or any non-trivial
   edit; and when exploring an unfamiliar codebase. Builds and queries architecture-aware code search,
   dependency graphs, call flows, module boundaries and architecture violations
-  for Python, TypeScript, TSX, Rust, C, C++, C#, Java, Go, Ruby, Ruby on Rails,
+  for Python, TypeScript, TSX, Vue, Vuex, Rust, C, C++, C#, Java, Go, Ruby, Ruby on Rails,
   PHP, Laravel, Blade, Livewire, Eloquent, Dart and Flutter.
 ---
 

@@ -382,7 +382,7 @@ def typescript_use_positions(path: str, content: str) -> list[UsePayload]:
 
 
 def parse_typescript_treesitter(
-    path: str, content: str, repo: str, mtime: float,
+    path: str, content: str, repo: str, mtime: float, content_hash: str | None = None,
 ) -> FileResult:
     """Parse a TypeScript file using tree-sitter for precise entity extraction."""
     # JavaScript may hold JSX in any of its extensions; the TSX grammar reads both.
@@ -632,12 +632,15 @@ def parse_typescript_treesitter(
 
     bindings = module_bindings(root)
     validation = validation_evidence(root, bindings, lang)
+    from ..vue import extract_vuex_file_facts
+
+    vuex_facts = extract_vuex_file_facts(root, content)
     file_lang = "tsx" if path.endswith(".tsx") else "typescript"
     if is_javascript:
         file_lang = "javascript"
     return FileResult(
         path=path, language=file_lang, repo=repo, mtime=mtime,
-        content_hash=file_hash(path),
+        content_hash=file_hash(path) if content_hash is None else content_hash,
         imports=imports, exports_abstract=exports_abstract,
         implements=implements_list, extends=extends_list,
         purpose=infer_purpose(path, content, "typescript", [e.to_dict() for e in entities]),
@@ -651,4 +654,5 @@ def parse_typescript_treesitter(
         bindings=bindings,
         uses=_use_sites(root, bindings, lang, full=False),
         validation_evidence=validation,
+        vuex=vuex_facts,
     )

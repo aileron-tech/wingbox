@@ -82,7 +82,7 @@ class CapabilityRule:
 # ---------------------------------------------------------------------------
 
 _PY = ("py",)
-_JS = ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts")
+_JS = ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue")
 _PHP = ("php",)
 _RB = ("rb",)
 _JAVA = ("java", "kt")

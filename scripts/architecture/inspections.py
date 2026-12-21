@@ -48,7 +48,7 @@ INSPECTION_BARREL_EXPORT = "barrel-export"
 INSPECTION_SURFACES = "surfaces"
 KNOWN_INSPECTIONS: frozenset[str] = frozenset({INSPECTION_BARREL_EXPORT, INSPECTION_SURFACES})
 
-_TS_EXTENSIONS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_TS_EXTENSIONS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue")
 _TS_BARREL_PRIORITY: tuple[str, ...] = (
     "index.ts",
     "index.tsx",

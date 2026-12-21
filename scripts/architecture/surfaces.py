@@ -100,7 +100,7 @@ _SKIP_DIRS: frozenset[str] = frozenset({
     "coverage",
 })
 
-_JS_EXTS: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+_JS_EXTS: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue")
 _FRONTEND_EXTS: tuple[str, ...] = _JS_EXTS + (".vue", ".svelte")
 _HTTP_METHODS: frozenset[str] = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"})
 _STATIC_ASSET_EXTS: tuple[str, ...] = (
