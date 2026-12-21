@@ -190,6 +190,25 @@ class AuditCommandTest(unittest.TestCase):
             self.assertNotIn(raw, page)
         self.assertIn("&lt;script&gt;x&lt;/script&gt;.py", page)
 
+    def test_remote_name_priority_queue_and_map_title(self) -> None:
+        """/* REQ-CLI-059: `wingbox audit` labels both index.html and map.html with `--name` or the `owner/repo` extracted from the Git remote (never leaking URL credentials), includes `priority_queue` and `rule_titles` in audit-summary.json, and renders actionable next commands in index.html. */"""
+        self.write_project()
+        self.git("remote", "add", "origin", "https://user:secret-token@example.invalid/acme/billing-core.git")
+        done = self.audit("--no-types", "--ci-minutes", "20")
+        self.assertEqual(0, done.returncode, done.stderr)
+        summary = json.loads((self.out / "audit-summary.json").read_text(encoding="utf-8"))
+        self.assertEqual("acme/billing-core", summary["project"])
+        self.assertTrue(summary["priority_queue"])
+        self.assertIn("wingbox impact ", summary["priority_queue"][0]["command"])
+        self.assertNotIn("secret-token", (self.out / "index.html").read_text(encoding="utf-8"))
+        self.assertIn("acme/billing-core", (self.out / "index.html").read_text(encoding="utf-8"))
+        self.assertIn("acme/billing-core", (self.out / "map.html").read_text(encoding="utf-8"))
+        self.assertIn("Start here: highest-risk files", (self.out / "index.html").read_text(encoding="utf-8"))
+        self.assertIn("Run deeper checks locally", (self.out / "index.html").read_text(encoding="utf-8"))
+        done_named = self.audit("--no-types", "--name", "custom/svc")
+        self.assertEqual(0, done_named.returncode, done_named.stderr)
+        self.assertEqual("custom/svc", json.loads((self.out / "audit-summary.json").read_text(encoding="utf-8"))["project"])
+
 
 if __name__ == "__main__":
     unittest.main()

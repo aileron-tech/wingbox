@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.1 - 2026-12-21
+
+### Changes
+
+- **Actionable `wingbox audit` report (`src/wingbox/audit.py`, `audit_collect.py`, `audit_report.py`):** labels both `index.html` and `map.html` with `--name` or `owner/repo` extracted from the Git remote (credentials stripped), adds the **Start here: highest-risk files** priority table (churn, 2-hop blast radius, static uncovered share, gate findings, and ready-to-run `wingbox impact` command), adds plain-English rule titles from `RULE_CATALOG` and a **Sample actionable findings** table (`file:line`, severity, message), renders pure-CSS visual bars for findings volume, blast radius, coverage gaps, and per-commit CI savings (zero JavaScript, zero external assets), prevents mid-word path wrapping, and guards the CI section when a repository has no test files.
+
 ## 0.29.0 - 2026-12-20
 
 ### Changes

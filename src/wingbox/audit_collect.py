@@ -16,6 +16,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Sequence
+from urllib.parse import urlsplit
 
 MAX_COPIED_FILE_BYTES = 4 * 1024 * 1024
 GATE_TIMEOUT_SECONDS = 1800
@@ -23,13 +24,23 @@ QUERY_TIMEOUT_SECONDS = 300
 TOP_BLAST_RADIUS = 10
 TOP_HOT_SPOTS = 10
 TOP_RULES_PER_FAMILY = 3
+TOP_PRIORITY_FILES = 8
+TOP_ACTIONABLE_FINDINGS = 12
+MAX_PER_RULE_FINDINGS = 2
 MAX_FILES_PER_QUERY = 200
 CHECK_FAMILIES = (
     "arch", "surfaces", "coverage", "wiring", "risk", "test-integrity", "security", "infra", "quality", "types",
 )
+# Higher-signal families appear before broader hygiene families in the actionable findings table.
+_FAMILY_PRIORITY = {
+    "security": 0, "arch": 1, "surfaces": 2, "infra": 3, "test-integrity": 4,
+    "types": 5, "risk": 6, "wiring": 7, "quality": 8, "coverage": 9,
+}
+_SEVERITY_RANK = {"error": 0, "warning": 1, "info": 2}
 PERF_RULES = ("PERF001", "PERF002")
 _GIT_CONFIG = ("safe.directory=*",)
 _RECORD = "\x1e"
+_SCP_REMOTE = re.compile(r"^(?:[^@/\s]+@)?[^:/\s]+:([^/\s][^:\s]*)$")
 
 
 @dataclass(frozen=True)
@@ -58,6 +69,7 @@ class Collected:
     graph: dict[str, Any] = field(default_factory=dict)
     blast_radius: list[dict[str, Any]] = field(default_factory=list)
     hot_spots: dict[str, Any] = field(default_factory=dict)
+    priority_queue: list[dict[str, Any]] = field(default_factory=list)
     ci_savings: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
@@ -109,6 +121,41 @@ def _json(text: str) -> Optional[dict[str, Any]]:
     except ValueError:
         return None
     return loaded if isinstance(loaded, dict) else None
+
+
+def _remote_repo_name(url: str) -> str:
+    """Extract `owner/repo` from a Git remote URL without leaking host credentials or tokens."""
+    stripped = url.strip()
+    if not stripped:
+        return ""
+    if "://" in stripped:
+        path = urlsplit(stripped).path
+    else:
+        match = _SCP_REMOTE.match(stripped)
+        path = match.group(1) if match else ""
+    parts = [part for part in path.strip("/").split("/") if part and part not in (".", "..")]
+    if not parts:
+        return ""
+    repo = parts[-1][:-4] if parts[-1].endswith(".git") else parts[-1]
+    if not repo:
+        return ""
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{repo}"
+    return repo
+
+
+def detect_project_name(path: str, explicit: str, environment: Mapping[str, str]) -> str:
+    """Human-readable repository name: `--name`, then git remote `owner/repo`, then folder basename."""
+    if explicit.strip():
+        return clean_text(explicit.strip())[:80]
+    for remote in ("origin", "github"):
+        url = (_git(path, "remote", ["get-url", remote], environment) or "").strip()
+        if url:
+            name = _remote_repo_name(url)
+            if name:
+                return clean_text(name)[:80]
+    base = os.path.basename(os.path.normpath(path))
+    return clean_text(base)[:80] if base and base not in ("/", ".") else "project"
 
 
 # --- the private copy --------------------------------------------------------------------------------------
@@ -193,8 +240,8 @@ def build_graph(snapshot: Snapshot, environment: Mapping[str, str], cwd: str) ->
     return None
 
 
-def load_overview(root: str) -> Any:
-    """The `overview.Overview` of the graph built in `root`."""
+def load_graph_and_overview(root: str, project_name: str) -> tuple[Any, Any, Any]:
+    """Return `(overview.Overview, CodeGraph, code_graph_search)` for the built graph in `root`."""
     from wingbox import overview
     from wingbox.cli import load_script
 
@@ -203,7 +250,17 @@ def load_overview(root: str) -> Any:
     loaded = graph.load(os.path.join(root, ".wingbox", "index.sexp"), root)
     if isinstance(loaded, search.MapLoadErr):
         raise ValueError(loaded.error)
-    return overview.build_overview(graph, search, os.path.basename(os.path.normpath(root)) or "project")
+    return overview.build_overview(graph, search, project_name), graph, search
+
+
+def write_named_map(root: str, view: Any, graph: Any, search: Any, target: str, generated: str) -> None:
+    """Render `map.html` with the real project name instead of the temporary work folder name."""
+    from wingbox import cli, map_page
+
+    surfaces_data = cli._extract_map_surfaces(root, view, graph, search)
+    page = map_page.render_map(view, generated, cli._version(), map_page.read_assets(), surfaces=surfaces_data)
+    with open(target, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(page)
 
 
 def run_gate(snapshot: Snapshot, with_types: bool, environment: Mapping[str, str], cwd: str) -> tuple[str, Optional[str]]:
@@ -216,16 +273,80 @@ def run_gate(snapshot: Snapshot, with_types: bool, environment: Mapping[str, str
     return stdout, None
 
 
+def _rule_catalog_titles() -> dict[str, str]:
+    """Load plain-English rule titles from `scripts/quality_gates.py` without duplicating definitions."""
+    from wingbox.cli import load_script
+
+    try:
+        catalog = load_script("quality_gates").RULE_CATALOG
+    except Exception:
+        return {}
+    return {
+        str(rule): str(meta.get("title", "")).strip()
+        for rule, meta in catalog.items()
+        if isinstance(meta, Mapping) and meta.get("title")
+    }
+
+
+def _truncate(text: str, limit: int = 180) -> str:
+    cleaned = clean_text(text).strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    cut = cleaned.rfind(" ", 0, limit - 3)
+    return (cleaned[:cut] if cut >= limit // 2 else cleaned[: limit - 3]).rstrip(" ,;") + "..."
+
+
+def _select_top_findings(findings: Sequence[Mapping[str, Any]], titles: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Up to `TOP_ACTIONABLE_FINDINGS` concrete findings, ordered by severity and family signal."""
+    ordered = sorted(
+        (
+            item for item in findings
+            if str(item.get("file", "")) and str(item.get("rule_id", "")) != "TYPE003"
+        ),
+        key=lambda item: (
+            _SEVERITY_RANK.get(str(item.get("severity", "warning")), 3),
+            _FAMILY_PRIORITY.get(str(item.get("family", "")), 99),
+            str(item.get("file", "")),
+            int(item.get("line", 0) or 0),
+            str(item.get("rule_id", "")),
+        ),
+    )
+    selected: list[dict[str, Any]] = []
+    per_rule: Counter[str] = Counter()
+    for item in ordered:
+        rule_id = str(item.get("rule_id", ""))
+        if per_rule[rule_id] >= MAX_PER_RULE_FINDINGS:
+            continue
+        per_rule[rule_id] += 1
+        selected.append({
+            "rule_id": rule_id,
+            "title": titles.get(rule_id, ""),
+            "family": str(item.get("family", "")),
+            "severity": str(item.get("severity", "warning")),
+            "file": clean_text(str(item.get("file", ""))),
+            "line": int(item.get("line", 0) or 0),
+            "message": _truncate(str(item.get("message", "")), 180),
+        })
+        if len(selected) >= TOP_ACTIONABLE_FINDINGS:
+            break
+    return selected
+
+
 def summarize_gate(document: Mapping[str, Any]) -> dict[str, Any]:
-    """Findings per family and severity, the top rules of each family and the PERF rules."""
+    """Findings per family and severity, top rules with titles, top concrete findings, and PERF rules."""
     findings = [item for item in document.get("findings", []) if isinstance(item, dict)]
     ran = [str(name) for name in document.get("checks_run", [])]
+    titles = _rule_catalog_titles()
     by_family: dict[str, Counter[str]] = {name: Counter() for name in CHECK_FAMILIES}
     rules: dict[str, Counter[str]] = {name: Counter() for name in CHECK_FAMILIES}
+    seen_rules: set[str] = set()
     for item in findings:
         family = str(item.get("family", ""))
+        rule_id = str(item.get("rule_id", ""))
         by_family.setdefault(family, Counter())[str(item.get("severity", "warning"))] += 1
-        rules.setdefault(family, Counter())[str(item.get("rule_id", ""))] += 1
+        rules.setdefault(family, Counter())[rule_id] += 1
+        if rule_id:
+            seen_rules.add(rule_id)
     families = []
     for name in [*CHECK_FAMILIES, *sorted(set(by_family) - set(CHECK_FAMILIES))]:
         counts = by_family.get(name, Counter())
@@ -237,7 +358,7 @@ def summarize_gate(document: Mapping[str, Any]) -> dict[str, Any]:
             "top_rules": [[rule, count] for rule, count in rules.get(name, Counter()).most_common(TOP_RULES_PER_FAMILY)],
         })
     perf = Counter(str(item.get("rule_id")) for item in findings if str(item.get("rule_id")) in PERF_RULES)
-    types_notes = [str(item.get("message", "")) for item in findings if item.get("rule_id") == "TYPE003"]
+    types_notes = [clean_text(str(item.get("message", ""))) for item in findings if item.get("rule_id") == "TYPE003"]
     metrics = document.get("metrics") if isinstance(document.get("metrics"), dict) else {}
     return {
         "status": str(document.get("status", "unknown")),
@@ -245,6 +366,8 @@ def summarize_gate(document: Mapping[str, Any]) -> dict[str, Any]:
         "checks_run": ran,
         "total_findings": len(findings),
         "families": families,
+        "rule_titles": {rule: titles[rule] for rule in sorted(seen_rules) if rule in titles},
+        "top_findings": _select_top_findings(findings, titles),
         "perf": {rule: perf[rule] for rule in PERF_RULES},
         "types_notes": types_notes[:5],
         "elapsed_ms": round(float(metrics.get("elapsed_ms", 0.0)), 1),
@@ -282,7 +405,7 @@ def top_blast_radius(view: Any, snapshot: Snapshot, environment: Mapping[str, st
     return rows
 
 
-# --- history: hot spots and CI savings -----------------------------------------------------------------------
+# --- history: hot spots, priority queue, and CI savings ----------------------------------------------------
 
 
 def read_commits(snapshot: Snapshot, limit: int, environment: Mapping[str, str]) -> list[Commit]:
@@ -309,10 +432,16 @@ def _gaps(file: str, snapshot: Snapshot, environment: Mapping[str, str], cwd: st
     body = (_json(stdout) or {}).get("coverage")
     body = body if isinstance(body, dict) else {}
     gaps = [item for item in body.get("gaps", []) if isinstance(item, dict)]
+    # Prefer public-looking symbols in the short sample while keeping the full uncovered count unchanged.
+    names = [str(item.get("symbol", "")) for item in gaps if item.get("symbol")]
+    sample = sorted(names, key=lambda name: (name.startswith("_"), names.index(name)))[:5]
+    symbols = int(body.get("total_checked", 0))
+    uncovered = int(body.get("gap_count", 0))
     return {
-        "symbols": int(body.get("total_checked", 0)),
-        "uncovered_symbols": int(body.get("gap_count", 0)),
-        "uncovered_names": [str(item.get("symbol", "")) for item in gaps[:5]],
+        "symbols": symbols,
+        "uncovered_symbols": uncovered,
+        "uncovered_ratio": round(uncovered / symbols, 4) if symbols > 0 else 0.0,
+        "uncovered_names": sample,
     }
 
 
@@ -329,6 +458,84 @@ def hot_spot_gaps(
     for name, gaps in zip(chosen, results):
         items.append({"file": name, "layer": sources[name].layer, "changes": changes[name], **gaps})
     return {"commits_scanned": len(commits), "basis": "static code graph", "items": items}
+
+
+def build_priority_queue(
+    view: Any,
+    commits: Sequence[Commit],
+    hot_spots: Mapping[str, Any],
+    gate_document: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Rank production files to review/test first by combining churn, blast radius, coverage gaps, and gate findings.
+
+    Heuristic: `score = churn * (1 + within_two_hops) * (1 + uncovered_ratio) + gate_errors * 100 + gate_warnings * 2`.
+    """
+    from wingbox import overview
+
+    sources = {m.file: m for m in view.modules if m.layer != "test" and not overview._is_generated(m)}
+    churn = Counter(name for commit in commits for name in set(commit.files) if name in sources)
+    gaps_by_file = {
+        str(item["file"]): item for item in hot_spots.get("items", []) if isinstance(item, Mapping) and "file" in item
+    }
+    errors_by_file: Counter[str] = Counter()
+    warnings_by_file: Counter[str] = Counter()
+    rules_by_file: dict[str, Counter[str]] = {}
+    for item in gate_document.get("findings", []):
+        if not isinstance(item, Mapping):
+            continue
+        file = str(item.get("file", ""))
+        if file not in sources:
+            continue
+        severity = str(item.get("severity", "warning"))
+        rule_id = str(item.get("rule_id", ""))
+        if rule_id == "TYPE003":
+            continue
+        if severity == "error":
+            errors_by_file[file] += 1
+        elif severity == "warning":
+            warnings_by_file[file] += 1
+        if rule_id:
+            rules_by_file.setdefault(file, Counter())[rule_id] += 1
+
+    candidates = set(churn) | set(errors_by_file) | set(warnings_by_file)
+    if not candidates:
+        candidates = {m.file for m in sources.values() if m.within_two_hops > 0}
+
+    rows: list[dict[str, Any]] = []
+    for file in candidates:
+        module = sources[file]
+        commits_count = int(churn[file])
+        gap = gaps_by_file.get(file)
+        symbols = int(gap["symbols"]) if gap else 0
+        uncovered = int(gap["uncovered_symbols"]) if gap else 0
+        uncovered_ratio = float(gap["uncovered_ratio"]) if gap else 0.0
+        err_count = int(errors_by_file[file])
+        warn_count = int(warnings_by_file[file])
+        top_rules = [[rule, count] for rule, count in rules_by_file.get(file, Counter()).most_common(3)]
+        score = round(
+            commits_count * (1 + module.within_two_hops) * (1.0 + uncovered_ratio)
+            + err_count * 100
+            + warn_count * 2,
+            1,
+        )
+        if score <= 0:
+            continue
+        rows.append({
+            "file": file,
+            "score": score,
+            "commits": commits_count,
+            "direct": module.fan_in,
+            "within_two_hops": module.within_two_hops,
+            "symbols": symbols,
+            "uncovered_symbols": uncovered,
+            "uncovered_ratio": uncovered_ratio,
+            "gate_errors": err_count,
+            "gate_warnings": warn_count,
+            "top_rules": top_rules,
+            "command": f"wingbox impact {file}",
+        })
+    rows.sort(key=lambda row: (-row["score"], -row["gate_errors"], -row["within_two_hops"], row["file"]))
+    return rows[:TOP_PRIORITY_FILES]
 
 
 def _affected(
