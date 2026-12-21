@@ -150,6 +150,7 @@ try:
         from .lang.interface import EntityPayload
         from .lang.symbols import SymbolIndex, supports_symbols
         from .lang.source import file_hash
+        from .ts_source import DECLARATION_SUFFIXES, declaration_for, is_compiler_transcript
         from .lang.typescript.javascript import is_minified_javascript, minified_notice
         from .git_ignore import (
             GitIgnoreUnavailable,
@@ -187,6 +188,7 @@ try:
         from lang.interface import EntityPayload
         from lang.symbols import SymbolIndex, supports_symbols
         from lang.source import file_hash
+        from ts_source import DECLARATION_SUFFIXES, declaration_for, is_compiler_transcript
         from lang.typescript.javascript import is_minified_javascript, minified_notice
         from git_ignore import (
             GitIgnoreUnavailable,
@@ -452,6 +454,8 @@ def parse_source(args: tuple[str, ...]) -> FileResult | UnparsedFile:
             head = source_file.read(BINARY_PROBE_BYTES)
         if b"\0" in head:
             return UnparsedFile(path, "binary", "a NUL byte in its first 8 KB")
+        if is_compiler_transcript(path, head):
+            return UnparsedFile(path, "compiler-transcript", "compiler session with virtual input files")
         return parse_file(args)
     except OSError as error:
         return UnparsedFile(path, "unreadable", _error_text(error))
@@ -861,6 +865,7 @@ def _builder_fingerprint(
     source_paths = [
         Path(__file__),
         Path(__file__).parent / "git_ignore.py",
+        Path(__file__).parent / "ts_source.py",
         *sorted(language_root.glob("*.py")),
     ]
     for language in active_languages:
@@ -1853,6 +1858,17 @@ def _module_facts(
                 res_edge["lines"] = sorted(res_lines)
             edges.append(res_edge)
 
+    # A JS import can load an implementation and use its sibling declaration.
+    if r.language in ("typescript", "tsx", "javascript") and exact_resolver is not None:
+        for target_id in tuple(resolved_imports):
+            target = id_to_result.get(target_id)
+            declaration = declaration_for(target.path) if target is not None else ""
+            if declaration:
+                companion = exact_resolver(declaration, r.path)
+                if companion and companion != node_id:
+                    resolved_imports.setdefault(companion, set())
+                    import_lines.setdefault(companion, set()).update(import_lines.get(target_id, ()))
+
     # -- module-level IMPORTS edges --
     for target_id, relations in sorted(resolved_imports.items()):
         edge_key = (node_id, target_id, "IMPORTS")
@@ -1868,7 +1884,9 @@ def _module_facts(
             "via_base": via_base,
             "relations": sorted(relations),
         }
-        if (
+        if r.path.endswith(DECLARATION_SUFFIXES) or (target_r and target_r.path.endswith(DECLARATION_SUFFIXES)):
+            edge["type_only"] = True
+        elif (
             target_r is not None
             and not relations
             and target_id not in additional_targets

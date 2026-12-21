@@ -69,6 +69,13 @@ After the install run `wingbox build .` in the project: it writes only the
 `.wingbox/` folder. Leave `wingbox install` to the user: it changes their own
 assistant settings.
 
+For TypeScript, `wingbox build` and `wingbox arch check --files` resolve
+explicit source suffixes such as `./job.ts` to a matching `job.js` when
+the TypeScript source is absent. Declaration files have separate nodes.
+Use `arch.check_type_only` to check dependencies to and from declarations.
+The graph records compiler session logs under JavaScript file names in
+`.wingbox/graph-unparsed.sexp` with reason `compiler-transcript`.
+
 The package installs the parsers of every language, and Wingbox opens no
 network connection. Where a parser is missing all the same (Dart on Windows
 arm64, a broken install), a build warns that files were skipped and every

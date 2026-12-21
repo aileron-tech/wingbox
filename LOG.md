@@ -1,5 +1,24 @@
 # Completion Log
 
+## 2026-12-21 - Recover source imports and bound comment scanning
+
+A project rule could pass when a TypeScript import referred to an existing
+JavaScript sibling or a type import used a declaration suffix. The builder
+and the file overlay now share candidate ordering for explicit TypeScript
+suffixes. The maintainer requested complete source coverage, including
+declaration files. They now have separate nodes and type-only edges. A
+JavaScript implementation keeps its runtime edge when it has a declaration.
+The shared purpose reader now scans the first comment without backtracking
+on whitespace. Added REQ-LANG-020 and REQ-TS-JS-008 through REQ-TS-JS-011. The builder and overlay distinguish
+compiler transcripts from JS modules using their session header. This avoids
+parsing the recorded virtual files as code from the containing file.
+REQ-LANG-001 and REQ-TS-JS-006 previously required skipping declarations.
+They now require TypeScript ownership and separate declaration nodes. The
+registry still rejects an unknown suffix.
+The first Windows run translated the fixture's CRLF a second time. The
+test writes explicit LF and CRLF bytes without host newline translation
+and applies the same assertions to both.
+
 ## 2026-12-21 - Archive releases and retire the skill manuals
 
 Moved release notes into docs/releases. The index covers older GitHub releases.

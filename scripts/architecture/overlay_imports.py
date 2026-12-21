@@ -12,9 +12,14 @@ import json
 import os
 import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Optional
+
+try:
+    from ..ts_source import DECLARATION_SUFFIXES, declaration_for, is_compiler_transcript, typescript_siblings
+except ImportError:  # Loaded with scripts/ on sys.path.
+    from ts_source import DECLARATION_SUFFIXES, declaration_for, is_compiler_transcript, typescript_siblings
 
 # ---------------------------------------------------------------------------
 # Shared edge model & extension constants
@@ -777,17 +782,17 @@ def _resolve_ts_specifier(
         norm = _norm_rel(os.path.normpath(base_rel).replace(os.sep, "/"))
         if norm.startswith(".."):
             return None
-        candidates = [norm]
+        candidates = list(typescript_siblings(norm) or (norm,))
         if norm.endswith(".js"):
             stem = norm[:-3]
-            candidates.extend([stem + ".ts", stem + ".tsx"])
+            candidates.extend([stem + ".ts", stem + ".tsx", stem + ".d.ts"])
         elif norm.endswith(".mjs"):
-            candidates.append(norm[:-4] + ".mts")
+            candidates.extend([norm[:-4] + ".mts", norm[:-4] + ".d.mts"])
         elif norm.endswith(".cjs"):
-            candidates.append(norm[:-4] + ".cts")
-        for ext in _TS_EXTENSIONS:
+            candidates.extend([norm[:-4] + ".cts", norm[:-4] + ".d.cts"])
+        for ext in (*_TS_EXTENSIONS, ".d.ts"):
             candidates.append(norm + ext)
-        for ext in _TS_EXTENSIONS:
+        for ext in (*_TS_EXTENSIONS, ".d.ts"):
             candidates.append(f"{norm}/index{ext}")
         for cand in candidates:
             if ctx.file_exists(cand):
@@ -851,6 +856,8 @@ def _resolve_ts_specifier(
 
 def _extract_ts_edges(ctx: OverlayContext, source_file: str, text: str) -> list[GraphEdge]:
     edges: list[GraphEdge] = []
+    if is_compiler_transcript(source_file, text[:8192].encode("utf-8")):
+        return []
     cleaned = strip_c_comments_preserve_lines(text)
     mocked_specs = {m.group("spec") for m in _TS_MOCK_RE.finditer(cleaned)}
     for m in _TS_IMPORT_RE.finditer(cleaned):
@@ -876,7 +883,16 @@ def _extract_ts_edges(ctx: OverlayContext, source_file: str, text: str) -> list[
                 end_line=end_line, end_column=end_col, specifier=spec,
                 kind="import", type_only=False, is_mock=spec in mocked_specs,
             ))
-    return edges
+    expanded: list[GraphEdge] = []
+    for edge in edges:
+        if source_file.endswith(DECLARATION_SUFFIXES) or edge.target.endswith(DECLARATION_SUFFIXES):
+            expanded.append(replace(edge, type_only=True, kind="type"))
+        else:
+            expanded.append(edge)
+        declaration = declaration_for(edge.target)
+        if declaration and ctx.file_exists(declaration) and declaration != source_file:
+            expanded.append(replace(edge, target=declaration, type_only=True, kind="type"))
+    return expanded
 
 
 # ---------------------------------------------------------------------------

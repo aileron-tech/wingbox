@@ -114,6 +114,7 @@ def not_parsed_facts(counts: dict[str, int]) -> str:
 # record (.wingbox/graph-unparsed.sexp) and of the `(error not-in-graph <file> :reason <reason>)` answer to a
 # question about it. Each text ends the sentence "<file> is not in the graph: ...".
 UNPARSED_FILE_REASONS: dict[str, str] = {
+    "compiler-transcript": "its contents record a compiler session with virtual input files",
     "parser-failed": "the {language} parser failed on it",
     "binary": "its content is binary, not {language} text",
     "unreadable": "the build could not read it",

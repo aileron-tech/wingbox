@@ -1,6 +1,8 @@
 """Regressions for defects found by checking the graph against real repositories."""
 from __future__ import annotations
 
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -369,6 +371,21 @@ class BaseClassByNameTest(unittest.TestCase):
 
 
 class TestPurposeTest(unittest.TestCase):
+    def test_long_doc_indent_does_not_stall_purpose(self) -> None:
+        """/* REQ-LANG-020: An incomplete indented header finishes promptly and ordinary doc comments retain their first line. */"""
+        probe = (
+            "from scripts.lang.purpose import infer_purpose\n"
+            "print(infer_purpose('src/unit.ts', '/**' + ' ' * 4096, 'typescript', []))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[1],
+            capture_output=True, text=True, timeout=8, check=True,
+        )
+        infer = build_code_graph.infer_purpose
+        self.assertEqual(infer("src/unit.ts", "", "typescript", []), result.stdout.strip())
+        for comment in ("/** Summary */", "/**\r\n * Summary\r\n * More\r\n */"):
+            self.assertIn("Summary", infer("src/unit.ts", comment, "typescript", []))
+
     def test_a_name_that_only_begins_with_test_is_not_a_test(self) -> None:
         """/* REQ-LANG-005: the purpose "test" is given to files in a test folder or named as a test; a file whose name or folder only begins with the letters "test" (test.email.tsx, testclient.py, testimonials/) is not a test. */"""
         purpose = lambda path: build_code_graph.infer_purpose(path, "", "typescript", [])

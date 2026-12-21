@@ -251,6 +251,101 @@ class ArchCliEndToEndTest(unittest.TestCase):
             code = cli.main(list(args))
         return code, out.getvalue(), err.getvalue()
 
+    def test_declaration_edges_are_type_only_in_graph_and_overlay(self) -> None:
+        """/* REQ-TS-JS-010: Check imports of declarations and their dependencies as type-only edges alongside runtime dependencies in both modes. */"""
+        app = "packages/api/src/main.ts"
+        defs = "packages/worker/src/types.d.ts"
+        lib = "packages/worker/src/lib.cjs"
+        companion = "packages/worker/src/lib.d.cts"
+        public = "packages/shared/src/record.ts"
+        config = """version: 2
+arch:
+  default_policy: open
+  check_type_only: true
+  modules:
+    - id: api
+      globs: ["packages/api/src/**"]
+    - id: worker
+      globs: ["packages/worker/src/**"]
+    - id: shared
+      globs: ["packages/shared/src/record.ts"]
+  forbid:
+    - id: api-worker
+      from: [api]
+      to: [worker]
+    - id: worker-record
+      from: [worker]
+      to: [shared]
+"""
+        self._write({
+            app: 'import type { Row } from "../../worker/src/types.ts";\nimport "../../worker/src/lib.cjs";',
+            defs: 'export { Row } from "../../shared/src/record.ts";',
+            lib: "module.exports = 42;",
+            companion: "export declare const value: number;",
+            public: "export interface Row { id: number }",
+            ".wingbox/config.yaml": config,
+        })
+        code, _, err = self._run_cli("build", str(self.root))
+        self.assertEqual(0, code, err)
+        for enabled in (True, False):
+            self._write({".wingbox/config.yaml": config if enabled else config.replace("true", "false")})
+            expected = {(app, lib, False, 2)}
+            if enabled:
+                expected.update({(app, defs, True, 1), (app, companion, True, 2), (defs, public, True, 1)})
+            for files in ((), ("--files", app, defs)):
+                with self.subTest(files=files, enabled=enabled):
+                    code, out, err = self._run_cli(
+                        "arch", "check", "--root", str(self.root), "--strict",
+                        "--format", "json", "--no-refresh", *files,
+                    )
+                    self.assertEqual(1, code, err or out)
+                    self.assertEqual(expected, {
+                        (v["sourceFile"], v["targetFile"], v["typeOnly"], v["line"])
+                        for v in json.loads(out)["violations"]
+                    })
+
+    def test_forbidden_typescript_siblings_in_graph_and_overlay(self) -> None:
+        """/* REQ-TS-JS-009: Full and overlay checks report forbidden JavaScript siblings and respect type-only policy for declaration specifiers. */"""
+        source = "packages/api/src/check.ts"
+        config = """version: 2
+arch:
+  default_policy: open
+  check_type_only: true
+  modules:
+    - id: api
+      globs: ["packages/api/src/**"]
+    - id: worker
+      globs: ["packages/worker/src/**"]
+  forbid:
+    - id: api-worker
+      from: [api]
+      to: [worker]
+"""
+        self._write({
+            source: 'import "../../worker/src/run.ts";\nimport type { Row } from "../../worker/src/row.d.ts";\n',
+            "packages/worker/src/run.js": "export const run = 1;",
+            "packages/worker/src/row.ts": "export type Row = number;",
+            ".wingbox/config.yaml": config,
+        })
+        code, _, err = self._run_cli("build", str(self.root))
+        self.assertEqual(0, code, err)
+        for enabled in (True, False):
+            self._write({".wingbox/config.yaml": config if enabled else config.replace("true", "false")})
+            expected = {("ARCH002", source, "packages/worker/src/run.js", 1)}
+            if enabled:
+                expected.add(("ARCH002", source, "packages/worker/src/row.ts", 2))
+            for files in ((), ("--files", source)):
+                with self.subTest(files=files, enabled=enabled):
+                    code, out, err = self._run_cli(
+                        "arch", "check", "--root", str(self.root), "--strict",
+                        "--format", "json", "--no-refresh", *files,
+                    )
+                    self.assertEqual(1, code, err or out)
+                    self.assertEqual(expected, {
+                        (v["code"], v["sourceFile"], v["targetFile"], v["line"])
+                        for v in json.loads(out)["violations"]
+                    })
+
     def test_arch_init_ratchet_and_check_files_json(self) -> None:
         code, _out, err = self._run_cli("build", str(self.root))
         self.assertEqual(code, 0, err)

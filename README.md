@@ -1431,6 +1431,16 @@ not in the graph, and Wingbox says so instead of answering around them:
   `not-source` (a document, a data file). For such a file search the text
   (`wingbox grep`, `rg`): the graph knows nothing about it. `--sexp` keeps the
   `no-match` line of version 0.13.
+- The build records JavaScript files containing compiler session transcripts
+  as `compiler-transcript`. Imports from the virtual input files in a transcript
+  do not become dependencies of the transcript itself.
+- TypeScript imports can name a different suffix than the source on disk.
+  The graph and `arch check --files` both follow `./job.ts` to `job.js` when
+  no matching TypeScript implementation exists, and `./row.d.ts` to `row.ts`.
+  Declaration files (`.d.ts`, `.d.mts` and `.d.cts`) have their own graph nodes.
+  A JavaScript implementation and its declaration can both appear as targets.
+  Edges to and from declarations are type-only. Set `arch.check_type_only`
+  to include them in architecture checks.
 - One source file never stops a build. A file the parser fails on
   (`parser-failed`), a file that cannot be read (`unreadable`), binary content
   under a source extension, which is a NUL byte in the first 8 KB (`binary`),

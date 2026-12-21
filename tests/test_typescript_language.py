@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.build_code_graph import Ok, build_graph, discover_files
+from scripts.architecture.overlay_imports import extract_overlay_edges
+from scripts.build_code_graph import Ok, UnparsedFile, build_graph, discover_files, parse_source
 from scripts.lang.interface import FileResult
 from scripts.lang.typescript import parse_typescript_treesitter
 
@@ -802,8 +803,60 @@ class TypeScriptResolverTests(unittest.TestCase):
             import_edges,
         )
 
+    def test_compiler_transcript_is_reported_without_parsing_examples(self) -> None:
+        """/* REQ-TS-JS-011: A compiler transcript under a JavaScript suffix has an explicit exclusion reason while quoted headers stay source. */"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "sample.js"
+            source = root / "source.js"
+            for newline in ("\n", "\r\n"):
+                with self.subTest(newline=newline):
+                    header = f"currentDirectory:: /project useCaseSensitiveFileNames:: false{newline}Input::{newline}"
+                    path.write_text(header + f"//// [main.ts]{newline}import './sample';", encoding="utf-8", newline="")
+                    result = parse_source((str(path), "typescript", root.name))
+                    self.assertIsInstance(result, UnparsedFile)
+                    self.assertEqual("compiler-transcript", result.reason)
+                    self.assertEqual([], extract_overlay_edges(str(root), path.name, {path.name}))
+                    source.write_text(f"const header = `{header}`;{newline}import './real';", encoding="utf-8", newline="")
+                    parsed = parse_source((str(source), "typescript", root.name))
+                    self.assertIsInstance(parsed, FileResult)
+                    self.assertIn("./real", parsed.imports)
+
+    def test_explicit_typescript_suffixes_resolve_existing_siblings(self) -> None:
+        """/* REQ-TS-JS-008: Explicit TypeScript suffixes resolve same-directory source siblings, preserving exact matches and module formats. */"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sources = {
+                "src/main.ts": (
+                    'import "./helper.ts";\nimport type { Row } from "./model.d.ts";\n'
+                    'import "./common.cts";\nimport "./module.mts";\nimport "./view.tsx";\n'
+                    'import "./absent.ts";\nimport "./wrong.mts";\nimport "./exact.ts";\n'
+                    'import "./exact.tsx";\nimport "./esm.d.mts";\nimport "./cjs.d.cts";\n'
+                ),
+                "src/helper.js": "export const data = 1;",
+                "src/model.ts": "export type Row = number;",
+                "src/common.cjs": "module.exports = 1;",
+                "src/module.mjs": "export const data = 1;",
+                "src/view.jsx": "export const view = 1;",
+                "src/esm.mts": "export const data = 1;",
+                "src/cjs.cts": "export const data = 1;",
+                "elsewhere/absent.js": "export const data = 2;",
+                "src/wrong.cjs": "module.exports = 2;",
+                "src/exact.ts": "export const data = 3;",
+                "src/exact.tsx": "export const data = 4;",
+            }
+            results = [self._parse(root, name, text) for name, text in sources.items()]
+            edges = self._import_edges(results, root)
+        self.assertEqual(
+            {("src/main", name) for name in (
+                "src/helper", "src/model", "src/common.cjs", "src/module.mjs",
+                "src/view", "src/esm.mts", "src/cjs.cts", "src/exact", "src/exact.tsx",
+            )},
+            edges,
+        )
+
     def test_mts_and_cts_files_are_modules_named_by_mjs_and_cjs_imports(self) -> None:
-        """/* REQ-TS-JS-006: .mts and .cts files are TypeScript modules (declaration files .d.mts and .d.cts are not); an import of ./x.mjs or ./x.cjs names x.mts or x.cts when it exists, as TypeScript resolves it. */"""
+        """/* REQ-TS-JS-006: .mts and .cts files are TypeScript modules and declarations have separate paths; an import of ./x.mjs or ./x.cjs names x.mts or x.cts when it exists, as TypeScript resolves it. */"""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             sources = {
@@ -818,10 +871,10 @@ class TypeScriptResolverTests(unittest.TestCase):
             discovered = sorted(
                 Path(item[0]).resolve().relative_to(root).as_posix() for item in discover_files(str(root))
             )
-            results = [self._parse(root, relative_path, content) for relative_path, content in sources.items() if not relative_path.endswith(".d.mts")]
+            results = [self._parse(root, relative_path, content) for relative_path, content in sources.items()]
             import_edges = self._import_edges(results, root)
 
-        self.assertEqual(["scripts/build.mts", "scripts/legacy.cts", "scripts/shard.mts", "src/core.ts"], discovered)
+        self.assertEqual(["scripts/build.mts", "scripts/legacy.cts", "scripts/shard.mts", "scripts/types.d.mts", "src/core.ts"], discovered)
         self.assertEqual(
             {
                 ("scripts/build.mts", "scripts/shard.mts"),
