@@ -8,6 +8,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
+try:
+    from ...ts_source import DECLARATION_SUFFIXES, typescript_siblings
+except ImportError:  # Loaded with scripts/ on sys.path.
+    from ts_source import DECLARATION_SUFFIXES, typescript_siblings
+
 from ..discovery import (
     is_excluded_path,
     retained_directory_names,
@@ -63,14 +68,12 @@ class TsPackage:
 
 # Manifest fields that name the package entry, the closest to the source first.
 _ENTRY_FIELDS = ("source", "types", "typings", "module", "main")
-# Suffixes of type declarations emitted next to the compiled JavaScript.
-_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
 # Directories that hold build output compiled from src/ or from the package root,
 # and the per-format directories that may sit directly inside them.
 _BUILD_OUTPUT_DIRECTORIES = frozenset({"dist", "build", "lib", "out"})
 _BUILD_FORMAT_DIRECTORIES = frozenset({"esm", "cjs", "types"})
 # Extensions a specifier may leave out; .mjs and .cjs are always written in full unless Vite resolve.extensions overrides.
-_IMPLIED_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".vue")
+_IMPLIED_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".vue", ".d.ts")
 # The files that state the path aliases of a project: TypeScript's, and the one editors read for JavaScript.
 _PROJECT_FILE_NAMES = ("tsconfig.json", "jsconfig.json")
 
@@ -318,6 +321,7 @@ def _typescript_resolution_candidates(
                 stem + ".ts",
                 stem + ".tsx",
                 resolved,
+                stem + ".d.ts",
                 stem + "/index.ts",
                 stem + "/index.tsx",
             )
@@ -328,6 +332,7 @@ def _typescript_resolution_candidates(
             return (
                 stem + typescript_suffix,
                 resolved,
+                stem + ".d" + typescript_suffix,
                 stem + ".ts",
                 stem + ".tsx",
                 stem + "/index.ts",
@@ -335,7 +340,7 @@ def _typescript_resolution_candidates(
             )
     suffixes = extensions if extensions is not None else _IMPLIED_SUFFIXES
     return (
-        resolved,
+        *(typescript_siblings(resolved) or (resolved,)),
         *(resolved + suffix for suffix in suffixes),
         *(resolved + "/index" + suffix for suffix in suffixes),
     )
@@ -512,7 +517,7 @@ def _package_targets(package: TsPackage, subpath: str) -> tuple[str, ...]:
 
 def _package_source_paths(package: TsPackage, target: str) -> tuple[str, ...]:
     """List where the source of a package target may live, the declared place first."""
-    for suffix in _DECLARATION_SUFFIXES:
+    for suffix in DECLARATION_SUFFIXES:
         if target.endswith(suffix):
             target = target[: -len(suffix)]
             break

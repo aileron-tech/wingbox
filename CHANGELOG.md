@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Graph builds and architecture checks now resolve explicit TypeScript imports to existing source siblings. The graph retains declaration files and their type-only edges alongside JavaScript implementations.
+- The parser recognizes compiler session transcripts stored as `.js` and records the reason for skipping them, avoiding long parses and spurious imports.
+- Long indentation in a documentation comment no longer stalls module description extraction.
+
 ## 0.31.0 - 2026-12-21
 
 ### Changes

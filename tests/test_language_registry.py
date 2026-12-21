@@ -44,7 +44,9 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIs(PASCAL_LANGUAGE, language_for_file("shared.inc"))
         self.assertIs(DART_LANGUAGE, language_for_file("main.dart"))
         self.assertIs(CPP_LANGUAGE, language_for_file("main.cpp"))
-        self.assertIsNone(language_for_file("generated.d.ts"))
+        for name in ("generated.d.ts", "generated.d.mts", "generated.d.cts"):
+            self.assertIs(TYPESCRIPT_LANGUAGE, language_for_file(name))
+        self.assertIsNone(language_for_file("generated.d.unknown"))
 
     def test_language_implementations_parse_their_source_contracts(self) -> None:
         """/* REQ-LANG-002: Each language implementation produces the shared FileResult contract. */"""

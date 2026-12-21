@@ -429,9 +429,14 @@ def infer_purpose(
         if match:
             parts.append(match.group(1).strip().split("\n")[0][:120])
     else:
-        match = re.search(r"/\*\*\s*\n?\s*\*?\s*(.+?)(?:\n|\*/)", head)
-        if match:
-            parts.append(match.group(1).strip()[:120])
+        # A long indent can fill the prefix before any comment text appears.
+        body = head.partition("/**")[2].lstrip()
+        if body and not body.startswith("*/"):
+            text = body.removeprefix("*").lstrip()
+            first, newline, _ = text.partition("\n")
+            summary, closing, _ = first.partition("*/")
+            if (newline or closing) and summary.strip():
+                parts.append(summary.strip()[:120])
 
     # Entity-name heuristics (Gap 3 fix: reduces "general module" fallback)
     if entities:

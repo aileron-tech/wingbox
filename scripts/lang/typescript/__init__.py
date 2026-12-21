@@ -3,6 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
+try:
+    from ...ts_source import DECLARATION_SUFFIXES
+except ImportError:  # Loaded with scripts/ on sys.path.
+    from ts_source import DECLARATION_SUFFIXES
+
 from ..interface import (
     BoundLanguage,
     DiscoveryExclusions,
@@ -50,9 +55,7 @@ class TypeScriptLanguage:
             return True
         if is_javascript_file(file_name):
             return not is_bundled_javascript_name(file_name)
-        return file_name.endswith((".ts", ".tsx", ".mts", ".cts")) and not file_name.endswith(
-            (".d.ts", ".d.mts", ".d.cts")
-        )
+        return file_name.endswith((".ts", ".tsx", ".mts", ".cts"))
 
     def accepts_project_config(self, file_name: str) -> bool:
         return file_name in self.project_config_names
@@ -84,7 +87,7 @@ class TypeScriptLanguage:
 
     def normalize_module_id(self, relative_path: str) -> str:
         # .mjs, .cjs, .mts, .cts and .vue keep their extension: .vue stays distinct from same-stem .js/.ts.
-        if relative_path.endswith((".mjs", ".cjs", ".mts", ".cts", ".vue")):
+        if relative_path.endswith(DECLARATION_SUFFIXES + (".mjs", ".cjs", ".mts", ".cts", ".vue")):
             return relative_path
         for extension in (".tsx", ".ts", ".jsx", ".js"):
             if relative_path.endswith(extension):
