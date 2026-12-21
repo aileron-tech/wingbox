@@ -528,7 +528,7 @@ class RemovedAndRenamedTest(_Repositories):
         self.assertIn("(diff-fn app/f::load ", functions.stdout)
         self.assertNotIn("::keep", functions.stdout)
 
-        self.git(root, "commit", "-q", "-am", "second")
+        self.write(root, {"app/f.py": "# header above first definition\n\ndef keep():\n    return 2\n"}); self.git(root, "commit", "-q", "-am", "second")
         self.write(root, {"app/f.py": "def keep():\n    return 2\n"})
         self.assertIn("+0,0 @@", self.git(root, "diff", "--unified=0").stdout)
         impact = self.wingbox(root, "impact", "--diff")

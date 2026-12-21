@@ -1307,7 +1307,7 @@ def _resolve_symbol_uses(
 # The kind of a use, as one letter after its line:column in the graph; none for a plain reference.
 _USE_KIND_LETTERS = {
     "import": "i", "re-export": "r", "call": "c", "type": "t", "extends": "e",
-    "render": "v", "dispatch": "d", "commit": "m", "v-model": "b",
+    "render": "v", "register": "g", "dispatch": "d", "commit": "m", "v-model": "b",
 }
 
 
@@ -1396,6 +1396,11 @@ class _TracedLanguage:
         # The resolver is this traced one: every module name asked, also those of the facades, is recorded.
         named = getattr(self._bound, "resolve_named_imports", None)
         return named(result, results, self.resolve_import) if named is not None else ({}, 0, {})
+
+    def resolve_exact_file(self, literal_path: str, source_path: str) -> Optional[str]:
+        self._trace.specs.add(literal_path)
+        exact = getattr(self._bound, "resolve_exact_file", None)
+        return exact(literal_path, source_path) if exact is not None else None
 
 
 class _TracedResults(Mapping[str, FileResult]):
@@ -1724,13 +1729,25 @@ def _module_facts(
     for target_id in inferred_targets - stated_targets:
         resolved_imports[target_id].add("inferred")
     vue_ways_by_target: dict[str, dict[str, set[str]]] = {}
+    test_resource_lines: dict[str, set[int]] = {}
+    exact_resolver = getattr(bound_language, "resolve_exact_file", None)
     for relation in r.relations:
+        rel_kind = relation["relation"]
+        if rel_kind == "calls":
+            continue
+        if rel_kind == "test-resource":
+            target_id = exact_resolver(relation["target"], r.path) if exact_resolver is not None else None
+            if target_id and target_id != node_id:
+                rel_line = relation.get("line", 0)
+                lines_set = test_resource_lines.setdefault(target_id, set())
+                if isinstance(rel_line, int) and rel_line > 0:
+                    lines_set.add(rel_line)
+            continue
         target_id = bound_language.resolve_import(
             relation["target"],
             r.path,
         )
         if target_id and target_id != node_id:
-            rel_kind = relation["relation"]
             resolved_imports.setdefault(target_id, set()).add(rel_kind)
             rel_line = relation.get("line", 0)
             if isinstance(rel_line, int) and rel_line > 0:
@@ -1780,23 +1797,24 @@ def _module_facts(
                 followed_names[target_id] = vue_routes
 
     local_entities = {entity["name"] for entity in r.entities}
+    local_call_lines: dict[tuple[str, str], set[int]] = {}
     for relation in r.relations:
         source_entity = relation.get("source_entity", "")
         target_entity = relation.get("target_entity", "")
         if not source_entity or not target_entity:
             continue
-        target_id = bound_language.resolve_import(
-            relation["target"],
-            r.path,
-        )
-        if (
-            target_id != node_id
-            or source_entity not in local_entities
-            or target_entity not in local_entities
-        ):
+        rel_kind = relation["relation"]
+        same_file = relation["target"] == r.path or bound_language.resolve_import(relation["target"], r.path) == node_id
+        if not same_file or source_entity not in local_entities or target_entity not in local_entities:
             continue
         source_ref = f"{node_id}::{source_entity}"
         target_ref = f"{node_id}::{target_entity}"
+        if rel_kind == "calls":
+            ln_set = local_call_lines.setdefault((source_ref, target_ref), set())
+            rel_line = relation.get("line", 0)
+            if isinstance(rel_line, int) and rel_line > 0:
+                ln_set.add(rel_line)
+            continue
         edge_key = (source_ref, target_ref, "REFERENCES")
         if edge_key in seen_edges:
             continue
@@ -1806,9 +1824,34 @@ def _module_facts(
                 "source": source_ref,
                 "target": target_ref,
                 "type": "REFERENCES",
-                "relations": [relation["relation"]],
+                "relations": [rel_kind],
             }
         )
+    for (source_ref, target_ref), call_lns in sorted(local_call_lines.items()):
+        edge_key = (source_ref, target_ref, "CALLS")
+        if edge_key not in seen_edges:
+            seen_edges.add(edge_key)
+            call_edge: dict[str, Any] = {"source": source_ref, "target": target_ref, "type": "CALLS"}
+            if call_lns:
+                call_edge["from_lines"] = sorted(call_lns)
+            edges.append(call_edge)
+
+    for target_id, res_lines in sorted(test_resource_lines.items()):
+        edge_key = (node_id, target_id, "REFERENCES")
+        if edge_key not in seen_edges:
+            seen_edges.add(edge_key)
+            target_r = id_to_result.get(target_id)
+            res_name = os.path.basename(target_r.path) if target_r is not None else target_id.rsplit("/", 1)[-1]
+            res_edge: dict[str, Any] = {
+                "source": node_id,
+                "target": target_id,
+                "type": "REFERENCES",
+                "relations": ["test-resource"],
+                "names": [["test-resource", "", [res_name], 1]],
+            }
+            if res_lines:
+                res_edge["lines"] = sorted(res_lines)
+            edges.append(res_edge)
 
     # -- module-level IMPORTS edges --
     for target_id, relations in sorted(resolved_imports.items()):
@@ -2263,7 +2306,7 @@ def build_graph(
     return Ok(assemble_graph(context, results, fragments, reused))
 
 
-FRAGMENTS_SCHEMA_VERSION = 3  # 3: Vue SFC template relations, bindings, diagnostics, and Vuex facts
+FRAGMENTS_SCHEMA_VERSION = 4  # 4: Vue Options API local calls, exact spans, render/register uses, and test-resource refs
 
 
 def fragment_record(node_id: str, fragment: ModuleFragment) -> list:
@@ -3978,7 +4021,9 @@ def _edge_fact_lines(real_edges: Sequence[dict], _pid: Callable[[str], str]) -> 
                 f" :{relation}" for relation in sorted(edge.get("relations", []))
             )
             lsp = " :lsp" if edge.get("lsp_verified") else ""
-            lines.append(f"(refs {src} {tgt}{relation_flags}{lsp}{_edge_lines_sexp(edge)})")
+            lines.append(
+                f"(refs {src} {tgt}{relation_flags}{lsp}{_edge_lines_sexp(edge)}{_edge_names_sexp(edge.get('names'))})"
+            )
         elif etype == "CALLS":
             fl = edge.get("from_lines", [])
             lns = f" :lines {' '.join(str(line) for line in fl)}" if fl else ""
@@ -4423,7 +4468,7 @@ def _position_uses(item: tuple[str, str]) -> tuple[str, list]:
     return path, _position_parser(language)(path, content)
 
 
-USES_CACHE_SCHEMA_VERSION = 5
+USES_CACHE_SCHEMA_VERSION = 6
 
 
 def uses_cache_path(map_path: str) -> str:
@@ -4601,7 +4646,7 @@ def use_position_lines(map_path: str, root: str, name: str) -> Result[list[str],
                 data = source_file.read()
         except OSError as error:
             return Err(f"cannot read {result.path}: {error}")
-        if wanted in data:
+        if wanted in data or any(b.get("name") == "default" for b in result.bindings):
             if hashlib.sha256(data).hexdigest() != result.content_hash:
                 return Err(f"{result.path} changed since the build")
             candidates.append(result)

@@ -24,7 +24,7 @@ LIST_KEYS = frozenset({("", "suggestions"), ("", "others"), ("analyze-dependent"
 # The ways a name arrives over an import or call edge, and those whose first item is the module it comes through.
 ROUTE_WAYS = frozenset({
     "use", "reexport", "glob", "member", "macro",
-    "imports", "registers", "renders", "dispatches", "commits",
+    "imports", "registers", "renders", "dispatches", "commits", "test-resource",
 })
 ROUTES_WITH_THROUGH = frozenset({"reexport", "glob", "member"})
 
