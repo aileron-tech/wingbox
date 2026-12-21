@@ -11,6 +11,8 @@ class EntityPayloadRequired(TypedDict):
 
 
 class EntityPayload(EntityPayloadRequired, total=False):
+    end_line: int
+    synthetic: bool
     methods: list[str]
     decorators: list[str]
     bases: list[str]
@@ -124,6 +126,8 @@ class Entity:
     private: bool = False
     visible_in: str = ""
     value_type: str = ""
+    end_line: int = 0
+    synthetic: bool = False
 
     def to_dict(self) -> EntityPayload:
         result: EntityPayload = {
@@ -131,6 +135,10 @@ class Entity:
             "kind": self.kind,
             "line": self.line,
         }
+        if self.end_line:
+            result["end_line"] = self.end_line
+        if self.synthetic:
+            result["synthetic"] = True
         if self.methods:
             result["methods"] = self.methods
         if self.decorators:

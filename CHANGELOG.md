@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.30.1 - 2026-12-21
+
+### Features
+
+- **Local Vue Options API `this.<method>()` call resolution (`scripts/lang/vue/options_calls.py`, `sfc.py`, `scripts/build_code_graph.py`):** registers statically named `methods: { ... }` per component before walking component-bound method, lifecycle, `computed`, and `watch` bodies, resolving `this.<method>()` and `await this.<method>()` calls (including through nested arrow functions while stopping at nested ordinary functions, nested object methods/classes, dynamic `this[key]()` properties, unrelated receivers, other components, and ambiguous mixin methods) to exact `(line, col)` `call` sites in `wingbox usages` and intra-component `CALLS` edges in `flow`, `find_calls`, `find_callers`, and `find_callchain` without creating self-imports (`REQ-VUE-008`).
+- **Static test-resource dependency discovery (`scripts/lang/vue/test_resources.py`, `scripts/lang/typescript/imports.py`, `scripts/build_code_graph.py`):** detects literal local file reads in JS/TS test files (`readFileSync(new URL(literal, import.meta.url))` and `path.resolve(__dirname, literal)`) as `:test-resource` `refs` edges without adding runtime `imports` edges, guessing dynamic paths, or following external URLs, so `wingbox impact` and `wingbox affected-tests` select active SFC source tests (`REQ-VUE-009`).
+- **Distinct `render`, `register`, and `import` positions in `wingbox usages` (`scripts/lang/vue/sfc.py`, `options_calls.py`, `scripts/code_graph_search.py`):** binds `.vue` default exports in `SymbolIndex` and tags `components: { ... }` registrations as `register` (`g`) and `<Tag>` / `<kebab-tag>` template elements as `render` (`v`) so `wingbox usages` exposes exact template render tag locations separately from component registrations and router or unused imports (`REQ-VUE-009`).
+
+### Fixes
+
+- **Exact syntax-node spans and old/new hunk intersection in `wingbox diff_functions` and `wingbox impact --diff` (`scripts/code_graph_search.py`, `scripts/lang/vue/sfc.py`, `scripts/lang/typescript/parser.py`):** bounds Vue and TypeScript declarations to their syntax nodes clamped within their enclosing `<script>` block (never extending the final method to `EOF`) and intersects deleted lines with `<ref>` syntax spans and added lines with current syntax spans, eliminating false attribution of `<template>` and `<style>` edits to adjacent or final methods while reporting deleted methods from their old spans across multiple `<style>` blocks, `<script setup lang="ts">`, plain `.ts`, and CRLF files (`REQ-VUE-007`). Bumps `FRAGMENTS_SCHEMA_VERSION` to `4` and `USES_CACHE_SCHEMA_VERSION` to `6`.
+- **Module-qualified targets in `find_callchain`, `find_calls`, and `find_callers` (`scripts/code_graph_search.py`):** `_resolve_fn_entity` now accepts `file_or_module::functionName` targets directly alongside bare function names.
+
 ## 0.30.0 - 2026-12-21
 
 ### Features

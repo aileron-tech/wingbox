@@ -26,9 +26,10 @@ from scripts.lang.vue import (
     vuex_uses_for_modules,
 )
 from scripts.lang.vue.ast_utils import blank_preserving_newlines, byte_to_char_map, line_starts, offset_to_line_col
-from scripts.lang.vue.sfc import extract_options_api_facts
+from scripts.lang.vue.options_calls import OptionsApiFacts, extract_options_api_facts, node_end_line
 from scripts.lang.vue.template_expr import TemplateAnalysisSink, resolve_tag_or_dynamic_is
 from scripts.lang.vue.template_scan import scan_sfc, scan_template
+from scripts.lang.vue.test_resources import extract_static_test_resources, is_js_ts_test_path
 from scripts.lang.vue.vite import load_vite_resolve_options as load_vite_opts
 from scripts.lang.vue.vuex_calls import extract_vuex_file_facts as extract_vuex_calls
 from scripts.lang.vue.vuex_defs import VuexFileState, extract_vuex_module_spec
@@ -676,11 +677,394 @@ class VueVuexSupportTests(unittest.TestCase):
         self.assertEqual("vue", parsed.language)
         self.assertTrue(vue_use_positions(vue_path, vue_src))
         self.assertTrue(callable(extract_options_api_facts))
+        self.assertTrue(callable(node_end_line))
+        self.assertIsNotNone(OptionsApiFacts())
+        self.assertTrue(is_js_ts_test_path("ui/test/shared/editorForm.spec.js"))
+        self.assertFalse(is_js_ts_test_path("ui/src/components/Editor.vue"))
+        self.assertTrue(callable(extract_static_test_resources))
         self.assertIs(extract_vuex_file_facts, extract_vuex_calls)
         self.assertTrue(callable(extract_vuex_module_spec))
         self.assertIsNotNone(VuexFileState({}))
         self.assertIs(enrich_with_vuex, enrich_vuex_store)
         self.assertEqual({}, vuex_uses_for_modules({}, lambda _m, _s: None))
+
+    def test_step6_diff_functions_vue_spans_styles_setup_ts_crlf_and_deleted_final_method(self) -> None:
+        """/* REQ-VUE-007: `wingbox diff_functions` bounds Vue and TypeScript declarations to their syntax nodes within their `<script>` block (never extending the final method to EOF), intersects deleted lines with old spans and added lines with new spans across template/style deletions, multiple `<style>` blocks, `<script setup lang="ts">`, plain `.ts`, CRLF line endings, deleted final methods, and edits on both sides of `</script>`, with identical full and incremental build results. */"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "diff_repo"
+            repo.mkdir()
+            git_env = {
+                **ENVIRONMENT,
+                "GIT_AUTHOR_NAME": "Fixture",
+                "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "Fixture",
+                "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+            (repo / ".gitignore").write_text(".wingbox/\n", encoding="utf-8")
+
+            editor_src = """\
+<template>
+  <div>
+    <input v-model="draft.enabled">
+    <button @click="save">Save</button>
+  </div>
+</template>
+<style>
+.banner { margin: 0 }
+</style>
+<script>
+export default {
+  name: 'Editor',
+  data () { return { draft: { enabled: true } } },
+  methods: {
+    async save () {
+      await this.refreshSlots()
+    },
+    async retry () {
+      await this.refreshSlots()
+    },
+    async refreshSlots () {
+      return 1
+    }
+  }
+}
+</script>
+<style scoped>
+input { color: red }
+button { color: blue }
+</style>
+"""
+            setup_ts_src = """\
+<template>
+  <section>{{ count }}</section>
+</template>
+<script setup lang="ts">
+import { ref } from 'vue'
+const count = ref<number>(0)
+export function incrementCounter(step: number = 1): number {
+  count.value += step
+  return count.value
+}
+</script>
+<style scoped>
+section { padding: 4px }
+</style>
+"""
+            plain_ts_src = """\
+export function firstHelper(): number {
+  return 10
+}
+
+export function finalHelper(): number {
+  return 20
+}
+// trailing module note
+"""
+            crlf_src = (
+                "<template>\r\n  <p>{{ label }}</p>\r\n</template>\r\n"
+                "<script>\r\nexport default {\r\n  name: 'CrlfCard',\r\n"
+                "  methods: {\r\n    formatLabel () {\r\n      return 'ok'\r\n    }\r\n  }\r\n}\r\n</script>\r\n"
+                "<style>\r\np { color: green }\r\n</style>\r\n"
+            )
+
+            (repo / "Editor.vue").write_text(editor_src, encoding="utf-8")
+            (repo / "CounterSetup.vue").write_text(setup_ts_src, encoding="utf-8")
+            (repo / "helpers.ts").write_text(plain_ts_src, encoding="utf-8")
+            (repo / "CrlfCard.vue").write_bytes(crlf_src.encode("utf-8"))
+
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-qm", "baseline"], check=True, env=git_env)
+            self.assertEqual(0, _run_cli(repo, "build", str(repo), "--full").returncode)
+
+            def assert_diff_fns(expected_qids: list[str]) -> None:
+                inc_b = _run_cli(repo, "build", str(repo))
+                self.assertEqual(0, inc_b.returncode, inc_b.stderr)
+                inc_d = _run_cli(repo, "diff_functions", "HEAD")
+                self.assertEqual(0, inc_d.returncode, inc_d.stderr)
+
+                full_b = _run_cli(repo, "build", str(repo), "--full")
+                self.assertEqual(0, full_b.returncode, full_b.stderr)
+                full_d = _run_cli(repo, "diff_functions", "HEAD")
+                self.assertEqual(0, full_d.returncode, full_d.stderr)
+                self.assertEqual(full_d.stdout, inc_d.stdout)
+
+                actual = [
+                    line.split()[1]
+                    for line in full_d.stdout.splitlines()
+                    if line.startswith("(diff-fn ")
+                ]
+                self.assertEqual(expected_qids, actual, full_d.stdout)
+                if not expected_qids:
+                    self.assertIn("(diff-file ", full_d.stdout)
+                    self.assertIn("(diff-functions-no-match ", full_d.stdout)
+
+            # 1. Template deletion only -> no function
+            (repo / "Editor.vue").write_text(editor_src.replace('    <input v-model="draft.enabled">\n', ""), encoding="utf-8")
+            assert_diff_fns([])
+
+            # 2. Style deletions in first, second, or both <style> blocks -> no function
+            (repo / "Editor.vue").write_text(editor_src.replace("input { color: red }\n", ""), encoding="utf-8")
+            assert_diff_fns([])
+            (repo / "Editor.vue").write_text(
+                editor_src.replace(".banner { margin: 0 }\n", "").replace("input { color: red }\n", ""),
+                encoding="utf-8",
+            )
+            assert_diff_fns([])
+
+            # 3. Template + style deletion together -> no function
+            (repo / "Editor.vue").write_text(
+                editor_src.replace('    <input v-model="draft.enabled">\n', "").replace("input { color: red }\n", ""),
+                encoding="utf-8",
+            )
+            assert_diff_fns([])
+
+            # 4. Change return value inside refreshSlots -> only refreshSlots
+            (repo / "Editor.vue").write_text(editor_src.replace("return 1", "return 2"), encoding="utf-8")
+            assert_diff_fns(["Editor.vue::refreshSlots"])
+
+            # 5. Edits on both sides of </script>: method edit + style edit -> only refreshSlots
+            (repo / "Editor.vue").write_text(
+                editor_src.replace("return 1", "return 2").replace("button { color: blue }", "button { color: navy }"),
+                encoding="utf-8",
+            )
+            assert_diff_fns(["Editor.vue::refreshSlots"])
+
+            # 6. Delete the final method refreshSlots -> reports deleted Editor.vue::refreshSlots via old span
+            deleted_final = editor_src.replace(
+                "    ,\n    async refreshSlots () {\n      return 1\n    }",
+                "",
+            )
+            if deleted_final == editor_src:
+                deleted_final = editor_src.replace(
+                    "\n    async refreshSlots () {\n      return 1\n    }",
+                    "",
+                )
+            (repo / "Editor.vue").write_text(deleted_final, encoding="utf-8")
+            assert_diff_fns(["Editor.vue::refreshSlots"])
+            (repo / "Editor.vue").write_text(editor_src, encoding="utf-8")
+
+            # 7. <script setup lang="ts">: style/template edits -> no function; fn edit -> incrementCounter
+            (repo / "CounterSetup.vue").write_text(setup_ts_src.replace("section { padding: 4px }\n", ""), encoding="utf-8")
+            assert_diff_fns([])
+            (repo / "CounterSetup.vue").write_text(setup_ts_src.replace("count.value += step", "count.value += step * 2"), encoding="utf-8")
+            assert_diff_fns(["CounterSetup.vue::incrementCounter"])
+            (repo / "CounterSetup.vue").write_text(setup_ts_src, encoding="utf-8")
+
+            # 8. Plain TS: trailing comment deletion -> no function; deleted final function -> helpers::finalHelper
+            (repo / "helpers.ts").write_text(plain_ts_src.replace("// trailing module note\n", ""), encoding="utf-8")
+            assert_diff_fns([])
+            (repo / "helpers.ts").write_text(
+                "export function firstHelper(): number {\n  return 10\n}\n",
+                encoding="utf-8",
+            )
+            assert_diff_fns(["helpers::finalHelper"])
+            (repo / "helpers.ts").write_text(plain_ts_src, encoding="utf-8")
+
+            # 9. CRLF SFC: style edit -> no function; method edit -> formatLabel
+            (repo / "CrlfCard.vue").write_bytes(crlf_src.replace("p { color: green }\r\n", "").encode("utf-8"))
+            assert_diff_fns([])
+            (repo / "CrlfCard.vue").write_bytes(crlf_src.replace("return 'ok'", "return 'ready'").encode("utf-8"))
+            assert_diff_fns(["CrlfCard.vue::formatLabel"])
+
+    def test_step7_local_options_api_method_calls_arrow_lexical_this_and_callchain(self) -> None:
+        """/* REQ-VUE-008: Local Vue Options API `this.<method>()` calls resolve within component-bound methods and nested arrow functions while ignoring nested ordinary functions, dynamic properties, unrelated objects, other components, and ambiguous mixins; `usages`, `flow`, and `find_callchain` trace intra-component calls without creating self-imports. */"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "calls_repo"
+            repo.mkdir()
+            (repo / "MixinA.js").write_text("export default { methods: { sharedHelper () { return 'a' } } }\n", encoding="utf-8")
+            (repo / "MixinB.js").write_text("export default { methods: { sharedHelper () { return 'b' } } }\n", encoding="utf-8")
+            (repo / "OtherPanel.vue").write_text(
+                "<template><div /></template>\n<script>\nexport default {\n  name: 'OtherPanel',\n"
+                "  methods: {\n    refreshSlots () { return 99 },\n    onlyOther () { return 1 }\n  }\n}\n</script>\n",
+                encoding="utf-8",
+            )
+            (repo / "Planner.vue").write_text(
+                """\
+<template>
+  <div><button @click="save">Save</button></div>
+</template>
+<script>
+import MixinA from './MixinA'
+import MixinB from './MixinB'
+
+export default {
+  name: 'Planner',
+  mixins: [MixinA, MixinB],
+  methods: {
+    async save () {
+      await this.refreshSlots()
+    },
+    async retry (items) {
+      const run = async () => {
+        await this.refreshSlots()
+      }
+      function detached () {
+        return this.refreshSlots()
+      }
+      const helperObj = {
+        refreshSlots () { return 0 },
+        invoke () { return this.refreshSlots() }
+      }
+      const key = 'refreshSlots'
+      this[key]()
+      helperObj.refreshSlots()
+      this.onlyOther()
+      this.sharedHelper()
+      await run()
+      return detached
+    },
+    async refreshSlots () {
+      return 1
+    }
+  }
+}
+</script>
+""",
+                encoding="utf-8",
+            )
+            built = _run_cli(repo, "build", str(repo), "--full")
+            self.assertEqual(0, built.returncode, built.stderr)
+
+            # Exact 2 resolved calls in Planner.vue (line 13 in save, line 17 in arrow inside retry)
+            usages_proc = _run_cli(repo, "usages", "Planner.vue::refreshSlots", "--json")
+            self.assertEqual(0, usages_proc.returncode, usages_proc.stderr)
+            u_doc = json.loads(usages_proc.stdout)["usages"]
+            self.assertEqual(2, u_doc["uses"], u_doc)
+            self.assertEqual(1, u_doc["files"], u_doc)
+            self.assertEqual([13, 17], [row["line"] for row in u_doc["rows"]], u_doc)
+            self.assertEqual(["call", "call"], [row["kind"] for row in u_doc["rows"]], u_doc)
+
+            # OtherPanel.vue::refreshSlots and OtherPanel.vue::onlyOther must NOT get bound by name alone
+            other_u = json.loads(_run_cli(repo, "usages", "OtherPanel.vue::refreshSlots", "--json").stdout)["usages"]
+            self.assertEqual(0, other_u["uses"], other_u)
+            only_other_u = json.loads(_run_cli(repo, "usages", "OtherPanel.vue::onlyOther", "--json").stdout)["usages"]
+            self.assertEqual(0, only_other_u["uses"], only_other_u)
+
+            # Function-level flow and find_callchain work without module-import fallback, and no self-import exists
+            flow_proc = _run_cli(repo, "flow", "Planner.vue", "save")
+            self.assertEqual(0, flow_proc.returncode, flow_proc.stderr)
+            self.assertIn("(flow Planner.vue::save Planner.vue::refreshSlots :lang vue :via calls :depth 0)", flow_proc.stdout)
+
+            chain_proc = _run_cli(repo, "find_callchain", "Planner.vue::save", "Planner.vue::refreshSlots")
+            self.assertEqual(0, chain_proc.returncode, chain_proc.stderr)
+            self.assertIn("(callchain-step 0 Planner.vue::save ", chain_proc.stdout)
+            self.assertIn("(callchain-step 1 Planner.vue::refreshSlots ", chain_proc.stdout)
+            self.assertNotIn("trying module-level path", chain_proc.stdout)
+
+            impact_proc = _run_cli(repo, "impact", "Planner.vue", "2", "--json")
+            self.assertEqual(0, impact_proc.returncode, impact_proc.stderr)
+            self.assertEqual(0, json.loads(impact_proc.stdout)["impact"][0]["total"])
+
+    def test_step8_static_test_resource_discovery_and_distinct_render_usages(self) -> None:
+        """/* REQ-VUE-009: Static local `readFileSync(new URL(literal, import.meta.url))` reads in JS/TS tests create `:test-resource` `refs` dependencies (never runtime `imports`, dynamic paths, or external URLs) selected by `impact` and `affected-tests`, and `usages` exposes `import`, `register`, and `render` tag positions separately for PascalCase and kebab-case tags without conflating unused imports or named `<router-link>` routes. */"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve() / "cov_repo"
+            repo.mkdir()
+            git_env = {
+                **ENVIRONMENT,
+                "GIT_AUTHOR_NAME": "Fixture",
+                "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+                "GIT_COMMITTER_NAME": "Fixture",
+                "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+            (repo / ".gitignore").write_text(".wingbox/\n", encoding="utf-8")
+
+            files = {
+                "ui/src/components/TabAlpha.vue": "<template><div>Alpha</div></template>\n<script>\nexport default { name: 'TabAlpha' }\n</script>\n",
+                "ui/src/components/TabBeta.vue": "<template><div>Beta</div></template>\n<script>\nexport default { name: 'TabBeta' }\n</script>\n",
+                "ui/src/components/UnusedBanner.vue": "<template><div>Unused</div></template>\n<script>\nexport default { name: 'UnusedBanner' }\n</script>\n",
+                "ui/src/components/FormEditor.vue": "<template><form><input v-model=\"form.active\"></form></template>\n<script>\nexport default { name: 'FormEditor', data () { return { form: { active: true } } } }\n</script>\n",
+                "ui/src/router/forms.js": (
+                    "import TabAlpha from '../components/TabAlpha.vue'\n"
+                    "import FormEditor from '../components/FormEditor.vue'\n"
+                    "export default [\n"
+                    "  { path: '/alpha', component: TabAlpha },\n"
+                    "  { path: '/edit', name: 'form-edit', component: FormEditor }\n"
+                    "]\n"
+                ),
+                "ui/src/components/TabsHost.vue": (
+                    "<template>\n"
+                    "  <div>\n"
+                    "    <router-link :to=\"{ name: 'form-edit' }\">Edit</router-link>\n"
+                    "    <TabAlpha></TabAlpha>\n"
+                    "    <tab-beta />\n"
+                    "  </div>\n"
+                    "</template>\n"
+                    "<script>\n"
+                    "import TabAlpha from './TabAlpha.vue'\n"
+                    "import TabBeta from './TabBeta.vue'\n"
+                    "import UnusedBanner from './UnusedBanner.vue'\n"
+                    "export default {\n"
+                    "  name: 'TabsHost',\n"
+                    "  components: {\n"
+                    "    TabAlpha,\n"
+                    "    TabBeta\n"
+                    "  }\n"
+                    "}\n"
+                    "</script>\n"
+                ),
+                "ui/test/shared/formEditor.spec.js": (
+                    "import { readFileSync } from 'node:fs'\n"
+                    "export function testSourceContract(dynamicName) {\n"
+                    "  const src = readFileSync(new URL('../../src/components/FormEditor.vue', import.meta.url), 'utf8')\n"
+                    "  const dyn = readFileSync(new URL(`../../src/components/${dynamicName}.vue`, import.meta.url), 'utf8')\n"
+                    "  const ext = readFileSync(new URL('https://example.invalid/FormEditor.vue', import.meta.url), 'utf8')\n"
+                    "  const out = readFileSync(new URL('../../../../outside.vue', import.meta.url), 'utf8')\n"
+                    "  return { src, dyn, ext, out }\n"
+                    "}\n"
+                ),
+            }
+            for rel, text in files.items():
+                dest = repo / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text, encoding="utf-8")
+
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-qm", "baseline"], check=True, env=git_env)
+            self.assertEqual(0, _run_cli(repo, "build", str(repo), "--full").returncode)
+
+            # 1. Test-resource dependency: zero runtime imports from formEditor.spec.js, yet present in impact & affected-tests
+            spec_mod = _run_cli(repo, "module", "ui/test/shared/formEditor.spec.js")
+            self.assertEqual(0, spec_mod.returncode, spec_mod.stderr)
+            self.assertNotIn("(imports ", spec_mod.stdout)
+            self.assertIn("(refs ui/test/shared/formEditor.spec ui/src/components/FormEditor.vue :test-resource)", spec_mod.stdout)
+
+            imp_editor = json.loads(_run_cli(repo, "impact", "ui/src/components/FormEditor.vue", "2", "--json").stdout)
+            dep_by_file = {row["file"]: row for row in imp_editor["impact"][0]["rows"]}
+            self.assertIn("ui/test/shared/formEditor.spec.js", dep_by_file)
+            self.assertEqual("refs", dep_by_file["ui/test/shared/formEditor.spec.js"]["via"])
+            self.assertIn("test-resource", {x["way"] for x in dep_by_file["ui/test/shared/formEditor.spec.js"]["reasons"]})
+            # Named <router-link :to="{ name: 'form-edit' }"> in TabsHost.vue must NOT pretend TabsHost imports/renders FormEditor.vue
+            self.assertNotIn("ui/src/components/TabsHost.vue", dep_by_file)
+
+            # Edit FormEditor.vue and verify `affected-tests --diff HEAD` selects formEditor.spec.js
+            (repo / "ui/src/components/FormEditor.vue").write_text(
+                files["ui/src/components/FormEditor.vue"].replace("form.active", "form.enabled"),
+                encoding="utf-8",
+            )
+            aff_proc = _run_cli(repo, "affected-tests", "--diff", "HEAD", "--format", "json")
+            self.assertEqual(0, aff_proc.returncode, aff_proc.stderr)
+            aff_tests = json.loads(aff_proc.stdout)["tests"]
+            self.assertIn("ui/test/shared/formEditor.spec.js", aff_tests)
+
+            # 2. Distinct render / register / import locations in usages
+            u_alpha = json.loads(_run_cli(repo, "usages", "ui/src/components/TabAlpha.vue::TabAlpha", "--json").stdout)["usages"]
+            host_alpha = [(r["kind"], r["line"]) for r in u_alpha["rows"] if r["file"] == "ui/src/components/TabsHost.vue"]
+            router_alpha = [(r["kind"], r["line"]) for r in u_alpha["rows"] if r["file"] == "ui/src/router/forms.js"]
+            self.assertEqual([("render", 4), ("import", 9), ("register", 15)], host_alpha, u_alpha)
+            self.assertEqual([("import", 1), ("reference", 4)], router_alpha, u_alpha)
+
+            # Kebab-case <tab-beta /> at line 5 resolves to TabBeta with kind="render"
+            u_beta = json.loads(_run_cli(repo, "usages", "ui/src/components/TabBeta.vue::TabBeta", "--json").stdout)["usages"]
+            host_beta = [(r["kind"], r["line"]) for r in u_beta["rows"] if r["file"] == "ui/src/components/TabsHost.vue"]
+            self.assertEqual([("render", 5), ("import", 10), ("register", 16)], host_beta, u_beta)
+
+            # Imported-but-unused component has only `import`, no `register` and no `render`
+            u_unused = json.loads(_run_cli(repo, "usages", "ui/src/components/UnusedBanner.vue::UnusedBanner", "--json").stdout)["usages"]
+            host_unused = [(r["kind"], r["line"]) for r in u_unused["rows"] if r["file"] == "ui/src/components/TabsHost.vue"]
+            self.assertEqual([("import", 11)], host_unused, u_unused)
 
 
 if __name__ == "__main__":

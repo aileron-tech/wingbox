@@ -1,5 +1,21 @@
 # Completion Log
 
+## 2026-12-21 - Vue method attribution, Options API local calls, test-resource refs, and render usages (v0.30.1)
+
+Post-release verification of 0.30.0 on Vue 3 SFCs exposed two accuracy gaps and two coverage gaps:
+`diff_functions` extended the final declaration of a file to EOF and mapped zero-length deletion hunks to
+adjacent new-file lines (attributing `<style>` deletions after `</script>` to the last method), and
+intra-component Options API `this.<method>()` calls were left unresolved because anonymous component
+options objects are not ES6 classes. Extracted `scripts/lang/vue/options_calls.py` and
+`scripts/lang/vue/test_resources.py` (all 11 modules in `scripts/lang/vue/` under 400 lines, zero
+`wingbox quality` findings), recorded exact syntax-node `end_line` bounds clamped to `<script>` blocks,
+updated `_parse_diff` and `_diff_functions_for_files` to intersect deleted lines against `<ref>` syntax
+spans and added lines against current syntax spans, resolved Options API `this.<method>()` calls with
+lexical arrow-function `this` rules and intra-module `CALLS` edges, linked `.vue` default export bindings
+for distinct `render` / `register` / `import` positions in `usages`, and added `:test-resource` `refs`
+edges for literal local `readFileSync(new URL(literal, import.meta.url))` reads in JS/TS tests. Covered
+by `REQ-VUE-007` through `REQ-VUE-009` in `tests/test_vue_vuex.py`.
+
 ## 2026-12-21 - Vue Single-File Components, Vite aliases, and static Vuex support (v0.30.0)
 
 Vue 2/3 repositories using Vite or Vue CLI without a `tsconfig.json` previously had `.vue` files listed

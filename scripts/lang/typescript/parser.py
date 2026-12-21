@@ -39,6 +39,11 @@ def _node_text(node: Node | None) -> str:
     return node.text.decode("utf-8")
 
 
+def _node_end_line(node: Node) -> int:
+    row, col = node.end_point
+    return row if (col == 0 and row > node.start_point[0]) else row + 1
+
+
 def _ts_get_decorators(node) -> list[str]:  # type: ignore[no-untyped-def]
     """Extract @Decorator names from a node's preceding decorator nodes."""
     decorators = []
@@ -489,7 +494,7 @@ def parse_typescript_treesitter(
             if is_abstract:
                 exports_abstract.append(name)
             entities.append(Entity(
-                name=name, kind="class", line=line,
+                name=name, kind="class", line=line, end_line=_node_end_line(target),
                 methods=methods, decorators=decorators, bases=ext + impl,
             ))
             exported_names.append(name)
@@ -502,7 +507,7 @@ def parse_typescript_treesitter(
                 continue
             name = _node_text(name_node)
             entities.append(Entity(
-                name=name, kind="class", line=target.start_point[0] + 1,
+                name=name, kind="class", line=target.start_point[0] + 1, end_line=_node_end_line(target),
                 methods=_ts_get_methods(target),
                 decorators=_ts_get_decorators(node if is_export else target), bases=[],
             ))
@@ -515,7 +520,7 @@ def parse_typescript_treesitter(
                 continue
             name = _node_text(name_node)
             entities.append(Entity(
-                name=name, kind="module", line=target.start_point[0] + 1,
+                name=name, kind="module", line=target.start_point[0] + 1, end_line=_node_end_line(target),
                 methods=[], decorators=[], bases=[],
             ))
             exported_names.append(name)
@@ -530,7 +535,7 @@ def parse_typescript_treesitter(
             methods = _ts_get_methods(target)
             exports_abstract.append(name)
             entities.append(Entity(
-                name=name, kind="interface", line=line,
+                name=name, kind="interface", line=line, end_line=_node_end_line(target),
                 methods=methods, decorators=[], bases=[],
             ))
             exported_names.append(name)
@@ -543,7 +548,7 @@ def parse_typescript_treesitter(
             name = _node_text(name_node)
             line = target.start_point[0] + 1
             entities.append(Entity(
-                name=name, kind="type", line=line,
+                name=name, kind="type", line=line, end_line=_node_end_line(target),
                 methods=[], decorators=[], bases=[],
             ))
             exported_names.append(name)
@@ -562,7 +567,7 @@ def parse_typescript_treesitter(
                 if member.type in ("property_identifier", "enum_assignment")
             ]
             entities.append(Entity(
-                name=name, kind="enum", line=line,
+                name=name, kind="enum", line=line, end_line=_node_end_line(target),
                 methods=[member for member in members if member], decorators=[], bases=[],
             ))
             exported_names.append(name)
@@ -576,7 +581,7 @@ def parse_typescript_treesitter(
             line = target.start_point[0] + 1
             decorators = _ts_get_decorators(node if is_export else target)
             entities.append(Entity(
-                name=name, kind="function", line=line,
+                name=name, kind="function", line=line, end_line=_node_end_line(target),
                 methods=[], decorators=decorators, bases=[],
             ))
             exported_names.append(name)
@@ -591,6 +596,7 @@ def parse_typescript_treesitter(
                     continue
                 name = _node_text(name_node)
                 line = declarator.start_point[0] + 1
+                decl_end = _node_end_line(declarator)
                 value = declarator.child_by_field_name("value")
                 # The class the variable holds (`const db: Database`, `const db = new Database()`): a method
                 # called on it from any file is a use of that class's method.
@@ -598,7 +604,7 @@ def parse_typescript_treesitter(
                 if not value:
                     # let x; declare const x: T;
                     entities.append(Entity(
-                        name=name, kind="function", line=line,
+                        name=name, kind="function", line=line, end_line=decl_end,
                         methods=[], decorators=[], bases=[], value_type=held,
                     ))
                     exported_names.append(name)
@@ -607,34 +613,38 @@ def parse_typescript_treesitter(
                 if value.type == "object":
                     obj_keys = _ts_get_obj_keys(value)
                     entities.append(Entity(
-                        name=name, kind="function", line=line,
+                        name=name, kind="function", line=line, end_line=decl_end,
                         methods=obj_keys, decorators=[], bases=[], value_type=held,
                     ))
                 # new Constructor(...)
                 elif value.type == "new_expression":
                     entities.append(Entity(
-                        name=name, kind="function", line=line,
+                        name=name, kind="function", line=line, end_line=decl_end,
                         methods=[], decorators=[], bases=[], value_type=held,
                     ))
                 # Arrow function or call expression
                 elif value.type in ("arrow_function", "call_expression"):
                     entities.append(Entity(
-                        name=name, kind="function", line=line,
+                        name=name, kind="function", line=line, end_line=decl_end,
                         methods=[], decorators=[], bases=[], value_type=held,
                     ))
                 # Other const (e.g., z.object, string literal, etc.)
                 else:
                     entities.append(Entity(
-                        name=name, kind="function", line=line,
+                        name=name, kind="function", line=line, end_line=decl_end,
                         methods=[], decorators=[], bases=[], value_type=held,
                     ))
                 exported_names.append(name)
 
     bindings = module_bindings(root)
     validation = validation_evidence(root, bindings, lang)
-    from ..vue import extract_vuex_file_facts
+    from ..vue import extract_static_test_resources, extract_vuex_file_facts
 
     vuex_facts = extract_vuex_file_facts(root, content)
+    relations = [
+        {"target": target_abs, "relation": "test-resource", "line": rline}
+        for target_abs, rline in (extract_static_test_resources(root, path) if content_hash is None else ())
+    ]
     file_lang = "tsx" if path.endswith(".tsx") else "typescript"
     if is_javascript:
         file_lang = "javascript"
@@ -649,6 +659,7 @@ def parse_typescript_treesitter(
         entities=[e.to_dict() for e in entities],
         imported_names=[n.to_dict() for n in imported_names],
         exported_names=exported_names,
+        relations=relations,
         import_forms=_ts_import_forms(occurrences),
         import_lines=_ts_import_lines(occurrences),
         bindings=bindings,

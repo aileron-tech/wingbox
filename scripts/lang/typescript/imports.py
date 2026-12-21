@@ -677,5 +677,21 @@ class BoundTypeScriptLanguage:
             scoped_extensions,
         )
 
+    def resolve_exact_file(self, literal_path: str, source_path: str) -> str | None:
+        """Resolve an exact local project file path (no extension or index guessing) for test-resource reads."""
+        if not literal_path or "://" in literal_path:
+            return None
+        abs_source = os.path.normpath(
+            source_path if os.path.isabs(source_path) else os.path.join(self.root, source_path)
+        )
+        candidate = os.path.normpath(
+            literal_path
+            if os.path.isabs(literal_path)
+            else os.path.join(os.path.dirname(abs_source), *literal_path.replace("\\", "/").split("/"))
+        )
+        if not _is_within(candidate, self.root) or candidate not in self.path_to_id:
+            return None
+        return self.path_to_id[candidate]
+
     def resolve_additional_imports(self, result: FileResult) -> tuple[str, ...]:
         return ()
