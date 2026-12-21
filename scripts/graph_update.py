@@ -388,6 +388,9 @@ def update_graph(root: str, changed: list[str], fragments_path: str, jobs: int =
         if isinstance(parsed, builder.UnparsedFile):
             return NotApplicable(f"{os.path.relpath(path, root)} cannot be parsed ({parsed.reason}: {parsed.detail})")
         new_by_path[path] = parsed
+    if ({key for source in cached.values() for key in source.json_loads} !=
+            {key for source in new_by_path.values() for key in source.json_loads}):
+        return NotApplicable("local JSON inputs changed")
     if {result.language for result in new_by_path.values()} != {result.language for result in cached.values()}:
         return NotApplicable("the set of languages changed")
     new_list = sorted(new_by_path.values(), key=_relative_key(root))

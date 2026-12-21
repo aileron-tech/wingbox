@@ -66,6 +66,7 @@
                                             Read-only evaluation report of a repository (it may be mounted read-only):
                                             writes index.html (Executive Audit Report), map.html, gate.json and
                                             audit-summary.json into DIR; nothing is written to PATH
+    wingbox gate --watch [DIR] [--checks LIST] [--interval MS] [--format ndjson|json|human|sexp]
     wingbox watch [DIR] [--checks LIST] [--interval MS] [--format ndjson|json|human|sexp] [--strict] [--fail-on LEVEL] [--block-rules LIST] [--jobs N] [--once] [--no-refresh]
                                             Merkle-backed realtime watcher for IDEs (streams `ready`/`update` events on file edits with 1-hop incremental re-evaluation)
     wingbox callers <TARGET> [--depth N] [--root DIR] [--format sexp|json|human] [--no-refresh]
@@ -1341,6 +1342,7 @@ def _extract_map_surfaces(root: str, view: Any, graph: Any, search: Any) -> dict
             caps_by_file={},
             gate_cache=cache,
         )
+        filtered = sorted(set(filtered) | {f for f in mod_files if surfaces.infra.candidate(f)})
         if not filtered:
             return map_page.empty_surfaces_data()
 
@@ -2374,6 +2376,8 @@ GATE_USAGE = """usage: wingbox gate [FILE ...] [--files FILE ...] [--diff [REF]]
                     [--min-diff-coverage FLOAT] [--min-impact-coverage FLOAT] [--max-blast-radius N]
                     [--strict] [--fail-on error|warning] [--block-rules LIST]
                     [--jobs N] [--no-cache] [--format FMT] [--out PATH] [--root DIR] [--no-refresh]
+
+Use wingbox gate --watch with the options of wingbox watch for incremental checks.
 
 Run deterministic graph-native quality gates across 9 rule families (100% read-only, offline), plus the opt-in
 `types` family: the diagnostics of the project's own native type checker (tsgo/tsc, pyright/mypy, cargo check,
@@ -3984,6 +3988,8 @@ def _run(argv: Optional[list[str]] = None) -> int:
     if command == "coverage":
         return _coverage_command(rest, cwd)
     if command == "gate":
+        if "--watch" in rest:
+            return _watch_command([arg for arg in rest if arg != "--watch"], cwd)
         return _gate_command(rest, cwd)
     if command == "audit":
         from wingbox import audit

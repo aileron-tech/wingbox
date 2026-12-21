@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.32.0 - 2026-12-21
+
+### Changes
+
+- Build the code graph from Shell, PowerShell and SQL files as well as local infrastructure
+  references. View Dockerfile, Compose, Kubernetes, Kustomize, Helm and Terraform resources
+  on the Infrastructure plane. SQL stays on Data Access.
+- Trace imported JSON files to Python, JavaScript and TypeScript consumers. The quality
+  gate checks literal field paths against the inferred JSON structure (JSON001).
+- Use `wingbox gate --watch --checks infra,quality` to locate floating Docker base images
+  and possible N+1 queries by file and line.
 
 ### Fixes
 

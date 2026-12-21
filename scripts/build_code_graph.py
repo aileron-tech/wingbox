@@ -149,6 +149,9 @@ try:
         from .lang.discovery import is_excluded_directory, is_excluded_path
         from .lang.interface import EntityPayload
         from .lang.symbols import SymbolIndex, supports_symbols
+        from .lang.operations import ADAPTERS, manifest_file
+        from .lang.operations.links import resource_edges
+        from .lang.operations.json_refs import loads as json_loads
         from .lang.source import file_hash
         from .ts_source import DECLARATION_SUFFIXES, declaration_for, is_compiler_transcript
         from .lang.typescript.javascript import is_minified_javascript, minified_notice
@@ -187,6 +190,9 @@ try:
         from lang.discovery import is_excluded_directory, is_excluded_path
         from lang.interface import EntityPayload
         from lang.symbols import SymbolIndex, supports_symbols
+        from lang.operations import ADAPTERS, manifest_file
+        from lang.operations.links import resource_edges
+        from lang.operations.json_refs import loads as json_loads
         from lang.source import file_hash
         from ts_source import DECLARATION_SUFFIXES, declaration_for, is_compiler_transcript
         from lang.typescript.javascript import is_minified_javascript, minified_notice
@@ -309,10 +315,11 @@ def prepare_wingbox_directory(root: str) -> None:
 # 3: Python results carry module_loads and registry_calls.
 # 6: validation is read from the syntax tree and stored with its evidence.
 # 7: results carry the lines of their import statements (import_lines, line of a name) and text_hash.
-CACHE_SCHEMA_VERSION = 9
+# 10: local JSON loads must survive a cached build.
+CACHE_SCHEMA_VERSION = 10
 RESOLUTION_CONFIGS_FIELD = "resolution_configs"  # in cache.json: resolution_config_digest of the build
 MAP_SCHEMA_VERSION = 2
-BUILDER_CONFIG_VERSION = "2026-12-21-vue"
+BUILDER_CONFIG_VERSION = "2026-12-21-operations"
 
 # Default timeout for LSP requests (seconds)
 LSP_REQUEST_TIMEOUT = 15.0
@@ -422,6 +429,10 @@ def parse_file(args: tuple[str, ...]) -> FileResult:
     # What the graph is built from is this text: a byte order mark or CRLF line endings give the same graph.
     result.text_hash = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
     result.generation = generation.read_markers(content)
+    if rest:
+        relative = os.path.relpath(path, rest[0]).replace(os.sep, "/")
+        for load in json_loads(relative, content):
+            result.json_loads.setdefault(load.file, []).append(load.line)
     return result
 
 
@@ -580,6 +591,7 @@ def discover_files(
     snapshot: Optional[TreeSnapshot] = None,
     not_parsed: Optional[dict[str, int]] = None,
     configs: Optional[list[str]] = None,
+    data_files: Optional[dict[str, tuple[str, str]]] = None,
 ) -> list[tuple[str, str, str]]:
     """Source files under root: (path, language, repository). With snapshot, also record what was seen;
     with not_parsed, count per language the files of languages no parser reads (source_kinds); with
@@ -615,7 +627,13 @@ def discover_files(
                     elif entry.is_file(follow_symlinks=False):
                         if is_excluded_path(exclusions, entry.path):
                             continue
+                        if data_files is not None and entry.name.lower().endswith(".json"):
+                            data_files[_relative(entry.path)] = (entry.path, repo)
                         language = language_for_file(entry.name)
+                        if language is not None and language.name == "json":
+                            language = None  # Data files enter the graph only through explicit loads.
+                        if language is not None and language.name == "infra" and not manifest_file(entry.path):
+                            language = None
                         if language is not None and language.name == "pascal":
                             relative_parent_parts = Path(entry.path).relative_to(
                                 root_path
@@ -1025,6 +1043,13 @@ def decode_cache_entry(entry: object) -> Result[FileResult, str]:
             return Err(f"cache result field {field_name} must be a list")
     if not isinstance(raw_result.get("import_forms", {}), dict):
         return Err("cache result field import_forms must be an object")
+    loads = raw_result.get("json_loads", {})
+    if not isinstance(loads, dict) or any(
+        not isinstance(path, str) or not isinstance(lines, list)
+        or any(type(n) is not int or n < 1 for n in lines)
+        for path, lines in loads.items()
+    ):
+        return Err("invalid cached JSON load positions")
     if not isinstance(raw_result.get("import_lines", {}), dict):
         return Err("cache result field import_lines must be an object")
     for field_name in ("bindings", "uses", "template_binds", "diagnostics"):
@@ -1507,7 +1532,11 @@ def _manifest_being_read(error: BaseException, root: str) -> Optional[str]:
         if not isinstance(value, (str, os.PathLike)):
             return None
         path = os.fspath(value)
-        if not isinstance(path, str) or not os.path.isabs(path) or language_for_file(os.path.basename(path)) is not None:
+        if not isinstance(path, str) or not os.path.isabs(path):
+            return None
+        # JSON and YAML can be both indexed inputs and dependency manifests.
+        language = language_for_file(os.path.basename(path))
+        if language is not None and language.name not in ("json", "infra"):
             return None
         real = os.path.realpath(path)
         return real if real.startswith(base + os.sep) and os.path.isfile(real) else None
@@ -2167,6 +2196,15 @@ def assemble_graph(
         fragment = fragments[node_id]
         nodes.append(dict(fragment.node))
         edges.extend(fragment.edges)
+    edges.extend(resource_edges(id_to_result))
+    data = {os.path.relpath(r.path, context.root).replace(os.sep, "/"): n
+            for n, r in id_to_result.items() if r.language == "json"}
+    existing = {(e["source"], e["target"]) for e in edges if e["type"] == "IMPORTS"}
+    for node, source in id_to_result.items():
+        for path, lines in source.json_loads.items():
+            if path in data and (node, data[path]) not in existing:
+                edges.append({"type": "IMPORTS", "source": node, "target": data[path],
+                              "via_base": False, "relations": [], "lines": sorted(set(lines))})
     unfollowed = sum(node.pop("unfollowed_names", 0) for node in nodes)
     if unfollowed:
         print(f"[code-graph] Rust: {unfollowed} imported name(s) not followed to a definition (made by a macro, behind "
@@ -5054,6 +5092,7 @@ def _serialize_file_result(result: FileResult) -> dict:
             "exported_names": result.exported_names,
             "relations": result.relations,
             "import_lines": result.import_lines,
+            "json_loads": result.json_loads,
             "text_hash": result.text_hash,
             "import_forms": result.import_forms,
             "bindings": result.bindings,
@@ -5092,7 +5131,8 @@ def _run_build(options: BuilderOptions) -> int:
     snapshot = TreeSnapshot() if options.snapshot_path else None
     not_parsed: dict[str, int] = {}
     config_paths: list[str] = []
-    files = discover_files(root, exclusions, snapshot, not_parsed, config_paths)
+    data_files: dict[str, tuple[str, str]] = {}
+    files = discover_files(root, exclusions, snapshot, not_parsed, config_paths, data_files)
     # A path with a line break or another control character cannot be a name in the graph: left out, recorded.
     unparsed = [
         UnparsedFile(path, "file-name", "a control character in its path")
@@ -5109,7 +5149,7 @@ def _run_build(options: BuilderOptions) -> int:
     }
     count_summary = ", ".join(
         f"{language_counts[language.name]} {language.cli_label}"
-        for language in LANGUAGES
+        for language in LANGUAGES if language not in ADAPTERS or language_counts[language.name]
     )
     extensions = ", ".join(
         extension for language in LANGUAGES for extension in language.source_extensions
@@ -5168,6 +5208,17 @@ def _run_build(options: BuilderOptions) -> int:
     if to_parse:
         for outcome in parse_files(to_parse):
             (unparsed if isinstance(outcome, UnparsedFile) else new_results).append(outcome)
+    # Only files seen by discovery are eligible. No reads through user-supplied paths.
+    used = {name for result in cached_results + new_results for name in result.json_loads}
+    for name in sorted(used.intersection(data_files)):
+        if has_control_character(name):
+            continue
+        path, repo = data_files[name]
+        outcome = parse_source((path, "json", repo, root))
+        (unparsed if isinstance(outcome, UnparsedFile) else new_results).append(outcome)
+        if snapshot is not None:
+            status = os.stat(path, follow_symlinks=False)
+            snapshot.files[name] = (status.st_mtime_ns, status.st_size)
     left_out = _report_unparsed(root, unparsed)
 
     all_results = sorted(

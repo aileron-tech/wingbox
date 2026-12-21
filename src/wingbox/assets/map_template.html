@@ -69,6 +69,7 @@
   --stile-bg: rgba(15,34,66,.65); --stile-border: rgba(125,211,252,.22);
   --stile-fe-border: rgba(167,139,250,.38); --stile-be-border: rgba(56,189,248,.38);
   --stile-da-border: rgba(52,211,153,.38);
+  --infra-text: #fde68a;
   --stile-err-bg: rgba(248,113,113,.12); --stile-err-border: rgba(248,113,113,.6); --stile-err-text: #fecaca;
 
   --issue-text: #fecaca; --issue-sub: #fca5a5;
@@ -127,6 +128,7 @@
   --stile-bg: #f8fafc; --stile-border: #e2e8f0;
   --stile-fe-border: #c4b5fd; --stile-be-border: #7dd3fc;
   --stile-da-border: #6ee7b7;
+  --infra-text: #92400e;
   --stile-err-bg: #fef2f2; --stile-err-border: #fca5a5; --stile-err-text: #b91c1c;
 
   --issue-text: #991b1b; --issue-sub: #b91c1c;
@@ -234,6 +236,7 @@ h1 { margin: 8px 0 2px; font-size: 44px; line-height: 1.05; font-weight: 700; le
 .stile.fe { border-color: var(--stile-fe-border); }
 .stile.be { border-color: var(--stile-be-border); }
 .stile.da { border-color: var(--stile-da-border); }
+.badge.infra, .stile.infra { border-color: #b98524; color: var(--infra-text); }
 .stile.err { border-color: var(--stile-err-border); background: var(--stile-err-bg); }
 .stile b { display: block; font-family: var(--mono); font-size: 18px; color: var(--text); font-weight: 650; line-height: 1.15; }
 .stile.err b { color: var(--stile-err-text); }
@@ -376,7 +379,7 @@ const SURF_SUMMARY = Object.assign(
   { frontend: 0, backend: 0, data: 0, frontendTotal: 0, backendTotal: 0, dataTotal: 0, links: 0, matched: 0, orphans: 0, leaks: 0, truncated: false },
   SURF_RAW.summary || {}
 );
-const HAS_SURFACES = ((SURF_RAW.frontend || []).length + (SURF_RAW.backend || []).length + (SURF_RAW.data || []).length) > 0;
+const HAS_SURFACES = ((SURF_RAW.frontend || []).length + (SURF_RAW.backend || []).length + (SURF_RAW.data || []).length + (SURF_RAW.infra || []).length) > 0;
 const QUERY_PARAMS = new URLSearchParams(location.search);
 const IS_EMBED = QUERY_PARAMS.get("embed") === "1";
 
@@ -391,6 +394,7 @@ const THEMES = {
       frontend: { stroke: "#a78bfa", light: "#ddd6fe", fill: "#1d153b", plane: "rgba(167,139,250,0.085)", rim: "rgba(196,181,253,0.62)", grid: "rgba(167,139,250,0.16)", title: "FRONTEND API" },
       backend:  { stroke: "#38bdf8", light: "#bae6fd", fill: "#0c2742", plane: "rgba(56,189,248,0.085)",  rim: "rgba(125,211,252,0.66)", grid: "rgba(56,189,248,0.16)",  title: "BACKEND API" },
       data:     { stroke: "#34d399", light: "#a7f3d0", fill: "#092d24", plane: "rgba(52,211,153,0.085)",  rim: "rgba(110,231,183,0.62)", grid: "rgba(52,211,153,0.16)",  title: "DATA ACCESS" },
+      infra:     { stroke: "#fbbf24", light: "#fde68a", fill: "#352510", plane: "rgba(251,191,36,0.085)",  rim: "rgba(253,230,138,0.62)", grid: "rgba(251,191,36,0.16)",  title: "INFRASTRUCTURE" },
     },
     LAYER_COLOR: {
       ui: "#a78bfa", api: "#60a5fa", service: "#f472b6", domain: "#34d399", infra: "#fb923c",
@@ -475,6 +479,7 @@ const THEMES = {
       frontend: { stroke: "#7c3aed", light: "#6d28d9", fill: "#f5f3ff", plane: "rgba(124,58,237,0.07)", rim: "rgba(124,58,237,0.52)", grid: "rgba(124,58,237,0.13)", title: "FRONTEND API" },
       backend:  { stroke: "#0284c7", light: "#0369a1", fill: "#f0f9ff", plane: "rgba(2,132,199,0.07)",  rim: "rgba(2,132,199,0.55)",  grid: "rgba(2,132,199,0.13)",  title: "BACKEND API" },
       data:     { stroke: "#059669", light: "#047857", fill: "#ecfdf5", plane: "rgba(5,150,105,0.07)",  rim: "rgba(5,150,105,0.52)",  grid: "rgba(5,150,105,0.13)",  title: "DATA ACCESS" },
+      infra:     { stroke: "#b45309", light: "#92400e", fill: "#fffbeb", plane: "rgba(180,83,9,0.07)",  rim: "rgba(180,83,9,0.52)",  grid: "rgba(180,83,9,0.13)",  title: "INFRASTRUCTURE" },
     },
     LAYER_COLOR: {
       ui: "#7c3aed", api: "#0284c7", service: "#db2777", domain: "#059669", infra: "#ea580c",
@@ -778,7 +783,7 @@ let surfAnimUntil = 0;
 let violationAnimUntil = 0;
 let tipVisible = false;
 
-// ---------- 3-Surface 3D model ----------
+// ---------- Surface model ----------
 const surfNodes = [], surfLinks = [], surfById = new Map(), surfAdj = new Map();
 let surfNodesByZ = [];
 const surfStage = { width: 880, depth: 560, gap: 190, focal: 3100, radius: 540, top: 190 };
@@ -797,6 +802,7 @@ function initSurfaces() {
   addPlane(SURF_RAW.frontend, "frontend", 0);
   addPlane(SURF_RAW.backend, "backend", 1);
   addPlane(SURF_RAW.data, "data", 2);
+  addPlane(SURF_RAW.infra, "infra", 3);
   for (const raw of (SURF_RAW.links || [])) {
     const a = surfById.get(raw.from), b = surfById.get(raw.to);
     if (!a || !b) continue;
@@ -818,11 +824,12 @@ function layoutSurfaces() {
   for (const n of be) n.r = 7.4 + Math.min(5.0, Math.sqrt(n.deg) * 1.6);
   for (const n of da) n.r = 5.2 + Math.min(7.5, Math.sqrt(n.count || 1) * 1.1) + (n.leak ? 1.8 : 0);
 
-  const maxCount = Math.max(fe.length, be.length, da.length, 6);
+  const infra = surfNodes.filter((n) => n.plane === "infra");
+  const maxCount = Math.max(fe.length, be.length, da.length, infra.length, 6);
   surfStage.width = Math.max(660, Math.min(1180, 520 + Math.sqrt(maxCount) * 58));
   surfStage.depth = surfStage.width * 0.62;
   surfStage.gap = Math.max(170, Math.min(235, surfStage.width * 0.23));
-  surfStage.top = surfStage.gap;
+  surfStage.top = surfStage.gap * (infra.length ? 1.5 : 1);
   surfStage.radius = Math.hypot(surfStage.width / 2, surfStage.depth / 2);
   surfStage.focal = Math.hypot(surfStage.radius, surfStage.top) * 3.5;
 
@@ -904,9 +911,12 @@ function layoutSurfaces() {
       }
     }
   };
+  placeGrid(infra, -2 * surfStage.gap, 54, 46);
+  relaxPlane(infra);
   relaxPlane(fe); relaxPlane(be); relaxPlane(da);
 
   // Precompute 3D Bezier control points once after relaxation (zero trig per frame)
+  if (infra.length) for (const n of surfNodes) n.h += surfStage.gap / 2;
   surfLinks.forEach((l, idx) => {
     const a = l.from, b = l.to;
     const mx = (a.x + b.x) * 0.5, mh = (a.h + b.h) * 0.5, mz = (a.z + b.z) * 0.5;
@@ -919,7 +929,7 @@ function layoutSurfaces() {
   });
 
   const makePlane = (key, h, list, total, issues, issueTag) => {
-    const noun = key === "frontend" ? "call" : key === "backend" ? "route" : "table";
+    const noun = key === "frontend" ? "call" : key === "backend" ? "route" : key === "infra" ? "resource" : "table";
     const rankedNodes = list.slice().sort((a, b) =>
       ((b.orphan || b.leak) ? 1 : 0) - ((a.orphan || a.leak) ? 1 : 0) || b.deg - a.deg || (b.count || 1) - (a.count || 1)
     );
@@ -931,11 +941,15 @@ function layoutSurfaces() {
     };
   };
   surfPlanes.length = 0;
+  if (infra.length) {
+    surfPlanes.push(makePlane("infra", -2 * surfStage.gap, infra, SURF_SUMMARY.infraTotal, 0, ""));
+  }
   surfPlanes.push(
     makePlane("data",     -surfStage.gap, da, SURF_SUMMARY.dataTotal || da.length, SURF_SUMMARY.leaks || da.filter((n) => n.leak).length, "SURF003"),
     makePlane("backend",  0,              be, SURF_SUMMARY.backendTotal || be.length, 0, ""),
     makePlane("frontend",  surfStage.gap, fe, SURF_SUMMARY.frontendTotal || fe.length, SURF_SUMMARY.orphans || fe.filter((n) => n.orphan).length, "SURF001"),
   );
+  if (infra.length) for (const p of surfPlanes) p.h += surfStage.gap / 2;
 }
 initSurfaces();
 
@@ -1850,8 +1864,8 @@ function drawSurfaceNodes(now, k, project, active, interacting) {
   const NODE_CHUNK = 96;
 
   // Bucket regular nodes so 270+ nodes render in ~8 batched Canvas draw calls instead of ~950
-  const coldByPlane = { data: [], backend: [], frontend: [] };
-  const hotByPlane = { data: [], backend: [], frontend: [] };
+  const coldByPlane = { infra: [], data: [], backend: [], frontend: [] };
+  const hotByPlane = { infra: [], data: [], backend: [], frontend: [] };
   const coldIssue = [], hotIssue = [];
   const defCold = [], defHot = [], defIssueHot = [];
   const coldShadow = [], hotShadow = [];
@@ -1939,14 +1953,14 @@ function drawSurfaceNodes(now, k, project, active, interacting) {
 
   const normW = 1.75 * invSqrtK;
   const issueW = 2.1 * invSqrtK;
-  for (const key of ["data", "backend", "frontend"]) {
+  for (const key of ["infra", "data", "backend", "frontend"]) {
     const st = SURF_COLORS[key];
     drawBucket(coldByPlane[key], st.fill, st.stroke, normW, 0.22);
   }
   drawBucket(coldIssue, TC.surfIssueFill, C.red, issueW, 0.22);
   drawDefRings(defCold, SURF_COLORS.data.light, 0.22);
 
-  for (const key of ["data", "backend", "frontend"]) {
+  for (const key of ["infra", "data", "backend", "frontend"]) {
     const st = SURF_COLORS[key];
     drawBucket(hotByPlane[key], st.fill, st.stroke, normW, 1);
   }
@@ -2906,7 +2920,7 @@ function updateDrawerSummary() {
       elSum.append(sn.label, " ", el("span", { class: "dm", text: `· ${sn.file}:${sn.line}` }));
     } else {
       const issues = (SURF_SUMMARY.orphans || 0) + (SURF_SUMMARY.leaks || 0);
-      const bits = `${fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend)} FE · ${fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend)} BE · ${fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data)} data`;
+      const bits = `${fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend)} FE · ${fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend)} BE · ${fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data)} data` + (SURF_SUMMARY.infra ? ` / ${fmt(SURF_SUMMARY.infraTotal)} infra` : "");
       elSum.append("3D Surfaces ", el("span", { class: "dm", text: issues ? `· ${bits} · ${fmt(issues)} issues` : `· ${bits}` }));
     }
     return;
@@ -3006,7 +3020,7 @@ function renderPills() {
   const hits = el("div", { id: "hits" });
   const search = el("input", {
     id: "search", type: "search",
-    placeholder: compact ? "find /" : (isSurf ? "find route / table  /" : "find a file  /"),
+    placeholder: compact ? "find /" : (isSurf ? "find route, table, resource" : "find a file  /"),
     autocomplete: "off", "aria-label": isSurf ? "Find a surface node" : "Find a file",
   });
   search.addEventListener("input", () => {
@@ -3149,7 +3163,7 @@ function renderGroupedSurfaceRows(list, limit) {
 }
 function surfaceSelectionCard(sn) {
   const isIssue = !!(sn.orphan || sn.leak);
-  const planeCls = sn.plane === "frontend" ? "fe" : sn.plane === "backend" ? "be" : "da";
+  const planeCls = sn.plane === "frontend" ? "fe" : sn.plane === "backend" ? "be" : sn.plane === "infra" ? "infra" : "da";
   const badges = [el("span", { class: `badge ${planeCls}`, text: SURF_COLORS[sn.plane].title })];
   if (sn.orphan) badges.push(el("span", { class: "badge err", text: "SURF001 orphan" }));
   else if (sn.leak) badges.push(el("span", { class: "badge err", text: "SURF003 leak" }));
@@ -3234,10 +3248,14 @@ function renderSurfacePanel(toTop) {
   const selNode = state.surfSel ? surfById.get(state.surfSel) : null;
   if (selNode) parts.push(el("h2", { text: "Surface inspector" }), surfaceSelectionCard(selNode));
 
-  parts.push(el("h2", { text: "3-Surface overview" }), el("div", { class: "sgrid" },
+  parts.push(el("h2", { text: SURF_SUMMARY.infra ? "4-Surface overview" : "3-Surface overview" }), el("div", { class: "sgrid" },
     el("div", { class: "stile fe" }, el("b", { text: fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend) }), el("span", { text: "frontend calls" })),
     el("div", { class: "stile be" }, el("b", { text: fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend) }), el("span", { text: "backend routes" })),
     el("div", { class: "stile da" }, el("b", { text: fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data) }), el("span", { text: "data targets" })),
+    ...(SURF_SUMMARY.infra ? [
+      el("div", { class: "stile infra" }, el("b", { text: fmt(SURF_SUMMARY.infraTotal) }), el("span", { text: "infra resources" })),
+      el("div", { class: "stile" }, el("b", { text: fmt(surfLinks.filter((l) => l.kind === "infra").length) }), el("span", { text: "infra links" })),
+    ] : []),
     el("div", { class: "stile" }, el("b", { text: fmt(SURF_SUMMARY.matched || 0) }), el("span", { text: "matched APIs" })),
     el("div", { class: SURF_SUMMARY.orphans ? "stile err" : "stile" }, el("b", { text: fmt(SURF_SUMMARY.orphans || 0) }), el("span", { text: "SURF001 orphans" })),
     el("div", { class: SURF_SUMMARY.leaks ? "stile err" : "stile" }, el("b", { text: fmt(SURF_SUMMARY.leaks || 0) }), el("span", { text: "SURF003 leaks" })),
@@ -3258,6 +3276,8 @@ function renderSurfacePanel(toTop) {
   if (beNodes.length) {
     parts.push(el("h2", { text: `Backend API (${fmt(beNodes.length)})` }), ...renderGroupedSurfaceRows(beNodes, 12));
   }
+  const resources = surfNodes.filter((n) => n.plane === "infra");
+  if (resources.length) parts.push(el("h2", { text: `Infrastructure (${fmt(resources.length)})` }), ...renderGroupedSurfaceRows(resources, 14));
   const daNodes = surfNodes.filter((n) => n.plane === "data");
   if (daNodes.length) {
     parts.push(el("h2", { text: `Data Access (${fmt(daNodes.length)})` }), ...renderGroupedSurfaceRows(daNodes, 14));
@@ -3271,7 +3291,7 @@ function renderSurfacePanel(toTop) {
     el("div", {}, "table view: ", el("a", { href: "REPORT.md", text: "REPORT.md" })),
     el("div", { text: `generated ${DATA.generated} by wingbox ${DATA.version}` }),
     el("div", {}, el("a", { href: "https://github.com/aileron-tech/wingbox", rel: "noopener", text: "github.com/aileron-tech/wingbox" })),
-    el("div", { text: "static 3-surface extraction: offline canvas 3D" })));
+    el("div", { text: "static surface extraction: offline canvas 3D" })));
   const scroll = body.scrollTop;
   body.replaceChildren(...parts.flat());
   body.scrollTop = toTop ? 0 : scroll;
@@ -3435,7 +3455,7 @@ function readHash() {
 // ---------- start ----------
 document.getElementById("title").textContent = DATA.project;
 const surfSummaryBits = HAS_SURFACES
-  ? `, ${fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend)} frontend / ${fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend)} backend / ${fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data)} data surfaces`
+  ? `, ${fmt(SURF_SUMMARY.frontendTotal || SURF_SUMMARY.frontend)} frontend / ${fmt(SURF_SUMMARY.backendTotal || SURF_SUMMARY.backend)} backend / ${fmt(SURF_SUMMARY.dataTotal || SURF_SUMMARY.data)} data / ${fmt(SURF_SUMMARY.infraTotal || 0)} infra`
   : "";
 document.getElementById("lede").textContent =
   `${plural(N, "module")}, ${dependencies(EDGES.length)}, ${plural(DATA.violations.length, "boundary violation")}${surfSummaryBits}`;

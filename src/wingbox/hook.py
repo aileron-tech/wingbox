@@ -50,8 +50,11 @@ SOURCE_EXTENSIONS = frozenset({
     ".c", ".cc", ".cjs", ".cpp", ".cs", ".cts", ".cxx", ".dart", ".go", ".h", ".hh", ".hpp", ".hxx", ".inc",
     ".inl", ".ipp", ".java", ".js", ".jsx", ".lpr", ".mjs", ".mts", ".pas", ".php", ".pp", ".py", ".rake",
     ".rb", ".rs", ".ts", ".tsx", ".vue",
+    ".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".sql", ".tf", ".dockerfile",
 })
 PROJECT_MANIFESTS = (
+    "Dockerfile", "compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml",
+    "Chart.yaml", "kustomization.yaml", "kustomization.yml", "Kustomization",
     "pyproject.toml", "setup.py", "package.json", "tsconfig.json", "Cargo.toml", "go.mod", "pom.xml",
     "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "pubspec.yaml",
 )

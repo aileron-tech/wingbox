@@ -132,7 +132,7 @@ class FilesNotReadTest(_Gate):
             lines[-1])
 
     def test_files_the_parts_do_not_count_as_source_change_nothing(self) -> None:
-        """/* REQ-BCOV-022: a shell script, a Dockerfile, a view template and a file of an unparsed language in a test folder or in an ignored folder are not source files of a part: they are not counted as not read, and the gate passes as before. */"""
+        """/* REQ-BCOV-022: Shell and Dockerfile are indexed without an application layer. Templates and ignored test files do not change the checked part. */"""
         files = dict(LAYERED)
         files.update({
             "deploy.sh": "#!/bin/sh\necho deploy\n", "Dockerfile": "FROM scratch\n",
@@ -143,7 +143,9 @@ class FilesNotReadTest(_Gate):
         self.assertNotIn("arch-not-parsed", self.graph(root))
         status, lines = self.strict(root)
         self.assertEqual(0, status, lines)
-        self.assertEqual(PASS_14, lines[-1])
+        self.assertEqual(
+            "(boundaries-result :status pass :checked 14 :not-checked 0 :violations 0 :known 0 :no-layer 2)",
+            lines[-1])
 
 
 class StaleFactsTest(_Gate):

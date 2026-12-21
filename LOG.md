@@ -1,5 +1,47 @@
 # Completion Log
 
+## 2026-12-21 - Trace operational dependencies (v0.32.0)
+
+The builder follows literal script imports, database references and local
+infrastructure dependencies. The map and surfaces command show infrastructure
+separately. SQL remains on Data Access. Docker base image and query-in-loop
+findings are advisory. A loop needs a runtime count to establish an N+1 problem.
+
+Only referenced JSON files enter the graph. The quality gate checks local field
+access against inferred types. A warm build retains loads so watch can clear
+stale warnings when only a data file changes. Dynamic paths and ambiguous names
+stay unresolved.
+
+Tests exercise build, impact, saved audit JSON, the surface model, gate and
+incremental watch. Checked the map at 390, 887 and 1440 px, including Compose
+and Kubernetes resources with the same name. The adapter tests include a
+workspace without optional parsers. Batch remains the unsupported-language
+fixture now that Shell has a parser.
+
+## 2026-12-21 - Verify Wingbox 0.31.0
+
+- 6.1. The tests, docs and quality gate passed on b9652c6. The release tag
+  points to that commit. python3 tools/verify_release.py 0.31.0 --strict-optional
+  passed all eight checks. The pipx upgrade and clean HTTP install reported
+  0.31.0. Downloaded the GitHub assets and verified SHA256SUMS against both
+  PyPI packages. The Desktop download returned HTTP 200. The Homebrew bump
+  and publish-mcp workflows passed.
+- 6.2. Checked the five impact examples in README against two local repositories.
+  The diff listed both files and identified each consumer. The distribution
+  descriptions still apply. No new language or assistant in 0.31.0.
+  python3 tools/sync_plugin.py --check passed with the release pin.
+- 6.3. The MCP registry reports 0.31.0 active. No change to tools, transport
+  or installation commands, so directory resubmissions do not apply.
+- 6.4. The action passed 283 local tests and its main workflow on three systems.
+  The Marketplace and v1 point to 1.9.1. The site pull request check reported
+  PASS with Wingbox 0.31.0. The older example run exceeded the GitHub retry
+  window. Both GitLab templates use 0.31.0. A live GitLab job remains unverified
+  because the test project could not be identified.
+- 6.5. Deployed the site from 241f653. Verified the live home, release and pull
+  request pages at 390 and 1440 px, including all three copy buttons. No page
+  overflowed. Benchmark results did not change. The company site still cites
+  an earlier Quality Gates version in its metadata.
+
 ## 2026-12-21 - Recover source imports and bound comment scanning
 
 A project rule could pass when a TypeScript import referred to an existing
