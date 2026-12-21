@@ -1,5 +1,16 @@
 # Completion Log
 
+## 2026-12-21 - Archive releases and retire the skill manuals
+
+Moved release notes into docs/releases. The index covers older GitHub releases.
+The v0.29.0 entry uses the tagged changelog. The next three entries use the
+published release text. README links to the index.
+
+The skill now ships as SKILL.md. The wheel, Docker build, plugin sync and install
+no longer require the three obsolete manuals. Upgrades of stamped installations
+remove only matching copies. Local edits and unrelated files stay in place.
+Verified the release links and ran 69 installation, plugin, CLI and release tests.
+
 ## 2026-12-21 - Share impact data between agents and reviewers (v0.31.0)
 
 Added impact-audit and impact-report so a reviewer can explore the same dependency paths

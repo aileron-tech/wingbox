@@ -12,13 +12,13 @@ this file applies to you.
   `scripts/` unchanged as `wingbox/_scripts`.
 - Layout: `scripts/build_code_graph.py` (builder), `scripts/code_graph_search.py`
   (queries), `scripts/build_infra_topology.py`, `scripts/lang/` (parsers),
-  `tests/`, `references/`, `docs/`. `src/wingbox/install.py`, `hook.py` and
+  `tests/`, `docs/`. `src/wingbox/install.py`, `hook.py` and
   `update.py` are `wingbox install`/`uninstall`, the Claude Code search hook
   and `wingbox update`; `mcp_server.py` is `wingbox mcp`, the local stdio MCP
   server; `overview.py` and `map_page.py` write `REPORT.md` and `map.html`.
   `add.py` is `wingbox add`, kept for scripts written for 0.12: it adds
   nothing and says so.
-  The wheel bundles `SKILL.md` and `references/` as `wingbox/_skill`, the
+  The wheel bundles `SKILL.md` as `wingbox/_skill`, the
   skill that `wingbox install` copies.
 - Plugins: `plugins/wingbox` is the folder Claude Code and Codex install
   (manifests with the pinned `uvx` commands, a copy of the skill);
@@ -94,7 +94,7 @@ this file applies to you.
   for C#, Java, Go, Ruby, PHP and Dart, the extras: its own and `all`).
   No file of `src/` or `scripts/` imports a module that opens a network
   connection (REQ-SEC-001): nothing in Wingbox downloads anything.
-- After a change to `SKILL.md`, `references/` or the version, run
+- After a change to `SKILL.md` or the version, run
   `python3 tools/sync_plugin.py`: a test keeps the plugin's copy of the skill
   byte for byte identical, and `--check` exits 1 while anything is stale. The
   Claude Code manifest pins the commit of the newest `vX.Y.Z` tag in every
@@ -121,11 +121,12 @@ Follow these steps in order when the maintainer asks for a release.
    Set `version` in `pyproject.toml`, rename `## Unreleased` in `CHANGELOG.md`
    to `## X.Y.Z - YYYY-MM-DD` (one heading per version), add the entry to
    `LOG.md`, bump `WINGBOX_VERSION` in `.github/workflows/map-request.yml`,
-   run `python3 tools/sync_plugin.py`; pull request, squash merge.
+   write `docs/releases/RELEASE_NOTES_vX.Y.Z.md`, link it in `docs/releases/README.md`,
+   run `python3 tools/sync_plugin.py`, then open a pull request and squash merge.
 2. Create the GitHub release; the tag equals the version in `pyproject.toml`:
 
    ```bash
-   gh release create vX.Y.Z --target main --title "Wingbox X.Y.Z" -F notes.md
+   gh release create vX.Y.Z --target main --title "Wingbox X.Y.Z" -F docs/releases/RELEASE_NOTES_vX.Y.Z.md
    ```
 
    Then run `python3 tools/sync_plugin.py` again so the manifest pins the new
@@ -138,7 +139,7 @@ Follow these steps in order when the maintainer asks for a release.
 
 4. Check the archives before the upload. `tar -tzf` on the sdist and
    `unzip -l` on the wheel list only `src/`, `scripts/`, `SKILL.md`,
-   `references/`, `README.md`, `LICENSE`, `CHANGELOG.md`, `pyproject.toml`
+   `README.md`, `LICENSE`, `CHANGELOG.md`, `pyproject.toml`
    and the package metadata.
 5. Upload both files. A version is uploaded to PyPI once and for good; a
    mistake is corrected by the next version.

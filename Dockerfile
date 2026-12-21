@@ -35,7 +35,6 @@ RUN apt-get update \
     && chown wingbox:wingbox /repo /out
 
 COPY pyproject.toml README.md LICENSE SKILL.md /src/
-COPY references /src/references
 COPY src /src/src
 COPY scripts /src/scripts
 RUN pip install --no-cache-dir /src && rm -rf /src

@@ -214,7 +214,7 @@ def scripts_directory(package_dir: str) -> str:
 
 
 def skill_directory(package_dir: str) -> str:
-    """Directory of the packaged skill (SKILL.md, references/): inside the package, or the checkout root."""
+    """Directory of the packaged skill (SKILL.md): inside the package, or the checkout root."""
     bundled = os.path.join(package_dir, "_skill")
     if os.path.isdir(bundled):
         return bundled
@@ -222,17 +222,10 @@ def skill_directory(package_dir: str) -> str:
 
 
 def read_skill_files(directory: str) -> dict[str, bytes]:
-    """SKILL.md and references/*.md, keyed by their path inside the skill folder."""
-    files: dict[str, bytes] = {}
-    names = ["SKILL.md"] + sorted(
-        "references/" + name
-        for name in os.listdir(os.path.join(directory, "references"))
-        if name.endswith(".md")
-    )
-    for name in names:
-        with open(os.path.join(directory, name), "rb") as handle:
-            files[name] = handle.read()
-    return files
+    """Read the standalone skill from the checkout or installed wheel."""
+    with open(os.path.join(directory, "SKILL.md"), "rb") as handle:
+        return {"SKILL.md": handle.read()}
+
 
 
 def global_hook_program(argv0: str, python: str) -> tuple[str, ...]:

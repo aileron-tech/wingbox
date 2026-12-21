@@ -19,9 +19,9 @@ Single offline, read-only command running **7 graph-native verification families
 ### 8 CI & Machine Output Formats + Platform Integrations (`ci/`)
 
 - **8 formats:** `--format json|sexp|human|github|gitlab|azure|sarif|markdown` with deterministic 32-character SHA-256 fingerprints, `--out PATH`, and exit codes `0` (clean/warning-only), `1` (`--strict` failure), `2` (invalid arguments), `3` (missing graph or unreadable coverage artifact).
-- **GitHub Actions / Marketplace:** [`aileron-tech/wingbox-action`](https://github.com/aileron-tech/wingbox-action) and [`ci/github-action/action.yml`](ci/github-action/action.yml) (`::warning`/`::error` annotations, sticky PR comment, SARIF 2.1.0 upload).
-- **GitLab CI:** [`ci/gitlab/wingbox-quality-gate.yml`](ci/gitlab/wingbox-quality-gate.yml) emitting native `gl-code-quality-report.json` for monorepo-root and per-service pipelines.
-- **Azure DevOps:** [`ci/azure-devops/vss-extension.json`](ci/azure-devops/vss-extension.json) (`WingboxQualityGate@0`, `##vso[task.logissue ...]`, offline `.vsix` packaging for air-gapped enterprise and avionics self-hosted build agents).
+- **GitHub Actions / Marketplace:** [`aileron-tech/wingbox-action`](https://github.com/aileron-tech/wingbox-action) and [`ci/github-action/action.yml`](../../ci/github-action/action.yml) (`::warning`/`::error` annotations, sticky PR comment, SARIF 2.1.0 upload).
+- **GitLab CI:** [`ci/gitlab/wingbox-quality-gate.yml`](../../ci/gitlab/wingbox-quality-gate.yml) emitting native `gl-code-quality-report.json` for monorepo-root and per-service pipelines.
+- **Azure DevOps:** [`ci/azure-devops/vss-extension.json`](../../ci/azure-devops/vss-extension.json) (`WingboxQualityGate@0`, `##vso[task.logissue ...]`, offline `.vsix` packaging for air-gapped enterprise and avionics self-hosted build agents).
 - **MCP:** read-only `quality_gate` tool added to `wingbox mcp` (15 MCP tools total).
 
 ### Fast BM25 + Trigram / Jaro-Winkler Fuzzy Search (`scripts/fuzzy_bm25.py`)

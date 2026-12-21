@@ -60,7 +60,7 @@ class SkillTextTest(unittest.TestCase):
         assert (cls.root / ".wingbox" / "index.sexp").is_file(), built
 
     def test_the_examples_of_the_skill_run_the_command_not_scripts_it_does_not_hold(self) -> None:
-        """/* REQ-DOC-010: an installed skill holds SKILL.md and references/ and no script, so every example of SKILL.md is written as `wingbox <command>`: no line of a shell block runs `python3` on a script or names SKILL_ROOT or TARGET_ROOT, the script paths stand only in the section "Scripts", which says that they are in a clone of the repository, and every `wingbox <name>` of a shell block is a command the program knows (the commands of its help and the query commands it lists for an unknown one). */"""
+        """/* REQ-DOC-010: an installed skill holds only SKILL.md, so every example of SKILL.md is written as `wingbox <command>`: no line of a shell block runs `python3` on a script or names SKILL_ROOT or TARGET_ROOT, the script paths stand only in the section "Scripts", which says that they are in a clone of the repository, and every `wingbox <name>` of a shell block is a command the program knows (the commands of its help and the query commands it lists for an unknown one). */"""
         text = SKILL.read_text(encoding="utf-8")
         lines = _shell_lines(text)
         self.assertTrue(lines)
@@ -85,7 +85,7 @@ class SkillTextTest(unittest.TestCase):
         self.assertEqual(set(), {name for name in used if not name.startswith("-")} - known)
 
     def test_the_graph_file_names_modules_by_short_id_and_the_documents_say_so(self) -> None:
-        """/* REQ-DOC-011: .wingbox/index.sexp maps every module path to a short ID once, in its `(paths ...)` form, and its facts name modules by those IDs, so a text search of the file for a path finds no fact; SKILL.md therefore gives no `rg` line over the graph file for a module, and its lookups work: `module <id> --lines` prints the import with both paths and its line, `rdeps` names the importer, `search <fact> --lines` prints the stored fact with short IDs, and `module <short id>` names the module of one; references/sexp-notation.md states the mapping. */"""
+        """/* REQ-DOC-011: .wingbox/index.sexp maps every module path to a short ID once, in its `(paths ...)` form, and its facts name modules by those IDs, so a text search of the file for a path finds no fact; SKILL.md therefore gives no `rg` line over the graph file for a module, and its lookups work: `module <id> --lines` prints the import with both paths and its line, `rdeps` names the importer, `search <fact> --lines` prints the stored fact with short IDs, and `module <short id>` names the module of one; SKILL.md states the mapping. */"""
         graph = (self.root / ".wingbox" / "index.sexp").read_text(encoding="utf-8")
         facts = [line for line in graph.splitlines() if line.startswith("(imports ")]
         self.assertEqual(1, len(facts), facts)
@@ -108,9 +108,8 @@ class SkillTextTest(unittest.TestCase):
         self.assertIn("(node shop/pricing ", _wingbox(["module", target], self.root))
         self.assertIn('(match shop/checkout.py 5 "    return total(items)")', _wingbox(["grep", "return total"], self.root))
 
-        notation = (REPO / "references" / "sexp-notation.md").read_text(encoding="utf-8")
-        raw = notation[notation.index("## Raw Graph Facts"):].split("\n## ")[0]
-        self.assertIn("short IDs, not paths", raw)
+        raw = text[text.index("## Quick Reference"):].split("\n## ", 1)[0]
+        self.assertIn("maps the paths to those IDs", raw)
         self.assertIn("(paths", raw)
 
 

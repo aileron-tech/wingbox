@@ -68,6 +68,25 @@ class GlobalInstallTest(InstallTestCase):
         (self.home / ".claude").mkdir()
         (self.home / ".codex").mkdir()
 
+    def test_cleanup_of_previous_skill_files(self) -> None:
+        """/* REQ-INSTALL-053: an upgrade removes only unmodified, previously shipped files in a stamped skill. */"""
+        import hashlib
+        self.run_command("install")
+        folder = self.home / ".claude" / "skills" / "wingbox" / "references"
+        folder.mkdir(exist_ok=True)
+        old = folder / "old.md"
+        old.write_bytes(b"packaged")
+        (folder / "changed.md").write_bytes(b"modified")
+        (folder / "mine.md").write_bytes(b"packaged")
+        digest = hashlib.sha256(b"packaged").hexdigest()
+        with mock.patch.object(install, "RETIRED_FILES", {"old.md": digest, "changed.md": digest}):
+            self.run_command("install", "--dry-run")
+            self.assertTrue(old.exists())
+            self.run_command("install")
+            self.assertFalse(old.exists())
+            self.assertEqual((folder / "changed.md").read_bytes(), b"modified")
+            self.assertEqual((folder / "mine.md").read_bytes(), b"packaged")
+
     def test_global_gitignore_is_opt_in_and_respects_git_configuration(self) -> None:
         """/* REQ-INSTALL-048: install --global-gitignore appends .wingbox/ once to Git's configured global excludes file or its XDG default. Plain install and dry run leave it alone. */"""
         xdg = self.home / "xdg"
@@ -104,7 +123,7 @@ class GlobalInstallTest(InstallTestCase):
 
         skill = self.home / ".claude" / "skills" / "wingbox"
         self.assertEqual(SKILL_FILES["SKILL.md"], (skill / "SKILL.md").read_bytes())
-        self.assertTrue((skill / "references" / "sexp-notation.md").is_file())
+        self.assertFalse((skill / "references").exists())
         self.assertEqual("9.9.9\n", (skill / ".wingbox-version").read_text())
         self.assertTrue((self.home / ".agents" / "skills" / "wingbox" / "SKILL.md").is_file())  # Codex
         for block_file in (self.home / ".claude" / "CLAUDE.md", self.home / ".codex" / "AGENTS.md"):
@@ -395,16 +414,16 @@ class InstallOutputTest(InstallTestCase):
 
 
 class PackagedSkillTest(unittest.TestCase):
-    def test_the_packaged_skill_holds_skill_md_references_and_the_slash_command(self) -> None:
-        """/* REQ-INSTALL-015: the skill that install copies must be SKILL.md named wingbox with its references, and SKILL.md must describe `/wingbox` with no argument, with a file and with a command. */"""
-        self.assertEqual({"SKILL.md", "references/code-mode.md", "references/scheme-queries.md", "references/sexp-notation.md"}, set(SKILL_FILES))
+    def test_the_packaged_skill_holds_skill_md_and_the_slash_command(self) -> None:
+        """/* REQ-INSTALL-015: the skill that install copies must be SKILL.md named wingbox without extra files, and SKILL.md must describe `/wingbox` with no argument, with a file and with a command. */"""
+        self.assertEqual({"SKILL.md"}, set(SKILL_FILES))
         text = SKILL_FILES["SKILL.md"].decode()
         self.assertIn("name: wingbox", text)
         for usage in ("/wingbox`", "/wingbox <file>", "/wingbox <command>"):
             self.assertIn(usage, text)
         pyproject = (REPO / "pyproject.toml").read_text()
         self.assertIn('"SKILL.md" = "wingbox/_skill/SKILL.md"', pyproject)
-        self.assertIn('"references" = "wingbox/_skill/references"', pyproject)
+        self.assertNotIn("wingbox/_skill/references", pyproject)
 
 
 if __name__ == "__main__":

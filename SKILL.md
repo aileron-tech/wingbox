@@ -94,8 +94,7 @@ Each of these prints facts as text; add `--sexp` for S-expressions.
 ## Scripts
 
 Every example in this file is written as `wingbox <command>`. An installed
-skill (from `wingbox install` or a plugin) holds this file and `references/`,
-and no script. The scripts behind the command are in a clone of the Wingbox
+skill (from `wingbox install` or a plugin) holds only this file. The scripts behind the command are in a clone of the Wingbox
 repository only; there, without the command, run them by path with the same
 arguments: `python3 scripts/code_graph_search.py <command> ...` for a query,
 `python3 scripts/build_code_graph.py --root <project>` for `wingbox build
@@ -266,9 +265,7 @@ the reason it is listed: `depth`, `via` (the relation), `through` (the file it
 is reached through), `basis` (`declared` or `inferred`, present only when the code does not state
 the edge) and `reasons` (the names it takes). A file that is not in
 the graph has `error` in place of `rows`. The rows are complete (each dependent
-once, the list not cut, test files included). In Claude Code's Code Mode follow
-[references/code-mode.md](references/code-mode.md): one call in one block of
-code whose value is the answer.
+once, the list not cut, test files included). In Code Mode, return the result of the call from the same block.
 
 ## Quick Reference: Targeted Lookups
 
@@ -309,7 +306,7 @@ so never keep one or pass one on.
 
 ## Output Notation
 
-The default output is S-expressions: fact lines, and for `impact` and `usages` one compact form per answer. See [references/sexp-notation.md](references/sexp-notation.md) for the full format.
+The default output is S-expressions: fact lines, and for `impact` and `usages` one compact form per answer.
 
 Key patterns:
 ```scheme
@@ -339,7 +336,7 @@ Key patterns:
 
 ## Scheme Query Language
 
-Compose queries for complex analysis. See [references/scheme-queries.md](references/scheme-queries.md) for full reference.
+Compose queries for complex analysis.
 
 **Essentials:**
 ```scheme

@@ -3,7 +3,7 @@
 init_facts() builds the facts (what agents read with --sexp); render_text()
 prints the same facts for people. There is no other path to the text.
 
-Forms (see references/sexp-notation.md):
+Forms:
 
   (arch-part <part> :level <c4 level> :kind <kind> :files <n> :style <style> :state <state>
              :origin detected|config|declared [:score <s> :coverage <c>] [:name <style name>] [:source <citation>])
