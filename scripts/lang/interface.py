@@ -199,6 +199,8 @@ class FileResult:
     # ascending order. An import no single statement states (a type of the same package, a literal found in a
     # call that builds the name) has no entry: the graph never invents a line.
     import_lines: dict[str, list[int]] = field(default_factory=dict)
+    # Literal JSON paths relative to the build root, with the consumer's source lines.
+    json_loads: dict[str, list[int]] = field(default_factory=dict)
     # sha256 of the text the parser read: decoded, without a byte order mark, every line ending "\n". Set
     # where the file is read (build_code_graph.parse_file); "" for a result made another way.
     text_hash: str = ""

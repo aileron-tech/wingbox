@@ -724,11 +724,9 @@ wingbox coverage gaps app/calc.py::add --from lcov.info # single-symbol coverage
   `--strict` gate breach), `2` on invalid arguments or unreadable coverage
   report, `3` on missing graph.
 
-#### 3-Surface Tracking (`wingbox surfaces`)
+#### Architectural surfaces (`wingbox surfaces`)
 
-Version 0.21.0 adds deterministic pure-static 3-Surface Tracking across
-TypeScript/JavaScript, Python, Go, Rust, SQL, Prisma, and OpenAPI (with
-per-service microservice scoping):
+Wingbox groups static references by service and surface.
 
 1. **Backend API Surface (`backend-api`):** Express, Fastify, Hono, Next.js
    App/Pages Router, FastAPI, Flask, Django, Go `net/http`/`gin`/`chi`/`echo`,
@@ -739,6 +737,31 @@ per-service microservice scoping):
 3. **Data Access Surface (`data-access`):** SQL migrations, Prisma, SQLAlchemy,
    GORM, Diesel, Drizzle/TypeORM, SQL/ORM query table references, and filesystem
    I/O.
+4. **Infrastructure (`infra`)** includes Dockerfile stages, Compose services and builds,
+   Kubernetes manifests, Kustomize resources and patches, Helm charts and templates,
+   and Terraform resources and local modules. The map shows these on a separate plane.
+
+Run `wingbox build .` after upgrading to index Shell and PowerShell imports, SQL definitions
+and references, and infrastructure files. Use `wingbox impact db/schema.sql` to see which
+files reference a table. SQL stays under `surfaces.dataAccess`. The separate
+`surfaces.infra` list contains resource names, local paths and named dependencies.
+
+Only referenced JSON files enter the graph. Wingbox follows local JavaScript and
+TypeScript default imports, `require`, `JSON.parse(fs.readFileSync(...))` and Python
+`json.load` or `json.loads(Path(...).read_text())`. Module imports resolve from the
+importing file. Plain file reads assume the project root as the working directory.
+`wingbox gate --checks quality` reports a missing field or invalid access on a
+scalar as JSON001 at the consumer line. It infers nested types from the current file
+and skips computed paths and elements of empty or mixed arrays.
+
+The graph follows literal paths and unambiguous resource names. Wingbox does not run
+scripts, render Helm, evaluate Terraform expressions or contact a cluster. Dynamic
+paths, remote modules, custom build contexts and generated names can leave gaps.
+
+`wingbox gate --watch --checks infra,quality` reports untagged and latest Docker
+base images (INFRA005) and possible per-item database calls in loops (PERF003).
+Both warnings give a file and line. Check query counts with representative input
+before treating a loop as an N+1 problem.
 
 ```bash
 wingbox surfaces --diff --json                         # cross-surface drift checks on git diff

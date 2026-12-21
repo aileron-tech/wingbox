@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.33.0 - 2026-12-28
+
+### Changes
+
+- **Local infrastructure and script tracing (`#240`):** `wingbox build`, `wingbox impact`, `wingbox surfaces`, and `map.html` now index static references across Shell (`.sh`, `.bash`, `.zsh`, `.fish`), PowerShell (`.ps1`, `.psm1`), Dockerfile, Docker Compose, Kubernetes manifests, Kustomize, Helm charts, and Terraform (`.tf`). Infrastructure appears on its own `infra` surface separately from `data-access`.
+- **JSON consumer tracking and field validation (`JSON001`):** tracks literal local `.json` imports and file reads in Python, JavaScript, and TypeScript without indexing unrelated data files or exposing values in reports, flagging missing fields and invalid dereferences on scalar values at their use sites, including incremental `wingbox gate --watch` updates.
+- **Operations quality and performance rules (`INFRA005`, `PERF003`):** flags floating Docker base images (`INFRA005`) and per-item SQL queries inside loops (`PERF003`, excluding bulk operations) with file and line locations under `wingbox gate --checks infra,quality` and `--watch`.
+
 ## 0.32.1 - 2026-12-28
 
 ### Changes

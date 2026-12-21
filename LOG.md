@@ -1,5 +1,16 @@
 # Completion Log
 
+## 2026-12-28 - Release 0.33.0
+
+Rebased PR #240 onto post-0.32.1 main while preserving the schema-aware SQL
+language adapter (`scripts/lang/sql/`) introduced in 0.32.1. Added static
+dependency tracing for Shell, PowerShell, Dockerfile, Compose, Kubernetes,
+Kustomize, Helm, Terraform, and literal JSON consumers in Python/JS/TS;
+separated infrastructure surfaces in `wingbox surfaces` and `map.html`; added
+`JSON001` (missing JSON fields / scalar dereferences), `PERF003` (SQL queries
+in loops), and `INFRA005` (floating Docker base images) with incremental
+`--watch` support. Bumped `CACHE_SCHEMA_VERSION` to 11.
+
 ## 2026-12-28 - Release 0.32.1
 
 Added static Nuxt 3/4 component auto-import tracing and unresolved template-tag

@@ -1,8 +1,8 @@
-"""3-Surface Tracking System (`wingbox surfaces` and `wingbox inspect --check surfaces`).
+"""Architectural surfaces (`wingbox surfaces` and `wingbox inspect --check surfaces`).
 
-Extracts and cross-checks three deterministic architectural surfaces across
+Extracts and cross-checks four architectural surfaces across
 TypeScript/JS, Python, Go, Rust, SQL, Prisma, and OpenAPI using pure static
-analysis (stdlib only, zero tree-sitter):
+analysis:
 
 1. Backend API Surface (`backend_api`):
    `(method, normalized_path, file, line, framework)` from Express/Fastify/Hono/
@@ -18,6 +18,9 @@ analysis (stdlib only, zero tree-sitter):
    `(kind, target, file, line)` covering schema/model definitions (SQL
    migrations, Prisma models, SQLAlchemy, GORM, Diesel, Drizzle/TypeORM),
    SQL/ORM query table references, and filesystem I/O.
+
+4. Infrastructure Surface (infra):
+   Docker stages, Compose, Kubernetes, Kustomize, Helm and Terraform resources.
 
 Deterministic cross-surface inspections:
 - `SURF001` (`orphan-frontend-call`): frontend calls `METHOD /path` when the
@@ -44,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import AbstractSet, Any, Callable, Mapping, Optional, Sequence
 
+from . import infra
 from .arch_engine import (
     _git_diff_files,
     _load_code_graph,
@@ -253,6 +257,7 @@ class ServiceSurfaceSummary:
     backend_api: tuple[BackendRoute, ...] = ()
     frontend_api: tuple[FrontendCall, ...] = ()
     data_access: tuple[DataAccessEntry, ...] = ()
+    infra: tuple[infra.InfraEntry, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -260,10 +265,12 @@ class ServiceSurfaceSummary:
                 "backendApi": len(self.backend_api),
                 "frontendApi": len(self.frontend_api),
                 "dataAccess": len(self.data_access),
+                "infra": len(self.infra),
             },
             "backendApi": [r.to_dict() for r in self.backend_api],
             "frontendApi": [c.to_dict() for c in self.frontend_api],
             "dataAccess": [d.to_dict() for d in self.data_access],
+            "infra": [entry.to_dict() for entry in self.infra],
         }
 
 
@@ -273,12 +280,17 @@ class SurfaceInventory:
     frontend_api: tuple[FrontendCall, ...] = ()
     data_access: tuple[DataAccessEntry, ...] = ()
     openapi_servers: tuple[str, ...] = ()
+    infra: tuple[infra.InfraEntry, ...] = ()
 
     def by_service(self) -> dict[str, ServiceSurfaceSummary]:
         b_map: dict[str, list[BackendRoute]] = defaultdict(list)
         f_map: dict[str, list[FrontendCall]] = defaultdict(list)
         d_map: dict[str, list[DataAccessEntry]] = defaultdict(list)
         services: set[str] = set()
+        i_map: dict[str, list[infra.InfraEntry]] = defaultdict(list)
+        for entry in self.infra:
+            i_map[entry.service].append(entry)
+            services.add(entry.service)
         for r in self.backend_api:
             b_map[r.service].append(r)
             services.add(r.service)
@@ -294,6 +306,7 @@ class SurfaceInventory:
                 backend_api=tuple(b_map.get(svc, ())),
                 frontend_api=tuple(f_map.get(svc, ())),
                 data_access=tuple(d_map.get(svc, ())),
+                infra=tuple(i_map.get(svc, ())),
             )
             for svc in sorted(services)
         }
@@ -303,6 +316,7 @@ class SurfaceInventory:
             "backendApi": [r.to_dict() for r in self.backend_api],
             "frontendApi": [c.to_dict() for c in self.frontend_api],
             "dataAccess": [d.to_dict() for d in self.data_access],
+            "infra": [entry.to_dict() for entry in self.infra],
             "openapiServers": list(self.openapi_servers),
         }
 
@@ -2440,6 +2454,7 @@ def extract_surfaces(
         backend_api=tuple(dedup_backend),
         frontend_api=tuple(dedup_frontend),
         data_access=tuple(dedup_data),
+        infra=tuple(infra.inventory(norm_files, read_text, resolve_service)),
         openapi_servers=tuple(openapi_servers),
     )
     return inventory, capabilities_by_file
@@ -2924,6 +2939,7 @@ def format_surfaces_json(result: SurfacesResult) -> str:
             "backendApi": len(result.inventory.backend_api),
             "frontendApi": len(result.inventory.frontend_api),
             "dataAccess": len(result.inventory.data_access),
+            "infra": len(result.inventory.infra),
             "findings": len(result.findings),
             "orphanFrontendCalls": surf001,
             "contractImpacts": surf002,
@@ -2975,13 +2991,13 @@ def format_surfaces_sexp(result: SurfacesResult) -> str:
         f":services {len(by_svc)} "
         f":backend-api {len(result.inventory.backend_api)} "
         f":frontend-api {len(result.inventory.frontend_api)} "
-        f":data-access {len(result.inventory.data_access)} "
+        f":data-access {len(result.inventory.data_access)} :infra {len(result.inventory.infra)} "
         f":findings {len(result.findings)} :elapsed-ms {result.elapsed_ms})"
     ]
     for svc, s in by_svc.items():
         lines.append(
             f"(surface-service {q(svc)} :backend-api {len(s.backend_api)} "
-            f":frontend-api {len(s.frontend_api)} :data-access {len(s.data_access)})"
+            f":frontend-api {len(s.frontend_api)} :data-access {len(s.data_access)} :infra {len(s.infra)})"
         )
     for r in result.inventory.backend_api:
         lines.append(
@@ -2993,6 +3009,10 @@ def format_surfaces_sexp(result: SurfacesResult) -> str:
             f"(frontend-call {c.method} {q(c.path)} :service {q(c.service)} "
             f":file {q(c.file)} :line {c.line} :client {c.client})"
         )
+    for entry in result.inventory.infra:
+        deps = " ".join(q(dep) for dep in entry.depends_on)
+        lines.append(f"(infra {q(entry.kind)} {q(entry.name)} :file {q(entry.file)} :line {entry.line} "
+                     f":service {q(entry.service)} :depends-on ({deps}))")
     for d in result.inventory.data_access:
         lines.append(
             f"(data-access {d.kind} {q(d.target)} :service {q(d.service)} "
@@ -3011,7 +3031,7 @@ def format_surfaces_human(result: SurfacesResult) -> str:
         f"services={len(by_svc)}, "
         f"backend-api={len(result.inventory.backend_api)}, "
         f"frontend-api={len(result.inventory.frontend_api)}, "
-        f"data-access={len(result.inventory.data_access)}"
+        f"data-access={len(result.inventory.data_access)}, infra={len(result.inventory.infra)}"
     )
     service_lines: list[str] = []
     if len(by_svc) > 1 or (len(by_svc) == 1 and "root" not in by_svc):
@@ -3019,7 +3039,7 @@ def format_surfaces_human(result: SurfacesResult) -> str:
         for svc, s in by_svc.items():
             service_lines.append(
                 f"  - {svc}: backend-api={len(s.backend_api)}, "
-                f"frontend-api={len(s.frontend_api)}, data-access={len(s.data_access)}"
+                f"frontend-api={len(s.frontend_api)}, data-access={len(s.data_access)}, infra={len(s.infra)}"
             )
     if not result.findings:
         scope = ", ".join(result.checked_files) if result.checked_files else "workspace"
