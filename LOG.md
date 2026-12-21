@@ -1,5 +1,26 @@
 # Completion Log
 
+## 2026-12-22 - Pin the plugins to Wingbox 0.31.1
+
+The tag points to bbf8164. The post-tag main job detected the previous
+plugin pin. Running tools/sync_plugin.py updated the four manifests.
+The sync check passed and local discovery ran 1462 tests with two skips.
+
+- 6.1. tools/verify_release.py 0.31.1 passed after PyPI propagated. Both
+  wheels and both source archives matched SHA256SUMS. The extension URL
+  returned 200. The MCP registry was active and docker-ghcr passed.
+  Homebrew run 50926832021 saw a PyPI 404 during propagation. The replacement
+  run is 50927111518. The installed CLI caught four formerly missed imports
+  on Babel 7.28.5 in both the full graph and the file overlay.
+- 6.2. The README and package metadata describe the same commands and
+  languages. The release updates versions and TypeScript behavior.
+- 6.3. No new tool or transport. No directory copy changes apply.
+- 6.4. The default version update is tracked by wingbox-action PR #44.
+  Its first evidence and macOS fixture jobs could not yet resolve the
+  package on PyPI. The downstream example checks await that release.
+- 6.5. The install commands still work. The site still named 0.31.0
+  at release time. No benchmark or marketing copy changed here.
+
 ## 2026-12-21 - Prepare Wingbox 0.31.1
 
 The v0.31.0 tag precedes the TypeScript fixes in #237. Package the fixes
