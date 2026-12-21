@@ -1,5 +1,15 @@
 # Completion Log
 
+## 2026-12-21 - Actionable `wingbox audit` report (v0.29.1)
+
+Inspecting the first real `wingbox audit` report on `aileron-tech/wingbox` showed that raw counts and
+a generic `repo`/`project` title forced readers to look up rule codes and guess what to fix first.
+`audit_collect.py` now extracts `owner/repo` from the Git remote (or `--name`), builds a ranked
+priority queue across churn, blast radius, uncovered symbols and gate findings, and pulls rule
+titles and concrete sample findings from `RULE_CATALOG`. `audit_report.py` renders pure-CSS bars,
+preserves full file paths without mid-word breaks, guards the CI section when no test files exist,
+and adds copy-ready next commands. `write_named_map` passes the real project name into `map.html`.
+
 ## 2026-12-20 - `wingbox audit` and the Docker image for read-only evaluation (v0.29.0)
 
 An evaluation of a repository on a machine without network needs a report that a CTO can open from a
