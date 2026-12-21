@@ -2,8 +2,7 @@
 """Keep plugins/wingbox and plugins/wingbox-skill in step with the repository.
 
 The plugin folder is what Claude Code and Codex install, and nothing outside
-it reaches the user, so it holds a copy of the skill (SKILL.md and
-references/) and of LICENSE, the version in both manifests, and in the Claude Code manifest the
+it reaches the user, so it holds a copy of the skill (SKILL.md) and of LICENSE, the version in both manifests, and in the Claude Code manifest the
 pinned `uvx --from git+https://github.com/aileron-tech/wingbox@<commit>` of every hook and of the MCP
 server (a literal in each command: the plugin directory reads the pin from it).
 The plugin follows the latest release: the version and commit of the newest `vX.Y.Z` tag that is an ancestor of HEAD
@@ -18,7 +17,7 @@ metadata is versioned independently so a connection change does not require a CL
     python3 tools/sync_plugin.py           rewrite what is stale
     python3 tools/sync_plugin.py --check   list what is stale, exit 1 if anything is
 
-Run it after a change to SKILL.md, references/ or the version.
+Run it after a change to SKILL.md or the version.
 """
 from __future__ import annotations
 
@@ -104,9 +103,8 @@ def latest_release(repo: Path) -> tuple[str, str]:
 
 
 def skill_sources(repo: Path) -> list[Path]:
-    """SKILL.md and every file of references/, relative to the repository."""
-    references = sorted(p.relative_to(repo) for p in (repo / "references").rglob("*") if p.is_file())
-    return [Path("SKILL.md")] + references
+    """Files shipped with the standalone skill."""
+    return [Path("SKILL.md")]
 
 
 def with_release(manifest_text: str, version: str, commit: str) -> bytes:

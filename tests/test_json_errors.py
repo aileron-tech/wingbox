@@ -109,7 +109,7 @@ class JsonErrorsTest(unittest.TestCase):
         self.assertEqual(["error", "usages"], list(fact_json.with_error({"usages": {"symbol": "x", "error": "no-match", "suggestions": []}}, None)))
 
 
-RECIPES = REPO / "references" / "code-mode.md"
+SKILL = REPO / "SKILL.md"
 
 
 class CodeModeRecipesTest(unittest.TestCase):
@@ -145,22 +145,11 @@ class CodeModeRecipesTest(unittest.TestCase):
         return document
 
     def test_every_call_of_the_recipes_answers_with_the_keys_the_recipes_read(self) -> None:
-        """/* REQ-INSTALL-046: references/code-mode.md, the text for Claude Code's Code Mode, gives for each question an instruction first (what one call returns and that the value of the block is the answer) and a short example whose last expression is that value (no example ends with an assignment); for `impact` it states the three facts of the answer: each dependent once and never the file itself, the list not cut, read from every source file of the graph with test files included. Every command the text calls (`impact` for several files, `usages`, `quick`, `diff_functions`, `boundaries`) answers on a real project with the keys the text reads, the item a `diff-fn` fact names is accepted by `usages`, and the test files of the change come out of the text's own pattern. The skill and the always-on block point to the file and say the same in one line, and the full local plugin copy is the same text; the hosted directory bundle uses its separate MCP workflow rather than local CLI recipes. */"""
-        text = RECIPES.read_text(encoding="utf-8")
+        """/* REQ-INSTALL-046: the standalone skill and installed block describe multi-file impact. Verify impact, usages, quick, diff_functions and boundaries against actual CLI answers. */"""
         import re
-        self.assertIn("Make the call in one block of code and let the value of that block be the answer", text)
-        for fact in ("Each dependent is listed once, never the file itself, and the list\nis not cut.",
-                     "read from the import statements and uses of every source file of the graph, test files\nincluded",
-                     "`graph.stale` is 0 when none changed since the\ngraph was built"):
-            self.assertIn(fact, text)
-        self.assertIn("const answer = (await $`wingbox impact ${files} 2 --json`.nothrow()).json();", text)
-        blocks = re.findall(r"```javascript\n(.*?)```", text, re.S)
-        self.assertEqual(5, len(blocks))
-        for block in blocks:
-            last = block.strip().splitlines()[-1]
-            self.assertNotRegex(last, r"^\s*(const|let|var)\s", block)       # the block's value is its last expression
-        self.assertEqual({"impact", "usages", "quick", "diff_functions", "boundaries"},
-                         set(re.findall(r"`wingbox ([a-z_]+)[ `]", text)) & {"impact", "usages", "quick", "diff_functions", "boundaries"})
+        text = SKILL.read_text(encoding="utf-8")
+        self.assertIn("once, the list not cut, test files included", text)
+        self.assertNotIn("references/", text)
         impact = self.answer("impact", "app/pricing.py", "app/cart.py", "2")
         self.assertEqual({"built", "files", "stale"}, set(impact["graph"]))
         self.assertEqual(0, impact["graph"]["stale"])
@@ -175,22 +164,21 @@ class CodeModeRecipesTest(unittest.TestCase):
         self.assertIn("app/pricing.py", {fact.get("file") for fact in found})
         changed = [fact["args"][0] for fact in self.answer("diff_functions", "HEAD")["facts"] if fact["fact"] == "diff-fn"]
         self.assertEqual(["app/pricing::price"], changed)
-        pattern = re.search(r"if \(/(.+)/\.test\(row\.file\)\)", text).group(1)
+        pattern = r"(^|/)tests?/"
         tests = {row["file"] for item in changed for row in self.answer("usages", item)["usages"]["rows"] if re.search(pattern, row["file"])}
         self.assertEqual({"tests/test_pricing.py"}, tests)
         rules = self.answer("boundaries")["facts"]
         self.assertTrue(all("fact" in fact for fact in rules))
         self.assertIn("boundaries-not-checked", {fact["fact"] for fact in rules})
-        self.assertIn("references/code-mode.md", (REPO / "SKILL.md").read_text(encoding="utf-8"))
         from wingbox import install
         block = install.ALWAYS_ON_BLOCK
-        self.assertIn("references/code-mode.md", block)
+        self.assertNotIn("references/", block)
         self.assertIn("Make the call in one block and let its value be the map from each file to its rows' files.", block)
         self.assertIn("listed once, the list not cut, test files included", block)
-        local = REPO / "plugins/wingbox/skills/wingbox/references/code-mode.md"
+        local = REPO / "plugins/wingbox/skills/wingbox/SKILL.md"
         self.assertEqual(text, local.read_text(encoding="utf-8"))
         hosted = REPO / "plugins/wingbox-skill/skills/wingbox"
-        self.assertFalse((hosted / "references/code-mode.md").exists())
+        self.assertFalse((hosted / "references").exists())
         self.assertIn("Use the declared Wingbox MCP tools", (hosted / "SKILL.md").read_text(encoding="utf-8"))
 
     def test_the_rows_of_an_impact_answer_hold_each_dependent_once_and_never_the_file(self) -> None:

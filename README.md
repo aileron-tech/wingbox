@@ -44,7 +44,7 @@
 >
 > **Skill only:** `npx skills add aileron-tech/wingbox` | [skills.sh](https://skills.sh)
 >
-> **Release notes (v0.23.0):** [Release Notes](https://github.com/aileron-tech/wingbox/blob/main/RELEASE_NOTES_v0.23.0.md) · [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md) · **What is next:** [Roadmap](https://github.com/aileron-tech/wingbox/blob/main/ROADMAP.md) · **Research preprint:** [Zenodo](https://zenodo.org/records/25050530)
+> [Release notes](https://github.com/aileron-tech/wingbox/tree/main/docs/releases) · [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md) · **What is next:** [Roadmap](https://github.com/aileron-tech/wingbox/blob/main/ROADMAP.md) · **Research preprint:** [Zenodo](https://zenodo.org/records/25050530)
 >
 > **Note:** Wingbox was formerly published as `codespaces`. The skill, the
 > scripts and the generated files were renamed on 2026-11-15; see the
@@ -458,7 +458,7 @@ codex plugin add wingbox@aileron-tech
 The Codex plugin runs `wingbox` from your `PATH`, so install the command first
 with `pipx install wingbox`. Codex lists the skill as `wingbox:wingbox`.
 
-The plugin folder holds a copy of `SKILL.md` and `references/`, and the
+The plugin folder holds a copy of `SKILL.md`, and the
 version of `pyproject.toml`; `python3 tools/sync_plugin.py` refreshes them and
 the tests fail while they differ.
 
@@ -2540,11 +2540,9 @@ story: [wingbox.dev/story](https://wingbox.dev/story).
 
 - Website: [wingbox.dev](https://wingbox.dev)
 - Research preprint: [Zenodo record 25050530](https://zenodo.org/records/25050530)
-- [Release notes (v0.23.0)](https://github.com/aileron-tech/wingbox/blob/main/RELEASE_NOTES_v0.23.0.md)
+- [Release notes](https://github.com/aileron-tech/wingbox/tree/main/docs/releases)
 - CI/CD integrations: [GitHub Action](https://github.com/aileron-tech/wingbox/tree/main/ci/github-action) ([`aileron-tech/wingbox-action`](https://github.com/aileron-tech/wingbox-action)), [GitLab CI](https://github.com/aileron-tech/wingbox/tree/main/ci/gitlab), [Azure DevOps Extension](https://github.com/aileron-tech/wingbox/tree/main/ci/azure-devops)
 - [Skill workflow and complete command reference](https://github.com/aileron-tech/wingbox/blob/main/SKILL.md)
-- [S-expression map format](https://github.com/aileron-tech/wingbox/blob/main/references/sexp-notation.md)
-- [Composable query language](https://github.com/aileron-tech/wingbox/blob/main/references/scheme-queries.md)
 - Benchmarks: [impact](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/impact/README.md), [find usages](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/usages/README.md), [comparison with other tools](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/graphify/README.md), [C and C++ includes](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/cpp/README.md), [colliding Python names](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/collisions/README.md), with charts on [wingbox.dev/benchmarks](https://wingbox.dev/benchmarks)
 - [Assurance material](https://github.com/aileron-tech/wingbox/blob/main/docs/assurance/README.md): the requirements with the test that verifies each, the verification plan, the known limits per language, and which wrong answer could hide a defect
 - [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md)

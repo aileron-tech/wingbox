@@ -25,7 +25,7 @@ sys.modules["sync_plugin"] = _sync
 _spec.loader.exec_module(_sync)
 PLUGIN_VERSION = _sync.latest_release(REPO)[0]
 PIN = re.compile(r"git\+https://github\.com/aileron-tech/wingbox@([0-9a-f]{40})")
-SKILL_SOURCES = ["SKILL.md"] + sorted(f"references/{p.name}" for p in (REPO / "references").iterdir() if p.is_file())
+SKILL_SOURCES = ["SKILL.md"]
 
 
 def load(path: Path) -> dict:
@@ -143,7 +143,7 @@ class CodexPluginTest(unittest.TestCase):
 
 class SkillCopyTest(unittest.TestCase):
     def test_copy_is_identical(self) -> None:
-        """/* REQ-PLUGIN-003: the plugin's skill must be byte for byte SKILL.md and references/ of the repository, and its LICENSE the repository's; `tools/sync_plugin.py --check` must pass on the repository. */"""
+        """/* REQ-PLUGIN-003: the plugin's skill must be byte for byte SKILL.md of the repository, and its LICENSE the repository's; `tools/sync_plugin.py --check` must pass on the repository. */"""
         skill = PLUGIN / "skills" / "wingbox"
         copied = sorted(p.relative_to(skill).as_posix() for p in skill.rglob("*") if p.is_file())
         self.assertEqual(copied, sorted(SKILL_SOURCES))
@@ -162,7 +162,7 @@ class SkillCopyTest(unittest.TestCase):
             for name in ("SKILL.md", "LICENSE", "pyproject.toml"):
                 (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / name, copy / name)
-            for folder in ("references", "plugins", "tools", "docs"):
+            for folder in ("plugins", "tools", "docs"):
                 shutil.copytree(REPO / folder, copy / folder)
             (copy / "SKILL.md").write_text((REPO / "SKILL.md").read_text(encoding="utf-8") + "\nNew line.\n", encoding="utf-8")
             pyproject = (copy / "pyproject.toml").read_text(encoding="utf-8")
@@ -194,7 +194,7 @@ class NoGitTest(unittest.TestCase):
             copy.mkdir()
             for name in ("pyproject.toml", "SKILL.md", "LICENSE"):
                 shutil.copy(REPO / name, copy / name)
-            for folder in ("references", "plugins", "tools", "docs"):
+            for folder in ("plugins", "tools", "docs"):
                 shutil.copytree(REPO / folder, copy / folder)
             env = {k: v for k, v in os.environ.items() if k != "WINGBOX_RELEASE"}
             env["GIT_CEILING_DIRECTORIES"] = tmp
@@ -310,7 +310,7 @@ class SkillBundleTest(unittest.TestCase):
             for name in ("SKILL.md", "LICENSE", "pyproject.toml"):
                 (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / name, copy / name)
-            for folder in ("references", "plugins", "tools", "docs"):
+            for folder in ("plugins", "tools", "docs"):
                 shutil.copytree(REPO / folder, copy / folder)
             for name in ("SKILL.md", "docs/store/hosted-SKILL.md"):
                 path = copy / name
@@ -330,11 +330,11 @@ class SkillBundleTest(unittest.TestCase):
                 self.assertEqual(load(plugin / ".claude-plugin/plugin.json")["version"], "9.8.7")
 
     def test_the_bundle_leaves_out_local_references(self) -> None:
-        """/* REQ-PLUGIN-020: hosted synchronization copies only its dedicated workflow; local CLI references and scripts remain exclusively in the full local package. */"""
+        """/* REQ-PLUGIN-020: hosted synchronization copies only its dedicated workflow; neither skill bundles auxiliary manuals. */"""
         skill = SKILL_BUNDLE / "skills/wingbox"
         self.assertEqual([p.relative_to(skill).as_posix() for p in skill.rglob("*") if p.is_file()], ["SKILL.md"])
         self.assertEqual((PLUGIN / "skills/wingbox/SKILL.md").read_bytes(), (REPO / "SKILL.md").read_bytes())
-        self.assertEqual((PLUGIN / "skills/wingbox/references/commands.md").exists(), (REPO / "references/commands.md").exists())
+        self.assertFalse((PLUGIN / "skills/wingbox/references").exists())
 
     def test_the_skill_says_what_to_do_without_the_program(self) -> None:
         """/* REQ-PLUGIN-021: SKILL.md must say what to do when the `wingbox` program is missing and the skill has no scripts (a skill installed from a plugin directory): tell the user, install it with `pipx install wingbox` or `uv tool install wingbox`, naming the package only (no index address, no git source), then build the graph with `wingbox build .`, which writes only `.wingbox/`, and leave `wingbox install` to the user. */"""

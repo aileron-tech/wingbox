@@ -7,7 +7,7 @@ Install writes your assistant settings. Select Global Git ignore or pass --globa
 add .wingbox/ to Git's global excludes file. To set up a repository run `wingbox init` (it writes .wingbox/ and updates
 the project's .gitignore). Install shows a list of items with a checkbox each, grouped by assistant:
 
-- skill: the skill (SKILL.md and references/, stamped with the version) in the assistant's skill folder,
+- skill: the skill (SKILL.md, stamped with the version) in the assistant's skill folder,
   so `/wingbox` exists there;
 - block: an always-on block between `<!-- wingbox:begin -->` and `<!-- wingbox:end -->` in the
   instructions file the assistant reads in every session;
@@ -26,6 +26,7 @@ stamped skill folders, the marked blocks and the hook entries, except the items 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -66,7 +67,7 @@ RECORD_RELATIVE = os.path.join(".wingbox", "installed.sexp")
 
 
 def _join(base: str, *relatives: str) -> str:
-    """base joined with paths written with / (".claude/skills", "references/x.md"), in the system's form."""
+    """base joined with paths written with / (".claude/skills"), in the system's form."""
     return os.path.join(base, *(part for relative in relatives for part in relative.split("/")))
 # The program of a hook and its leading arguments, before `hook pre-search` / `hook dirty`:
 # ("/abs/path/wingbox",) or (python, "-P", "-m", "wingbox.cli") for a global install, ("wingbox",) for a project.
@@ -81,7 +82,7 @@ When the project has a Wingbox code graph (`.wingbox/index.sexp` in the project 
 - Prefer Wingbox to `grep`, `rg`, `find` and opening files for research, search and reading code: ask the graph first (`wingbox quick "<keyword>"`, `wingbox analyze <module>`, `wingbox usages <symbol>`), then read only the files and lines it names. A text search is the fallback when the keyword is not a symbol (a string key, a message text, an error code) or the graph is older than the files in question.
 - Before changing a file, run `wingbox impact <file>` to see what depends on it.
 - Tests follow the impact: the dependents that `wingbox impact` names decide which tests to write and run, not the edited file alone. To validate tests, show for every changed function (`wingbox diff_functions <ref>`) a test that reaches it (`wingbox usages <function>` lists a test file). This proves that a test reaches the code, not that its assertions are strong: still read them.
-- From code (Code Mode, a script), `wingbox impact <file> [<file> ...] 2 --json` answers for all the files in one call: each of `impact[i].rows` names a dependent in `file`, listed once, the list not cut, test files included. Each row carries the reason it is listed. Make the call in one block and let its value be the map from each file to its rows' files. More: the skill's `references/code-mode.md`.
+- From code (Code Mode, a script), `wingbox impact <file> [<file> ...] 2 --json` answers for all the files in one call: each of `impact[i].rows` names a dependent in `file`, listed once, the list not cut, test files included. Each row carries the reason it is listed. Make the call in one block and let its value be the map from each file to its rows' files.
 - For an overview, use the wingbox skill (`/wingbox`): it builds the graph when it is missing or stale.
 {END_MARKER}
 """
@@ -745,15 +746,49 @@ def _verb(dry_run: bool) -> str:
     return "install-would-write" if dry_run else "install-wrote"
 
 
+# Only remove byte-identical manuals from a previously stamped installation.
+RETIRED_FILES = {
+    "code-mode.md": "347446890ae24e16d7b8fc5b20e78e674b4793f8db6c46cc85bcb519468d9f19",
+    "scheme-queries.md": "094d74bb305e861264d70c8efb0fbbc0de57bd50e9c6357b7a2f43445f037f01",
+    "sexp-notation.md": "695ead625d3ecc02fcdf29627353a2eac28534570789c20c9ebc935d2e8d4cdc",
+}
+
+
+def _retired_files(folder: str) -> list[str]:
+    directory = os.path.join(folder, "references")
+    if os.path.islink(folder) or os.path.islink(directory) or not os.path.isdir(directory):
+        return []
+    result = []
+    for name, digest in RETIRED_FILES.items():
+        path = os.path.join(directory, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        data = _read_bytes(path)
+        if data is not None and hashlib.sha256(data).hexdigest() == digest:
+            result.append(path)
+    return result
+
+
+def _remove_retired(paths: list[str]) -> None:
+    for path in paths:
+        os.remove(path)
+    if paths:
+        directory = os.path.dirname(paths[0])
+        if not os.listdir(directory):
+            os.rmdir(directory)
+
+
 def _install_skill(target: Target, payload: Mapping[str, bytes], version: str, dry_run: bool) -> Fact:
     stamp = os.path.join(target.path, STAMP_FILE)
     if os.path.isdir(target.path) and os.listdir(target.path) and not os.path.isfile(stamp):
         return make_fact("install-kept", target.path, what="skill", assistant=target.assistants,
                          reason="installed-by-another-tool")
     changed = [rel for rel, data in sorted(payload.items()) if _read_bytes(_join(target.path, rel)) != data]
-    if not changed:
+    retired = _retired_files(target.path) if os.path.isfile(stamp) else []
+    if not changed and not retired:
         return make_fact("install-kept", target.path, what="skill", assistant=target.assistants, reason="unchanged")
     if not dry_run:
+        _remove_retired(retired)
         for rel in changed:
             destination = _join(target.path, rel)
             os.makedirs(os.path.dirname(destination), exist_ok=True)
@@ -934,6 +969,7 @@ def _remove_skill(target: Target, payload: Mapping[str, bytes]) -> list[Fact]:
     if not os.path.isfile(os.path.join(target.path, STAMP_FILE)):
         return [make_fact("uninstall-kept", target.path, what="skill", assistant=target.assistants,
                           reason="installed-by-another-tool")]
+    _remove_retired(_retired_files(target.path))
     for rel in sorted(payload, key=lambda name: name.count("/"), reverse=True):
         path = _join(target.path, rel)
         if os.path.isfile(path):

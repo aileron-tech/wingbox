@@ -57,7 +57,7 @@ A script or a gate that must not act on an incomplete answer reads the facts of 
 |---|---|---|---|
 | Why a file is on the list | by depth, `(:through <file> ...)` for a file reached through another one; `--human` adds "imports it" | `wingbox impact <file>`, `wingbox impact <file> --human` | `tests/test_impact_evidence.py::ImpactEvidenceTypeScriptTest`, `tests/test_output_formats.py::ImpactDefaultFormTest` |
 | The line of the import behind an edge | `(imports <module> <module> :line N)` | `wingbox module <id> --lines` | `tests/test_edge_lines.py::EdgeLinesTest` |
-| An edge that is a candidate, not a certainty (Rust: a glob import whose body names the item) | `:item :candidate` on the `imports` fact ([references/sexp-notation.md](../../references/sexp-notation.md)) | the facts of the graph, `.wingbox/index.sexp` | `tests/test_rust_reexports.py::RustReexportTest`, `tests/test_impact_evidence.py::ImpactEvidenceRustTest` |
+| An edge that is a candidate, not a certainty (Rust: a glob import whose body names the item) | `:item :candidate` on the `imports` fact | the facts of the graph, `.wingbox/index.sexp` | `tests/test_rust_reexports.py::RustReexportTest`, `tests/test_impact_evidence.py::ImpactEvidenceRustTest` |
 
 The exit status does not change. The kinds of file an answer may name beyond the import statements (a package `__init__.py` on the way, an importer of compiled output, a Rust path through a module) are listed in [known-limits.md](known-limits.md).
 
