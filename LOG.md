@@ -1,5 +1,11 @@
 # Completion Log
 
+## 2026-12-21 - Prepare Wingbox 0.31.1
+
+The v0.31.0 tag precedes the TypeScript fixes in #237. Package the fixes
+for the CLI and the matching HTTP distribution. Update the version used
+by map requests and the MCP registry.
+
 ## 2026-12-21 - Recover source imports and bound comment scanning
 
 A project rule could pass when a TypeScript import referred to an existing
