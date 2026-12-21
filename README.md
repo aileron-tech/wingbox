@@ -1600,7 +1600,7 @@ out) and writes four files into `DIR`; the work folder is removed at the end:
 mkdir -p audit
 docker run --rm --network none \
   -v "$PWD":/repo:ro -v "$PWD/audit":/out \
-  ghcr.io/aileron-tech/wingbox-cli:0.31.0 audit /repo --out /out
+  ghcr.io/aileron-tech/wingbox-cli:0.31.1 audit /repo --out /out
 ```
 
 The project is mounted read-only and the container has no network. `--history N`
