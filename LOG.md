@@ -1,5 +1,13 @@
 # Completion Log
 
+## 2026-12-22 - Run the pull request check with Wingbox 0.31.1
+
+The repository still called action 1.6.4. Pin the check to the commit
+of action 1.9.2 so it installs the same CLI as the release. The GitLab
+templates in wingbox-action #44 use the same default. The release
+verification passed all eight checks after Homebrew run 50927111518.
+The plugin sync passed the main test matrix in run 50940636487.
+
 ## 2026-12-22 - Pin the plugins to Wingbox 0.31.1
 
 The tag points to bbf8164. The post-tag main job detected the previous
