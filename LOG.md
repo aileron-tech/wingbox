@@ -1,5 +1,26 @@
 # Completion Log
 
+## 2026-12-24 - Pin the plugins to the Wingbox 0.32.0 release
+
+- 6.1. tools/verify_release.py 0.32.0 --strict-optional passed. The two
+  distributions, GitHub release, digests, extension, clean install, active
+  MCP registry entry and Homebrew formula match 0.32.0. Verified pipx,
+  HTTP help, build and impact. Docker and publish-mcp passed. The same
+  source tree passed locally on macOS with Python 3.11 and 3.13, and in
+  the pull request on Linux, Windows and macOS. Two hosted macOS jobs
+  had no runner. A later main job saw the tag before the plugins were
+  pinned. Its six plugin assertions are covered by this update.
+- 6.2. Ran the README examples for the new inspector and watch against
+  the wheel. The 29 plugin, extension and documentation tests passed.
+  Rebuilt the OpenAI ZIPs. No language or assistant was added.
+- 6.3. No change to MCP tools or transport. The extension link returned
+  HTTP 200. No third-party listing submission.
+- 6.4. The action and both GitLab templates use Wingbox 0.32.0 in
+  wingbox-action PR 46. All 283 local tests and its PR checks passed.
+  Tagging the action and checking live examples follow its main pipeline.
+- 6.5. The site build passed. Checked six pages at 390 and 1440 pixels.
+  Deployment follows the action release. No benchmark figures changed.
+
 ## 2026-12-24 - Release 0.32.0
 
 A method can change a field that another method reads. Index direct reads,
