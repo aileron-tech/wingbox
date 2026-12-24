@@ -52,6 +52,58 @@ def _load_graph(root: str) -> code_graph_search.CodeGraph:
 
 
 class StaticCallsAndSliceTests(unittest.TestCase):
+    def test_method_identity(self) -> None:
+        """/* REQ-CALL-003: TypeScript method spans, uses, callers and flow share a qualified name across arrow callbacks. */"""
+        import contextlib
+        import io
+
+        body = {
+            1: "import { emit } from './sink';",
+            103: "@Managed()",
+            104: "export class Queue {",
+            413: "  replay() {",
+            424: "    [1].map(id => () => this.send(id));",
+            426: "  }",
+            431: "  private send(id: number): { ok: boolean } {",
+            432: "    emit(id);",
+            433: "    return { ok: true };",
+            434: "  }",
+            950: "  async flush() {",
+            960: "    this.send(2);",
+            971: "    return this.send(3);",
+            972: "  }",
+            973: "}",
+            974: "class Other { send() {} }",
+        }
+        source = "\n".join(body.get(i, "") for i in range(1, 975))
+        with _build_repo({"queue.ts": source, "sink.ts": "export function emit(n: number) {}"}) as root:
+            graph = _load_graph(root)
+            definitions = code_graph_search.find_function_json(graph, "send")["functions"]
+            self.assertEqual([(d["name"], d["line"], d["end_line"]) for d in definitions],
+                             [("Queue.send", 431, 434), ("Other.send", 974, 974)])
+            for query in ("Queue.send", "queue::Queue.send", "queue.ts::Queue.send"):
+                result = static_calls.find_static_callers(graph, root, query, max_depth=2)
+                self.assertEqual([(t.start_line, t.end_line) for t in result.targets], [(431, 434)])
+                direct = [c for c in result.callers if c.depth == 1]
+                self.assertEqual([(c.caller_fn, c.line) for c in direct],
+                                 [("Queue.replay", 424), ("Queue.flush", 960), ("Queue.flush", 971)])
+                self.assertEqual({c.target_qualified for c in direct}, {"queue::Queue.send"})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code_graph_search.cmd_flow(graph, "queue", "Queue.replay")
+            self.assertIn("queue::Queue.replay queue::Queue.send", out.getvalue())
+            self.assertIn(":module-level :incomplete", out.getvalue())
+            deps = io.StringIO()
+            with contextlib.redirect_stdout(deps):
+                code_graph_search.cmd_find_calls(graph, "Queue.send", 1)
+            rows = [s for s in deps.getvalue().splitlines() if s.startswith("(calls-module ")]
+            self.assertTrue(rows)
+            self.assertTrue(all(":incomplete" in s for s in rows))
+            answer = code_graph_search.usages_answer(graph, "queue::Queue.send")
+            self.assertEqual(answer.line, 431)
+            self.assertEqual([u.line for u in answer.sites], [424, 960, 971])
+
+
     def test_zero_lsp_callers_and_slice_across_imports_and_dispatch_roots(self) -> None:
         """/* REQ-CALL-001: `wingbox callers` and `wingbox slice` resolve function-to-function call sites
         with exact file:line:col across direct imports, same-file calls, and configured `dispatch_roots`

@@ -40,7 +40,7 @@ folder in the repository); later answers bring it up to date with the files you 
 
 Everything runs on your computer. Wingbox parses source files with tree-sitter and never runs
 your code; building and querying the graph open no network connection, and nothing is sent to a
-model or a service. Installing the extension downloads the open-source `wingbox` package (MIT)
+model or a service. Installing the extension downloads the open-source `wingbox` package (AGPL-3.0-only)
 and its parsers from PyPI once.
 """
 
@@ -93,7 +93,7 @@ def manifest(version: str, tools: list[dict[str, str]]) -> dict:
         "tools": tools,
         "keywords": ["code-graph", "blast-radius", "impact-analysis", "dependency-graph", "architecture",
                      "monorepo", "local-first"],
-        "license": "MIT",
+        "license": "AGPL-3.0-only",
         "compatibility": {
             "platforms": ["darwin", "win32", "linux"],
             "runtimes": {"python": ">=3.11"},
@@ -129,6 +129,7 @@ def bundle_files(repo: Path = REPO) -> dict[str, bytes]:
         "src/server.py": SERVER_PY.encode(),
         "icon.png": ICON.read_bytes(),
         "LICENSE": (repo / "LICENSE").read_bytes(),
+        "NOTICE": (repo / "NOTICE").read_bytes(),
     }
 
 

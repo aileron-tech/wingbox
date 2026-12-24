@@ -34,7 +34,7 @@ import sync_plugin  # noqa: E402
 REPO = sync_plugin.REPO
 PLUGIN = REPO / sync_plugin.PLUGIN_PATH
 CODEX_MANIFEST = Path(".codex-plugin") / "plugin.json"
-SHARED = ("LICENSE", "assets", "skills")
+SHARED = ("LICENSE", "NOTICE", "assets", "skills")
 PACKAGE_README = REPO / "docs" / "store" / "openai-package-README.md"  # the plugin README describes the Claude Code hook too
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)  # same bytes for the same files
 

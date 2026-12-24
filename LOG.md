@@ -1,5 +1,30 @@
 # Completion Log
 
+## 2026-12-24 - Release 0.31.2
+
+An external logging check in C matched ordinary prose. Parse the callee and
+use its location in the working tree and the diff baseline. TypeScript
+method lookups used a class location and lost callers inside callbacks.
+Index the method span, preserve the owner through arrows, and mark module
+fallbacks for methods as incomplete. Use the installed Vue package when
+resolving usages. Invalidate the affected caches.
+
+License the release under AGPL-3.0-only. Ship the earlier MIT notice in
+NOTICE and publish both files with the CLI, HTTP package and plugins.
+All components in this release use the same license.
+
+Checks before publication
+
+- REQ-SEC-022 exercises six C files, declarations, comments, literals,
+  an ordinary field, two actual calls, the cache and a Git diff.
+- REQ-CALL-003 covers qualified names, exact lines, nested arrows, two
+  callers, three sites, usage positions and the module fallback.
+- The Python 3.11 run of the output, CLI, gate and intelligence suites
+  passed 80 tests. The links, plugin and desktop suites passed 27 tests.
+- Built both wheels and source archives, checked their license metadata
+  and compared LICENSE and NOTICE with the source files. A clean install
+  reported wingbox 0.31.2.
+
 ## 2026-12-22 - Run the pull request check with Wingbox 0.31.1
 
 The repository still called action 1.6.4. Pin the check to the commit

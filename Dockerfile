@@ -24,7 +24,7 @@ FROM python:3.12-slim
 LABEL org.opencontainers.image.title="wingbox" \
       org.opencontainers.image.description="Code graph, blast radius and read-only audit report; offline" \
       org.opencontainers.image.source="https://github.com/aileron-tech/wingbox" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
@@ -34,7 +34,7 @@ RUN apt-get update \
     && mkdir /repo /out \
     && chown wingbox:wingbox /repo /out
 
-COPY pyproject.toml README.md LICENSE SKILL.md /src/
+COPY pyproject.toml README.md LICENSE NOTICE SKILL.md /src/
 COPY src /src/src
 COPY scripts /src/scripts
 RUN pip install --no-cache-dir /src && rm -rf /src

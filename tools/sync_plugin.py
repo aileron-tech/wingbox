@@ -2,7 +2,7 @@
 """Keep plugins/wingbox and plugins/wingbox-skill in step with the repository.
 
 The plugin folder is what Claude Code and Codex install, and nothing outside
-it reaches the user, so it holds a copy of the skill (SKILL.md) and of LICENSE, the version in both manifests, and in the Claude Code manifest the
+it reaches the user, so it holds a copy of the skill (SKILL.md) and of LICENSE and NOTICE, the version in both manifests, and in the Claude Code manifest the
 pinned `uvx --from git+https://github.com/aileron-tech/wingbox@<commit>` of every hook and of the MCP
 server (a literal in each command: the plugin directory reads the pin from it).
 The plugin follows the latest release: the version and commit of the newest `vX.Y.Z` tag that is an ancestor of HEAD
@@ -124,7 +124,8 @@ def wanted_files(repo: Path, bundle: Bundle = FULL) -> list[Wanted]:
         files = [Wanted(SKILL_DIR / "SKILL.md", (repo / "docs/store/hosted-SKILL.md").read_bytes())]
     else:
         files = [Wanted(SKILL_DIR / source, (repo / source).read_bytes()) for source in skill_sources(repo)]
-    files.append(Wanted(Path("LICENSE"), (repo / "LICENSE").read_bytes()))
+    for name in ("LICENSE", "NOTICE"):
+        files.append(Wanted(Path(name), (repo / name).read_bytes()))
     for manifest in bundle.manifests:
         text = (plugin / manifest).read_text(encoding="utf-8")
         bundle_version = json.loads(text)["version"] if bundle.path == CODEX_HOSTED_PATH else version

@@ -91,12 +91,12 @@ class BundleTest(unittest.TestCase):
         cls.manifest = json.loads(cls.files["manifest.json"])
 
     def test_manifest_validates_against_the_spec_schema(self) -> None:
-        """/* REQ-MCPB-001: the manifest validates against the MCPB manifest schema v0.4 (vendored in tools/mcpb with its source URL and date), uses the `uv` server type with src/server.py, and names Wingbox's author, repository, homepage https://wingbox.dev, license MIT, the plugin icon (512x512 PNG), macOS, Windows and Linux, and a required directory setting passed to the server as --root with --build-missing. */"""
+        """/* REQ-MCPB-001: the manifest validates against the MCPB manifest schema v0.4 (vendored in tools/mcpb with its source URL and date), uses the `uv` server type with src/server.py, and names Wingbox's author, repository, homepage https://wingbox.dev, license AGPL-3.0-only, the plugin icon (512x512 PNG), macOS, Windows and Linux, and a required directory setting passed to the server as --root with --build-missing. */"""
         schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
         self.assertEqual([], schema_errors(self.manifest, schema, schema))
         self.assertIn("modelcontextprotocol/mcpb", (SCHEMA.parent / "SOURCE.txt").read_text(encoding="utf-8"))
         manifest = self.manifest
-        self.assertEqual(("wingbox", "Wingbox", "MIT", "https://wingbox.dev"),
+        self.assertEqual(("wingbox", "Wingbox", "AGPL-3.0-only", "https://wingbox.dev"),
                          (manifest["name"], manifest["display_name"], manifest["license"], manifest["homepage"]))
         self.assertEqual("https://github.com/aileron-tech/wingbox", manifest["repository"]["url"])
         self.assertTrue(manifest["long_description"].startswith(build_mcpb.SLOGAN))
@@ -122,7 +122,7 @@ class BundleTest(unittest.TestCase):
         self.assertEqual([f"wingbox=={VERSION}"], bundle_project["dependencies"])
 
     def test_archive_is_deterministic_and_holds_only_the_bundle(self) -> None:
-        """/* REQ-MCPB-004: tools/build_mcpb.py writes dist/wingbox-<version>.mcpb with exactly manifest.json, pyproject.toml, src/server.py, icon.png and LICENSE, no local path or private name in any text file, and the same bytes on every build. */"""
+        """/* REQ-MCPB-004: tools/build_mcpb.py writes dist/wingbox-<version>.mcpb with exactly manifest.json, pyproject.toml, src/server.py, icon.png, LICENSE and NOTICE, no local path or private name in any text file, and the same bytes on every build. */"""
         with tempfile.TemporaryDirectory() as tmp:
             outputs = []
             for name in ("a", "b"):
@@ -134,7 +134,7 @@ class BundleTest(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(outputs[0].read_bytes())) as archive:
                 names = archive.namelist()
                 texts = {name: archive.read(name) for name in names if name != "icon.png"}
-        self.assertEqual(sorted(["manifest.json", "pyproject.toml", "src/server.py", "icon.png", "LICENSE"]), sorted(names))
+        self.assertEqual(sorted(["manifest.json", "pyproject.toml", "src/server.py", "icon.png", "LICENSE", "NOTICE"]), sorted(names))
         for name, data in texts.items():
             self.assertIsNone(PRIVATE.search(data.decode("utf-8")), name)
 

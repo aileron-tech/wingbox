@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wingbox"
-version = "0.31.1"
+version = "0.31.2"
 description = "A map of your codebase for AI coding agents: what a change breaks, where a symbol is used, how the architecture is layered. Local, no model."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Aileron Technologies" }]
 keywords = [
     "c",
@@ -87,7 +87,7 @@ dart = ["tree-sitter-dart==0.1.0"]
 cpp = ["tree-sitter-cpp==0.23.4"]
 # The Streamable HTTP transport of the MCP server (`wingbox mcp --http`) is its own distribution,
 # packages/wingbox-http: this package holds no listening code. Same version as wingbox (REQ-HTTP-021).
-http = ["wingbox-http==0.31.1"]
+http = ["wingbox-http==0.31.2"]
 all = [
     "tree-sitter-c-sharp==0.23.5",
     "tree-sitter-java==0.23.5",
@@ -118,7 +118,7 @@ packages = ["src/wingbox"]
 "SKILL.md" = "wingbox/_skill/SKILL.md"
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/scripts", "/SKILL.md", "/README.md", "/LICENSE", "/CHANGELOG.md", "/pyproject.toml"]
+include = ["/src", "/scripts", "/SKILL.md", "/README.md", "/LICENSE", "/NOTICE", "/CHANGELOG.md", "/pyproject.toml"]
 
 # Run tests safely with capped concurrency (nested `wingbox build` subprocesses spike load under `-n auto`):
 #   PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -n 4

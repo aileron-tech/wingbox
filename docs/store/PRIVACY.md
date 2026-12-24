@@ -45,4 +45,4 @@ not directed at people under 18.
 ## Contact
 
 Questions and reports: https://github.com/aileron-tech/wingbox/issues.
-Source code (MIT): https://github.com/aileron-tech/wingbox.
+Source code (AGPL-3.0-only): https://github.com/aileron-tech/wingbox.

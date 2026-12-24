@@ -144,7 +144,7 @@ Wingbox is safe to run on code that must not leave the company:
   dependencies once (`pip download wingbox -d wheels`), carry the folder
   inside, and install with `pip install --no-index --find-links wheels wingbox`.
 - **Deterministic and open.** The same code gives the same graph; the source
-  is MIT licensed and small enough to review.
+  is licensed under AGPL-3.0-only and small enough to review.
 
 **Where Wingbox writes.** Nothing else on the machine is changed:
 
@@ -773,6 +773,9 @@ code or calling external models.
 | `test-integrity` | `TEST001`–`TEST003` | Deleted or skipped tests (`.skip`, `xit`, `@pytest.mark.skip`, `t.Skip`, `#[ignore]`), `.wingbox/` policy/baseline or strictness config tampering, and mock-only new tests covering zero changed production files |
 | `security` | `SEC001`–`SEC002` | New backend routes missing sibling auth/guard middleware parity and newly introduced transitive flows from auth/secret/PII modules to unapproved external sinks |
 | `types` (opt-in) | `TYPE001`–`TYPE003` | The diagnostics of the project's own native type checker, in the same findings stream, so no separate `tsc --noEmit`, `pyright` or `cargo check` step is needed: `tsgo`/`tsc` for every `tsconfig.json`, `pyright`/`mypy` for Python, `cargo check` for Rust, `go vet` for Go. `TYPE001` error and `TYPE002` warning carry the exact `file`, `line`, `column` (metadata) and compiler `code` (`TS2345`, `E0308`, `reportArgumentType`); `TYPE003` says that a project could not be checked (no checker installed or allowed, timeout, failure): never a silent pass |
+
+In C and C++, SEC002 reports the source line of the external logging call.
+Comments and string literals alone do not count as calls.
 
 ```bash
 wingbox gate --diff origin/main --format human
@@ -1600,7 +1603,7 @@ out) and writes four files into `DIR`; the work folder is removed at the end:
 mkdir -p audit
 docker run --rm --network none \
   -v "$PWD":/repo:ro -v "$PWD/audit":/out \
-  ghcr.io/aileron-tech/wingbox-cli:0.31.1 audit /repo --out /out
+  ghcr.io/aileron-tech/wingbox-cli:0.31.2 audit /repo --out /out
 ```
 
 The project is mounted read-only and the container has no network. `--history N`
@@ -1943,6 +1946,7 @@ Reports include absolute project paths. Inspect the snapshot before sharing it.
 | Find a class, module, interface, enum, or type | `find_type OrderService` |
 | Find a function or method | `find_function createOrder` |
 | Find callers | `find_callers createOrder 2` |
+| Find calls to a TypeScript method, including calls inside arrows | `callers Queue.send --depth 2` |
 | Trace a call path | `find_callchain handleRequest createOrder 5` |
 | Search inside function bodies | `grep_functions "validate.*input"` |
 | List the source files of the graph | `files`, `files "tests/.*pricing"` |
@@ -2407,7 +2411,7 @@ access.
 
 ### Is Wingbox free?
 
-Yes. It is open source under the MIT license, with no paid tier, no account
+Yes. It is open source under AGPL-3.0-only, with no paid tier, no account
 and no usage limit.
 
 ### Can I run it fully offline?
@@ -2593,7 +2597,9 @@ story: [wingbox.dev/story](https://wingbox.dev/story).
 
 ## License
 
-MIT
+Wingbox is licensed under [AGPL-3.0-only](https://github.com/aileron-tech/wingbox/blob/main/LICENSE) from version 0.31.2.
+All current components are included. [NOTICE](https://github.com/aileron-tech/wingbox/blob/main/NOTICE) preserves the original
+notice for code released in earlier versions.
 
 ## Hosted directory edition
 

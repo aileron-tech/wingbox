@@ -4836,6 +4836,18 @@ def _is_approved_sink_file(fpath: str, node_map: Mapping[str, _arch_engine.NodeA
     return ninfo is not None and bool(ninfo.tags & _APPROVED_SINK_TAGS)
 
 
+def _logging_line(fpath: str, text: str) -> int:
+    if _file_ext(fpath) in _CPP_EXTS:
+        if __package__:
+            from .lang.cpp.parser import call_targets
+        else:
+            from lang.cpp.parser import call_targets
+        return next((line for name, line in call_targets(text)
+                     if _EXTERNAL_LOG_CALL_RE.match(name + "(")), 0)
+    match = _EXTERNAL_LOG_CALL_RE.search(text)
+    return text.count("\n", 0, match.start()) + 1 if match else 0
+
+
 def _unapproved_ext_sink_in_file(
     fpath: str,
     caps_by_file: Mapping[str, Sequence[tuple[str, int, str]]],
@@ -4870,7 +4882,7 @@ def _unapproved_ext_sink_in_file(
         if gate_cache is not None:
             sha = gate_cache.file_sha256(fpath)
             if sha:
-                got = gate_cache.get_section(fpath, sha, "ext_log_ln")
+                got = gate_cache.get_section(fpath, sha, "ext_log_call_ln")
                 if got is not None:
                     cached_ln = got
         if cached_ln is not _UNSET_SENTINEL:
@@ -4878,14 +4890,11 @@ def _unapproved_ext_sink_in_file(
                 res = ("external-logging", cached_ln)
         else:
             text = _read_disk_text(abs_root, fpath, text_cache)
-            found_ln = 0
-            if text is not None:
-                m = _EXTERNAL_LOG_CALL_RE.search(text)
-                if m is not None:
-                    found_ln = text.count("\n", 0, m.start()) + 1
-                    res = ("external-logging", found_ln)
+            found_ln = _logging_line(fpath, text) if text is not None else 0
+            if found_ln:
+                res = ("external-logging", found_ln)
             if gate_cache is not None and sha:
-                gate_cache.put_section(fpath, sha, "ext_log_ln", found_ln)
+                gate_cache.put_section(fpath, sha, "ext_log_call_ln", found_ln)
     if sink_memo is not None:
         sink_memo[fpath] = res
     return res
@@ -4912,9 +4921,9 @@ def _unapproved_ext_sink_in_text(
         for pat in _EXTERNAL_LOG_HTTP_PKGS:
             if tail == pat or tail.startswith(pat + "/") or low.endswith("/" + pat):
                 return (f"external-sink:{tail}", max(1, e.line))
-    m = _EXTERNAL_LOG_CALL_RE.search(text)
-    if m is not None:
-        return ("external-logging", text.count("\n", 0, m.start()) + 1)
+    line = _logging_line(fpath, text)
+    if line:
+        return ("external-logging", line)
     return None
 
 

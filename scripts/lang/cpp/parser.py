@@ -100,6 +100,26 @@ def _parsed_text(content: str) -> str:
     return content
 
 
+def call_targets(content: str) -> list[tuple[str, int]]:
+    """Return bare callees and direct member calls, in source order."""
+    from tree_sitter import Parser, Query, QueryCursor
+
+    language = _cpp_language()
+    root = Parser(language).parse(_parsed_text(content).encode("utf-8")).root_node
+    query = Query(language, "(call_expression function: (_) @callee)")
+    targets = QueryCursor(query).captures(root).get("callee", [])
+    result: list[tuple[str, int]] = []
+    for node in sorted(targets, key=lambda n: n.start_byte):
+        if node.type == "identifier":
+            result.append((node_text(node), node.start_point.row + 1))
+        elif node.type == "field_expression":
+            obj = node.child_by_field_name("argument")
+            field = node.child_by_field_name("field")
+            if obj is not None and obj.type == "identifier" and field is not None:
+                result.append((node_text(obj) + "." + node_text(field), obj.start_point.row + 1))
+    return result
+
+
 def _includes(root: Node) -> list[tuple[str, int]]:
     """(name as written, 1-based line) of every include, in the order of the file. A quoted name is
     given plain, an angle name in its brackets; an include whose name is a macro is left out."""

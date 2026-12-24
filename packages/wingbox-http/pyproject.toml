@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wingbox-http"
-version = "0.31.1"
+version = "0.31.2"
 description = "Streamable HTTP transport for the Wingbox MCP server: call the code graph of a repository from another machine."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Aileron Technologies" }]
 keywords = ["mcp", "mcp-server", "streamable-http", "code-graph", "impact-analysis", "wingbox"]
 classifiers = [
@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 # The version follows wingbox, and each release requires exactly its own wingbox (REQ-HTTP-021).
-dependencies = ["wingbox==0.31.1"]
+dependencies = ["wingbox==0.31.2"]
 
 [project.urls]
 Homepage = "https://wingbox.dev"
@@ -38,4 +38,4 @@ wingbox-http = "wingbox_http:run"
 packages = ["src/wingbox_http"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE", "/pyproject.toml"]

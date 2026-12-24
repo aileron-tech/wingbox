@@ -206,6 +206,7 @@ class EntityFact:
     bases: list[str] = field(default_factory=list)
     deco: list[str] = field(default_factory=list)
     methods: list[str] = field(default_factory=list)
+    end_line: int = 0
 
 
 # Graphs written up to 0.11.0 mark a data-flow fact with this flag from a text match on the imported
@@ -987,7 +988,8 @@ class CodeGraph:
                         deco = parse_sub_list(t)
                     elif t.startswith("(:methods"):
                         methods = parse_sub_list(t)
-                ent = EntityFact(module, name, kind, line_num, bases, deco, methods)
+                end_line = int(_keywords(tokens[4:]).get("end", "0")) if ":end" in tokens[4:] else 0
+                ent = EntityFact(module, name, kind, line_num, bases, deco, methods, end_line)
                 self.entities.setdefault(module, []).append(ent)
                 self.entity_by_name.setdefault(name, []).append(ent)
 
@@ -3081,6 +3083,8 @@ def entity_end_line(
     lines_cache: Optional[dict[str, Optional[list[str]]]] = None,
 ) -> int:
     """1-based inclusive end line of an entity definition in its source file."""
+    if ent.end_line:
+        return ent.end_line
     if ent.line <= 0:
         return 0
     cache = lines_cache if lines_cache is not None else {}
@@ -3404,6 +3408,11 @@ def cmd_flow(g: CodeGraph, module_id: str, entity_name: str) -> int:
     return 0
 
 
+def _method_fallback(name: str) -> str:
+    """A module dependency cannot establish a call to a particular class member."""
+    return " :incomplete" if "." in name.rsplit("::", 1)[-1] else ""
+
+
 def _trace_flow(
     g: CodeGraph, entity_id: str, visited: set[str], depth: int,
 ) -> None:
@@ -3425,7 +3434,7 @@ def _trace_flow(
                 continue
             tgt_mod = edge.target.split("::")[0]
             if tgt_mod not in visited:
-                print(f"(flow {_q(entity_id)} {_q(edge.target)} :lang {g.module_lang(tgt_mod)} :via {edge.etype} :depth {depth} :module-level)")
+                print(f"(flow {_q(entity_id)} {_q(edge.target)} :lang {g.module_lang(tgt_mod)} :via {edge.etype} :depth {depth} :module-level{_method_fallback(entity_id)})")
                 _trace_flow(g, edge.target, visited, depth + 1)
 
 
@@ -5527,7 +5536,7 @@ def _resolve_fn_entity(g: CodeGraph, fn_name: str) -> list[tuple[str, EntityFact
 def _calls_hint(text: str) -> None:
     """Say on standard error why an answer holds no calls edge and where calls are listed. Standard output
     keeps the lines versions up to 0.13 printed; the MCP server adds standard error to its answer."""
-    print(f"; the graph holds calls edges only after a build with --lsp (wingbox build . --lsp). {text}", file=sys.stderr)
+    print(f"; a build with --lsp (wingbox build . --lsp) may resolve more calls. {text}", file=sys.stderr)
 
 
 def cmd_find_callers(g: CodeGraph, fn_name: str, max_depth: int) -> None:
@@ -5572,7 +5581,7 @@ def cmd_find_callers(g: CodeGraph, fn_name: str, max_depth: int) -> None:
         visited: set[str] = {tgt_mod}
         _walk_rdeps(g, tgt_mod, visited, max_depth, 1,
                     lambda d, et, src, cyc: print(
-                        f"(caller-module {_q(src)} -> {_q(tgt_mod)} :via {et} :depth {d} "
+                        f"(caller-module {_q(src)} -> {_q(tgt_mod)} :via {et} :depth {d}{_method_fallback(fn_name)} "
                         f":lang {g.module_lang(src)} :file {_q(g.module_to_file(src))}"
                         f"{' :cycle' if cyc else ''})"))
 
@@ -5618,7 +5627,7 @@ def cmd_find_calls(g: CodeGraph, fn_name: str, max_depth: int) -> None:
         visited: set[str] = {src_mod}
         _walk_deps(g, src_mod, visited, max_depth, 1,
                    lambda d, et, tgt, cyc: print(
-                       f"(calls-module {_q(src_mod)} -> {_q(tgt)} :via {et} :depth {d} "
+                       f"(calls-module {_q(src_mod)} -> {_q(tgt)} :via {et} :depth {d}{_method_fallback(fn_name)} "
                        f":lang {g.module_lang(tgt)} :file {_q(g.module_to_file(tgt))}"
                        f"{' :cycle' if cyc else ''})"))
 
