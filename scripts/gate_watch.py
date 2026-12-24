@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional, Sequence
 
 import coverage as _coverage
 import gate_cache as _gate_cache
+from execution_log import Executions
 import quality_gate_formats as _formats
 import quality_gates as _gates
 
@@ -676,6 +677,7 @@ def _format_watch_event(
     fail_on: Optional[str],
     block_rules: Optional[Sequence[str]],
     tool_version: str,
+    executions: Executions,
 ) -> str:
     """Format one watch lifecycle event (`ready` or `update`) for stdout."""
     res = update.result
@@ -708,6 +710,8 @@ def _format_watch_event(
             "impacted_files": list(update.impacted_files),
             "result": payload_obj,
         }
+        if executions.identity:
+            envelope["runtime"] = executions.summary()
         return json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
 
     if fmt == "human":
@@ -721,6 +725,9 @@ def _format_watch_event(
             f"merkle={update.merkle_root[:12]}"
         )
         lines = [header]
+        if executions.identity:
+            lines.append(f"  QuickJS executions: {executions.current} current, "
+                         f"{executions.history} historical, {executions.invalid} invalid")
         if event_kind == "update" and update.impacted_files:
             impacted_set = set(update.impacted_files)
             shown = [f for f in res.findings if f.file in impacted_set][:20]
@@ -784,6 +791,8 @@ def run_watch_loop(
 
     try:
         graph = graph_loader() if graph_loader is not None else None
+        executions = Executions(root)
+        executions.poll()
         initial = session.evaluate(
             preloaded_graph=graph,
             checks=checks,
@@ -808,6 +817,7 @@ def run_watch_loop(
                 fail_on=fail_on,
                 block_rules=block_rules,
                 tool_version=tool_version,
+                executions=executions,
             )
             + "\n"
         )
@@ -822,10 +832,11 @@ def run_watch_loop(
             if stop_event.is_set():
                 break
             next_tree, diff = session.check_merkle()
-            if not (diff.added or diff.modified or diff.deleted):
+            changed = bool(diff.added or diff.modified or diff.deleted)
+            if not changed and not executions.poll():
                 session.advance_merkle(next_tree)
                 continue
-            if on_change_refresh is not None:
+            if changed and on_change_refresh is not None:
                 try:
                     on_change_refresh()
                 except Exception:
@@ -837,6 +848,8 @@ def run_watch_loop(
                     graph = graph_loader()
                 except Exception:
                     pass
+            if changed:
+                executions.poll()
             update = session.evaluate(
                 preloaded_graph=graph,
                 checks=checks,
@@ -857,6 +870,7 @@ def run_watch_loop(
                     fail_on=fail_on,
                     block_rules=block_rules,
                     tool_version=tool_version,
+                    executions=executions,
                 )
                 + "\n"
             )

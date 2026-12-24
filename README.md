@@ -746,6 +746,31 @@ wingbox surfaces --files api/routes/orders.ts --human  # impacted frontend calle
 wingbox inspect --check surfaces --diff --strict       # strict cross-surface inspection
 ```
 
+#### Inspect TypeScript state changes
+
+```bash
+wingbox inspect --check behavior src/cart.ts --json
+printf '%s\n' '{"cart.ts":"class Cart { add(){ this.count++ } }"}' | wingbox inspect --check behavior --json -
+```
+
+Look for `mutates-via` to see which method can change a field through another
+local call. Follow `branch-input` and `controls-call` to see which condition
+can change the next call. A `happens-before` edge connects direct awaits in
+the same block when both run. It says nothing about delivery to another system.
+A `recursion-depth` warning identifies a cycle and its length. Maximum stack
+depth remains unknown. With `--strict`, partial input returns 1. A recursion
+warning alone returns 0. Passing `-` reads a JSON map of relative TypeScript
+paths to source from stdin and leaves the working tree unchanged.
+
+The index stores direct facts in S-expressions. If a local runner appends
+complete execution records to `.wingbox/graph-runtime.sexp`, run
+`wingbox watch --ndjson --once` to see the matched, historical and invalid
+records and the observed transitions. Rebuilding the index never writes to
+the execution log. A chain record uses a Merkle root over the ordered entry
+points and their indexed dependencies. A changed dependency makes the record
+historical. Records without a chain require the original tree and file hashes.
+Matching only checks the indexed dependencies. Wingbox does not run the code.
+
 #### Fast BM25 + Trigram / Jaro-Winkler Fuzzy Search
 
 Version 0.23.0 replaces O(N*M) Levenshtein scans across module search,
@@ -1603,7 +1628,7 @@ out) and writes four files into `DIR`; the work folder is removed at the end:
 mkdir -p audit
 docker run --rm --network none \
   -v "$PWD":/repo:ro -v "$PWD/audit":/out \
-  ghcr.io/aileron-tech/wingbox-cli:0.31.2 audit /repo --out /out
+  ghcr.io/aileron-tech/wingbox-cli:0.32.0 audit /repo --out /out
 ```
 
 The project is mounted read-only and the container has no network. `--history N`
@@ -1937,6 +1962,7 @@ Reports include absolute project paths. Inspect the snapshot before sharing it.
 | A few lines in place of a list of hundreds of dependents | `impact path/to/file.h --summary` |
 | What the changes of the working tree or of a branch reach | `impact --diff`, `impact --diff main --only tests` |
 | Check for source files missing from sibling barrel exports (`INSP001`) | `wingbox inspect`, `wingbox inspect --diff --strict --json` |
+| Trace TypeScript state changes, branch conditions and recursive calls | `wingbox inspect --check behavior src/cart.ts --json` |
 | Check Backend API, Frontend API, and Data Access surfaces (`SURF001`–`SURF003`) | `wingbox surfaces --diff --json`, `wingbox inspect --check surfaces --diff --strict` |
 | Direct and transitive test files affected by edited source files | `wingbox affected-tests path/to/file.ts`, `wingbox affected-tests --diff --depth 1 --json` |
 | Bidirectional static + dynamic test coverage (`for`, `of`, `gaps`, `gate`) | `wingbox coverage for path/to/file.py`, `wingbox coverage of tests/test_file.py`, `wingbox coverage gaps path/to/file.py --from lcov.info`, `wingbox coverage gate --diff --strict --format github` |

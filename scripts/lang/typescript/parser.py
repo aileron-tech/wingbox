@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from tree_sitter import Language as _TsLanguage
-    from tree_sitter import Node
+    from tree_sitter import Node, Parser, Tree
 
 from ..interface import BindingPayload, Entity, FileResult, ImportedName, SourceRelationPayload, UsePayload
 from ..purpose import infer_purpose
@@ -37,6 +37,29 @@ def _node_text(node: Node | None) -> str:
     if node is None or node.text is None:
         return ""
     return node.text.decode("utf-8")
+
+
+def parse_tree(parser: Parser, original: bytes) -> Tree:
+    tree = parser.parse(original)
+    if tree.root_node.has_error:
+        # The TS grammar can insert a missing non-null assertion before a typed tag.
+        # Erase just its type arguments, preserving byte columns and newlines.
+        masked = bytearray(original)
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            stack.extend(c for c in node.children if c.has_error)
+            if (node.type == "non_null_expression" and original[node.end_byte:node.end_byte + 1] == b"`"
+                    and any(c.type == "!" and c.is_missing for c in node.children)):
+                for child in node.named_children:
+                    args = child.child_by_field_name("type_arguments")
+                    if args and not args.has_error and args.end_byte == node.end_byte:
+                        for index in range(args.start_byte, args.end_byte):
+                            if masked[index] not in (10, 13):
+                                masked[index] = 32
+        if original != masked:
+            tree = parser.parse(bytes(masked))
+    return tree
 
 
 def _node_end_line(node: Node) -> int:
@@ -416,7 +439,7 @@ def parse_typescript_treesitter(
 
     lang = _tsx_lang() if path.endswith(".tsx") or is_javascript else _ts_lang()
     parser = _TsParser(lang)
-    tree = parser.parse(content.encode("utf-8"))
+    tree = parse_tree(parser, content.encode("utf-8"))
     root = tree.root_node
 
     occurrences = _ts_dependency_occurrences(root)
@@ -669,6 +692,14 @@ def parse_typescript_treesitter(
     ]
     if any(entity.kind == "class" for entity in entities):
         relations.extend(local_method_calls(root, lang, path))
+    state_edges = []
+    if not root.has_error and path.endswith((".ts", ".tsx")) and not path.endswith(".d.ts"):
+        if __package__ == "lang.typescript":
+            from architecture.mutations import direct_edges
+        else:
+            from ...architecture.mutations import direct_edges
+
+        state_edges = direct_edges(root)
     file_lang = "tsx" if path.endswith(".tsx") else "typescript"
     if is_javascript:
         file_lang = "javascript"
@@ -690,4 +721,5 @@ def parse_typescript_treesitter(
         uses=_use_sites(root, bindings, lang, full=False),
         validation_evidence=validation,
         vuex=vuex_facts,
+        state_edges=state_edges,
     )

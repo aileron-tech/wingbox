@@ -131,6 +131,11 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Generic, Iterable, Mapping, Optional, Sequence, TypeVar
 from urllib.parse import quote, unquote
 
+if __package__:
+    from . import execution_log
+else:
+    import execution_log
+
 try:
     if __package__:
         from .lang import (
@@ -312,7 +317,7 @@ def prepare_wingbox_directory(root: str) -> None:
 CACHE_SCHEMA_VERSION = 10
 RESOLUTION_CONFIGS_FIELD = "resolution_configs"  # in cache.json: resolution_config_digest of the build
 MAP_SCHEMA_VERSION = 2
-BUILDER_CONFIG_VERSION = "2026-12-21-vue"
+BUILDER_CONFIG_VERSION = "2026-12-24-type-parts"
 
 # Default timeout for LSP requests (seconds)
 LSP_REQUEST_TIMEOUT = 15.0
@@ -1027,7 +1032,7 @@ def decode_cache_entry(entry: object) -> Result[FileResult, str]:
         return Err("cache result field import_forms must be an object")
     if not isinstance(raw_result.get("import_lines", {}), dict):
         return Err("cache result field import_lines must be an object")
-    for field_name in ("bindings", "uses", "template_binds", "diagnostics"):
+    for field_name in ("bindings", "uses", "template_binds", "diagnostics", "state_edges"):
         if not isinstance(raw_result.get(field_name, []), list):
             return Err(f"cache result field {field_name} must be a list")
     if not isinstance(raw_result.get("incomplete", ""), str):
@@ -1636,6 +1641,10 @@ def module_node(node_id: str, r: FileResult, root: str, purpose: str) -> dict:
         node["exported_names"] = list(r.exported_names)
     if r.exports_abstract:
         node["exports_abstract"] = list(r.exports_abstract)
+    if r.language in {"typescript", "tsx", "javascript"}:
+        node["state_text"] = r.text_hash or r.content_hash
+    if r.state_edges:
+        node["state_edges"] = r.state_edges
     if r.template_binds:
         node["template_binds"] = list(r.template_binds)
     if r.diagnostics:
@@ -4263,6 +4272,57 @@ def render_sexp(
                     f':stated "{_sexp_escape(edge["evidence"])}")'
                 )
 
+    # Resolve import leaves from this build, including on an incremental update.
+    units = {n["id"]: "%" + hashlib.sha256(n["path"].encode()).hexdigest()
+             for n in sorted_nodes if n.get("state_text")}
+    links: dict[str, set[str]] = {}
+    sites: dict[tuple[str, int], set[str]] = {}
+    for edge in real_edges:
+        src, dst = edge["source"], edge["target"]
+        if edge["type"] != "IMPORTS" or src not in units or dst not in units:
+            continue
+        links.setdefault(src, set()).add(units[dst])
+        for number in edge.get("lines", ()):
+            sites.setdefault((src, number), set()).add(units[dst])
+
+    # Resolve exact named type imports. Unknown or value dependencies keep the module.
+    types = {(units[n["id"]], source): target.split()[3:]
+             for n in sorted_nodes if n["id"] in units
+             for _, source, target, kind in n.get("state_edges", ()) if kind == "export-type"}
+    for (unit, name), (digest, *deps) in sorted(types.items()):
+        targets = {unit + dep if (unit, dep) in types else unit for dep in deps}
+        refs = "".join(" " + ref for ref in sorted(targets))
+        lines.append(f"(state-unit {unit}{name} {digest}{refs})")
+
+    # Typed local facts are independent of module dependency counts and execution history.
+    for node in sorted_nodes:
+        key = node["id"]
+        if key in units:
+            refs = "".join(" " + ref for ref in sorted(links.get(key, ())))
+            lines.append(f'(state-unit {units[key]} {node["state_text"]}{refs})')
+        facts = node.get("state_edges")
+        if not facts:
+            continue
+        sid = path_to_sid[node["id"]]
+        parts = []
+        direct = []
+        for line, source, target, kind in facts:
+            if kind in {"member-part", "import-part", "export-type", "type-import"}:
+                if kind in {"import-part", "type-import"}:
+                    paths = sites.get((key, line), ())
+                    for ref in sorted(paths):
+                        narrow = kind == "type-import" and len(paths) == 1 and (ref, source) in types
+                        target += " " + ref + (source if narrow else "")
+                parts.append(f"(state-part {sid} {source} {line} {target})")
+            elif kind == "ambiguous":
+                parts.append(f"(state-ambiguous {sid} {source})")
+            else:
+                direct.append(f'(state-edge {sid} {kind} {line} {json.dumps(source)} {json.dumps(target)})')
+        lines.append(f'(state-file {sid} {node["state_text"]} {len(direct)} {json.dumps(node["path"], ensure_ascii=False)})')
+        lines.extend(direct)
+        lines.append(f"(state-parts {sid} {len(parts)})")
+        lines.extend(parts)
+
     vue_lines: list[str] = []
     for node in sorted_nodes:
         sid = path_to_sid[node["id"]]
@@ -5070,6 +5130,7 @@ def _serialize_file_result(result: FileResult) -> dict:
             "diagnostics": result.diagnostics,
             "incomplete": result.incomplete,
             "vuex": result.vuex,
+            "state_edges": result.state_edges,
         },
     }
 
@@ -5282,6 +5343,7 @@ def _run_build(options: BuilderOptions) -> int:
     )
     _atomic_write_text(options.output_path, map_content)
     _atomic_write_text(uses_path(options.output_path), uses_content)
+    execution_log.report_rebuild(root, map_content)
     publish_layer_guesses(root, nodes, again=options.full_rebuild)
     _publish_skipped(root, skipped_counts)
     _publish_not_parsed(root, not_parsed, left_out)

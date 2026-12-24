@@ -2318,8 +2318,9 @@ Run static code-graph inspections (barrel-export INSP001, surfaces SURF001..SURF
   PATH / --files PATH ...  Restrict findings to these files (or their directory barrels / surface impact)
   --diff [REF]             Inspect files changed against REF (default HEAD)
   --check NAME             Run only the named inspection (barrel-export, surfaces); repeatable
+  --check behavior         Inspect TS effects separately. Use - for virtual JSON path-to-text input.
   --min-coverage FLOAT     Minimum sibling barrel coverage ratio in (0, 1] (default 0.5)
-  --strict                 Exit 1 when any finding is reported
+  --strict                 Exit 1 on findings (behavior: partial input, recursion is advisory)
   --format FMT             Output format: sexp (default), json, or human (or --json/--sexp/--human)
   --root DIR               Project root directory (default: nearest .wingbox/)
   --no-refresh             Skip automatic graph refresh before inspecting"""
@@ -2925,7 +2926,7 @@ def _inspect_command(rest: list[str], cwd: str) -> int:
                 diff_ref = "HEAD"
                 idx += 1
             continue
-        if tok.startswith("-"):
+        if tok.startswith("-") and tok != "-":
             print(f"[wingbox inspect] ERROR: unknown option {tok!r}\n{INSPECT_USAGE}", file=sys.stderr)
             return 2
         if files is None:
@@ -2934,8 +2935,15 @@ def _inspect_command(rest: list[str], cwd: str) -> int:
         idx += 1
 
     root = root_arg or _find_root(cwd) or cwd
-    if not no_refresh:
+    if files and "-" in files and (checks != ["behavior"] or files != ["-"] or diff_ref is not None):
+        print("[wingbox inspect] '-' requires only --check behavior", file=sys.stderr)
+        return 2
+    if not no_refresh and files != ["-"]:
         _refresh_before_query(["inspect", "--root", root], cwd)
+    if checks == ["behavior"]:
+        load_script("architecture")
+        from architecture import behavior
+        return behavior.run(root, cwd, files, diff_ref, fmt, strict)
 
     load_script("architecture")
     from architecture import inspections

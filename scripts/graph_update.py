@@ -441,6 +441,7 @@ def update_graph(root: str, changed: list[str], fragments_path: str, jobs: int =
     _write_cache(root, fingerprint, configs, new_list)
     builder._atomic_write_text(output_path, content)
     builder._atomic_write_text(builder.uses_path(output_path), uses)
+    builder.execution_log.report_rebuild(root, content)
     builder.publish_layer_guesses(root, nodes_out)
     unchanged = {node_id: stored[node_id].line for node_id in context.id_to_result if node_id not in redo}
     builder.write_fragments(fragments_path, new_key, fragments, root, exclusions, unchanged)

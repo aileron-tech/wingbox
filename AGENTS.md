@@ -63,6 +63,11 @@ this file applies to you.
   an id that two tests carry, writes nothing and exits 1. The other pages of `docs/assurance/` are
   written by hand and cite their sources; a statement the sources do not
   support is written "not assessed".
+- Keep this repository limited to the public distribution. Develop unpublished
+  research, its tests, examples and evidence in the separate private research
+  workspace. For a release, start from public main and review the exact files,
+  history and archives before pushing. Move an experimental feature here only
+  with explicit maintainer approval for that feature.
 - This repository is public. Code, tests, documentation, commit messages and
   pull request texts contain no names of real clients, employers, internal
   projects, repositories, hosts or people; examples use invented paths. Check

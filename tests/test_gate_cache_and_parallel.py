@@ -326,6 +326,59 @@ class GateParallelDeterminismTest(unittest.TestCase):
 
 
 class RealtimeWatchAndMcpTest(unittest.TestCase):
+    def test_execution_watch(self) -> None:
+        """/* REQ-GATE-PERF-011: Follow only complete runtime observations and rebind them after rebuilding. */"""
+        import hashlib
+        import re
+        with tempfile.TemporaryDirectory(prefix="wb-execution-") as tmp:
+            root = Path(tmp)
+            code = "class App { run(){if(this.active)this.bus.send()} }"
+            _init_git_repo(root, {"app.ts": code})
+            built = _run_wingbox(["build", "."], root)
+            self.assertEqual(0, built.returncode, built.stderr)
+            index = root / ".wingbox/index.sexp"
+            log = root / ".wingbox/graph-runtime.sexp"
+            graph = index.read_text()
+            tree, commit = re.findall(r"built-from :tree (\w+) :commit (\w+)", graph)[0]
+            key = hashlib.sha256(b"app.ts").hexdigest()
+            digest = hashlib.sha256(code.encode()).hexdigest()
+            event = (f"(execution {tree} {commit} {key} {digest} 12345678-0000-0000-0000-000000000000 "
+                     "control 123 quickjs resolved invoke:run branch:1:21:true effect:this.bus.send)\n")
+            log.write_text(event)
+            ready = _run_wingbox(["watch", ".", "--ndjson", "--once"], root)
+            summary = json.loads(ready.stdout)["runtime"]
+            self.assertEqual(summary["matched"], 1)
+            self.assertEqual(summary["movements"][-1]["to"], "effect:this.bus.send")
+            env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(SRC_DIR), str(SCRIPTS_DIR)]))
+            with subprocess.Popen([sys.executable, "-m", "wingbox", "watch", ".", "--ndjson", "--interval",
+                                   "80", "--max-events", "2"], cwd=root, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                watchdog = threading.Timer(20, proc.kill)
+                watchdog.start()
+                try:
+                    assert proc.stdout is not None
+                    self.assertEqual(json.loads(proc.stdout.readline())["event"], "ready")
+                    with log.open("a") as stream:
+                        stream.write(event.replace("control", "variant").rstrip())
+                        stream.flush()
+                        time.sleep(0.25)
+                        stream.write("\n")
+                    update = json.loads(proc.stdout.readline())
+                    self.assertEqual(update["runtime"]["matched"], 2)
+                    self.assertEqual(update["runtime"]["movements"][-1]["count"], 2)
+                    self.assertEqual(update["changed"]["modified"], [])
+                finally:
+                    watchdog.cancel()
+                    if proc.poll() is None:
+                        proc.terminate()
+            before = log.read_bytes()
+            (root / "app.ts").write_text(code.replace("this.active", "!this.active"))
+            rebuilt = _run_wingbox(["build", "."], root)
+            self.assertIn("0 current, 2 historical", rebuilt.stdout + rebuilt.stderr)
+            summary = json.loads(_run_wingbox(["watch", ".", "--ndjson", "--once"], root).stdout)["runtime"]
+            self.assertEqual((summary["matched"],summary["historical"],summary["movements"]), (0,2,[]))
+            self.assertEqual(log.read_bytes(), before)
+
     def test_realtime_session_memory_hit_and_incremental_1hop_merge(self) -> None:
         """/* REQ-GATE-PERF-008: RealtimeGateSession serves unchanged polls via memory_hit and on a single-file edit re-evaluates incrementally over the changed file and its 1-hop reverse-import dependents. */"""
         with tempfile.TemporaryDirectory(prefix="wb-rt-") as tmp:

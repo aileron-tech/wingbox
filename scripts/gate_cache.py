@@ -18,7 +18,7 @@ import stat
 import sys
 import threading
 import time
-from typing import AbstractSet, Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import AbstractSet, Any, Callable, Mapping, Optional, Sequence
 
 if __package__:
     from . import portable as _portable
@@ -688,7 +688,8 @@ def build_merkle_tree(
                             if not wname.endswith(".sexp"):
                                 continue
                             if (
-                                wname.startswith("index")
+                                wname == "graph-runtime.sexp"  # Observations never change source identity.
+                                or wname.startswith("index")
                                 or wname.startswith("cache")
                                 or wname.endswith(".tmp")
                                 or wname.endswith(".lock")
