@@ -1,5 +1,22 @@
 # Completion Log
 
+## 2026-12-24 - Run the Wingbox 0.32.0 check on pull requests
+
+- 6.1 to 6.3. The plugin pins match 3712db7. The local suite with the
+  updated pins ran 1,479 tests with two skips and no failures. The
+  distributions, MCP entry and extension are unchanged.
+- 6.4. All 283 action tests passed locally. The release workflow
+  https://github.com/aileron-tech/wingbox-action/actions/runs/51594213730
+  passed all 14 jobs, including the fixture on Linux, macOS and Windows.
+  Tags v1 and v1.9.3 both resolve to 26422d2. Marketplace shows v1.9.3.
+  The workflow here now uses that commit. GitHub declined a rerun of
+  example run 44561056389, so its comment still shows 0.19.1. The
+  GitLab templates were tested locally. No live GitLab test project was
+  identified for this release.
+- 6.5. Deployed wingbox-site 8ebc445. Checked the release notes, license,
+  install and CI examples on wingbox.dev. Six pages returned HTTP 200
+  and fit at 390 and 1440 pixels. No benchmark results changed.
+
 ## 2026-12-24 - Pin the plugins to the Wingbox 0.32.0 release
 
 - 6.1. tools/verify_release.py 0.32.0 --strict-optional passed. The two
