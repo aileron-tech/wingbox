@@ -23,4 +23,4 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           fetch-depth: 0   # the base commit is checked out next to the head
-      - uses: aileron-tech/wingbox-action@5d29a661624165ed7b2850513021910fec4c71cf  # v1.9.2
+      - uses: aileron-tech/wingbox-action@26422d2e396860ad5d6c45b60ba29b2174ea2536  # v1.9.3
