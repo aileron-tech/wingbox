@@ -1,5 +1,13 @@
 # Completion Log
 
+## 2026-12-24 - Release 0.32.0
+
+A method can change a field that another method reads. Index direct reads,
+writes and branch decisions and expand local calls on request. Show recursive
+cycles without guessing the maximum depth. Keep observed transitions in their
+own stream so an unrelated edit need not invalidate a recorded chain.
+The local CLI, graph and watch regression tests passed (15 tests).
+
 ## 2026-12-24 - Pin both local plugins to the published 0.31.2 commit
 
 - 6.1. The clean release check passed for PyPI, the HTTP package, release

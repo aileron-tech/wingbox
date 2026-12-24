@@ -225,6 +225,7 @@ class FileResult:
     diagnostics: list[dict] = field(default_factory=list)
     incomplete: str = ""
     vuex: dict = field(default_factory=dict)
+    state_edges: list[tuple[int, str, str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
