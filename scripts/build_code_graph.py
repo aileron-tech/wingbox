@@ -309,7 +309,7 @@ def prepare_wingbox_directory(root: str) -> None:
 # 3: Python results carry module_loads and registry_calls.
 # 6: validation is read from the syntax tree and stored with its evidence.
 # 7: results carry the lines of their import statements (import_lines, line of a name) and text_hash.
-CACHE_SCHEMA_VERSION = 9
+CACHE_SCHEMA_VERSION = 10
 RESOLUTION_CONFIGS_FIELD = "resolution_configs"  # in cache.json: resolution_config_digest of the build
 MAP_SCHEMA_VERSION = 2
 BUILDER_CONFIG_VERSION = "2026-12-21-vue"
@@ -2324,7 +2324,7 @@ def build_graph(
     return Ok(assemble_graph(context, results, fragments, reused))
 
 
-FRAGMENTS_SCHEMA_VERSION = 4  # 4: Vue Options API local calls, exact spans, render/register uses, and test-resource refs
+FRAGMENTS_SCHEMA_VERSION = 5  # Include qualified TypeScript methods and their local calls.
 
 
 def fragment_record(node_id: str, fragment: ModuleFragment) -> list:
@@ -3535,7 +3535,7 @@ def analyze_project_lsp(
                 for old_ent in r.entities:
                     if old_ent["name"] not in lsp_names:
                         new_entities.append(old_ent)
-                        if old_ent["name"] not in new_exports:
+                        if old_ent["name"] not in new_exports and "." not in old_ent["name"]:
                             new_exports.append(old_ent["name"])
                 r.entities = new_entities
                 r.exported_names = list(set(new_exports))
@@ -3577,6 +3577,9 @@ def analyze_project_lsp(
 
             for ent in r.entities:
                 ent_name = ent["name"]
+                if "." in ent_name and r.language in ("typescript", "tsx", "javascript"):
+                    # Local class methods already have AST spans and qualified call edges.
+                    continue
                 ent_line_0 = ent["line"] - 1
                 ent_col = find_entity_column(content, ent_name, ent["line"])
 
@@ -4198,7 +4201,9 @@ def render_sexp(
             # A name with a bracket in it (the C++ call operator `operator()`) is written quoted.
             written = _fact_atom(name)
             if not bases and not deco and not methods:
-                lines.append(f"({kind_tag} {sid} {written} {line_num} :eid {eid})")
+                end = ent.get("end_line", 0)
+                span = f" :end {end}" if kind_tag == "fn" and "." in name and end else ""
+                lines.append(f"({kind_tag} {sid} {written} {line_num} :eid {eid}{span})")
             else:
                 parts = [f"({kind_tag} {sid} {written} {line_num} :eid {eid}"]
                 if bases:
@@ -4859,9 +4864,9 @@ def write_use_positions(map_path: str, root: str) -> Result[UsePositions, str]:
         vuex_extra_all: dict[str, list[tuple[int, int, str, str, str]]] = {}
         if any(getattr(r, "vuex", None) for r in id_to_result.values()):
             if __package__:
-                from .lang.typescript.vuex import vuex_uses_for_modules
+                from .lang.vue import vuex_uses_for_modules
             else:
-                from lang.typescript.vuex import vuex_uses_for_modules
+                from lang.vue import vuex_uses_for_modules
             vuex_extra_all = vuex_uses_for_modules(
                 id_to_result,
                 lambda spec, src: resolve_import("typescript", spec, src),

@@ -308,6 +308,7 @@ def compute_module_spans_from_data(
     entities: Sequence[tuple[str, str, int]],
     exports_set: frozenset[str] | set[str],
     stripped_lines: Optional[Sequence[str]] = None,
+    ends: Optional[Mapping[tuple[str, int], int]] = None,
 ) -> tuple[EntitySpan, ...]:
     """Pure entity span computation from already-loaded lines and `(name, kind, line)` tuples."""
     sorted_entities = sorted(entities, key=lambda e: (e[2], e[0]))
@@ -320,7 +321,7 @@ def compute_module_spans_from_data(
         ).splitlines()
     for idx, (ename, ekind, eline) in enumerate(sorted_entities):
         next_line = sorted_entities[idx + 1][2] if idx + 1 < len(sorted_entities) else (len(lines) + 1)
-        end_line = (
+        end_line = (ends and ends.get((ename, eline))) or (
             infer_entity_end_line(lines, eline, lang, next_line, stripped_lines=stripped_lines)
             if lines
             else eline
@@ -382,7 +383,8 @@ def compute_module_spans(
     lang = g.module_lang(module_id)
     lines = _read_lines_cached(abs_path, file_cache) or []
     exports_set = set(g.exports.get(module_id, ()))
-    result = compute_module_spans_from_data(module_id, rel_path, lang, lines, entities, exports_set)
+    ends = {(e.name, e.line): e.end_line for e in g.entities.get(module_id, ()) if e.end_line}
+    result = compute_module_spans_from_data(module_id, rel_path, lang, lines, entities, exports_set, ends=ends)
     span_cache[module_id] = result
     return result
 

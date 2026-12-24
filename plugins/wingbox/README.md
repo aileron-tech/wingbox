@@ -20,7 +20,7 @@ Project page: https://wingbox.dev. Source: https://github.com/aileron-tech/wingb
 
 ## Requirements
 
-The plugin runs the open-source `wingbox` command (MIT, on PyPI). Install it
+The plugin runs the open-source `wingbox` command (AGPL-3.0-only, on PyPI). Install it
 once:
 
 ```bash
@@ -75,4 +75,4 @@ https://github.com/aileron-tech/wingbox/blob/main/SECURITY.md.
 
 ## License
 
-MIT, see LICENSE.
+AGPL-3.0-only, see LICENSE.

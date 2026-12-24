@@ -45,7 +45,7 @@ class ClaudePluginTest(unittest.TestCase):
         self.assertEqual(manifest["name"], "wingbox")
         self.assertEqual(manifest["version"], PLUGIN_VERSION)
         self.assertEqual(manifest["author"]["name"], "Aileron Technologies")
-        self.assertEqual(manifest["license"], "MIT")
+        self.assertEqual(manifest["license"], "AGPL-3.0-only")
         self.assertEqual(manifest["homepage"], "https://wingbox.dev")
         self.assertEqual(manifest["repository"], "https://github.com/aileron-tech/wingbox")
         self.assertTrue(manifest["description"] and manifest["keywords"])
@@ -143,13 +143,14 @@ class CodexPluginTest(unittest.TestCase):
 
 class SkillCopyTest(unittest.TestCase):
     def test_copy_is_identical(self) -> None:
-        """/* REQ-PLUGIN-003: the plugin's skill must be byte for byte SKILL.md of the repository, and its LICENSE the repository's; `tools/sync_plugin.py --check` must pass on the repository. */"""
+        """/* REQ-PLUGIN-003: the plugin's skill must be byte for byte SKILL.md of the repository, and its LICENSE and NOTICE the repository's; `tools/sync_plugin.py --check` must pass on the repository. */"""
         skill = PLUGIN / "skills" / "wingbox"
         copied = sorted(p.relative_to(skill).as_posix() for p in skill.rglob("*") if p.is_file())
         self.assertEqual(copied, sorted(SKILL_SOURCES))
         for name in SKILL_SOURCES:
             self.assertEqual((skill / name).read_bytes(), (REPO / name).read_bytes(), name)
         self.assertEqual((PLUGIN / "LICENSE").read_bytes(), (REPO / "LICENSE").read_bytes())
+        self.assertEqual((PLUGIN / "NOTICE").read_bytes(), (REPO / "NOTICE").read_bytes())
         result = subprocess.run(
             [sys.executable, str(REPO / "tools" / "sync_plugin.py"), "--check"], capture_output=True, text=True
         )
@@ -159,7 +160,7 @@ class SkillCopyTest(unittest.TestCase):
         """/* REQ-PLUGIN-004: after SKILL.md or the version in pyproject.toml changes, `tools/sync_plugin.py --check` must exit 1 and name each stale file, and `tools/sync_plugin.py` must rewrite the skill copy, the version in both manifests and the pinned commit of every uvx command. */"""
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "repo"
-            for name in ("SKILL.md", "LICENSE", "pyproject.toml"):
+            for name in ("SKILL.md", "LICENSE", "NOTICE", "pyproject.toml"):
                 (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / name, copy / name)
             for folder in ("plugins", "tools", "docs"):
@@ -192,7 +193,7 @@ class NoGitTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "repo"
             copy.mkdir()
-            for name in ("pyproject.toml", "SKILL.md", "LICENSE"):
+            for name in ("pyproject.toml", "SKILL.md", "LICENSE", "NOTICE"):
                 shutil.copy(REPO / name, copy / name)
             for folder in ("plugins", "tools", "docs"):
                 shutil.copytree(REPO / folder, copy / folder)
@@ -294,7 +295,7 @@ class SkillBundleTest(unittest.TestCase):
             self.assertFalse(path.is_symlink(), path)
             if path.is_file():
                 self.assertFalse(path.read_bytes().startswith(b"#!"), path)
-                if path.name != "LICENSE":
+                if path.name not in {"LICENSE", "NOTICE"}:
                     self.assertIn(path.suffix.lower(), DIRECTORY_SUFFIXES, path)
         self.assertTrue((SKILL_BUNDLE / manifest["icon"]).is_file())
         self.assertGreaterEqual(len((SKILL_BUNDLE / "README.md").read_text().split()), 40)
@@ -307,7 +308,7 @@ class SkillBundleTest(unittest.TestCase):
         self.assertEqual((SKILL_BUNDLE / "LICENSE").read_bytes(), (REPO / "LICENSE").read_bytes())
         with tempfile.TemporaryDirectory() as tmp:
             copy = Path(tmp) / "repo"
-            for name in ("SKILL.md", "LICENSE", "pyproject.toml"):
+            for name in ("SKILL.md", "LICENSE", "NOTICE", "pyproject.toml"):
                 (copy / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / name, copy / name)
             for folder in ("plugins", "tools", "docs"):
@@ -449,7 +450,7 @@ class OpenAIPackageTest(unittest.TestCase):
                 self.assertFalse(any(name.startswith((".claude-plugin/", "hooks/", "scripts/")) for name in archive.namelist()))
 
     def test_zip_packages(self) -> None:
-        """/* REQ-PLUGIN-013: `tools/build_openai_plugin.py --out DIR` must write the skills-only ZIP wingbox-openai-plugin-<version>.zip (Codex manifest with requires_local_executor and no MCP, skill, icon, the package README of docs/store, LICENSE; no .mcp.json, hooks, .claude-plugin, scripts or bin) and wingbox-openai-plugin-<version>-local-mcp.zip that also holds .mcp.json and declares it. */"""
+        """/* REQ-PLUGIN-013: `tools/build_openai_plugin.py --out DIR` must write the skills-only ZIP wingbox-openai-plugin-<version>.zip (Codex manifest with requires_local_executor and no MCP, skill, icon, the package README of docs/store, LICENSE and NOTICE; no .mcp.json, hooks, .claude-plugin, scripts or bin) and wingbox-openai-plugin-<version>-local-mcp.zip that also holds .mcp.json and declares it. */"""
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(
                 [sys.executable, str(REPO / "tools" / "build_openai_plugin.py"), "--out", tmp],
@@ -467,7 +468,7 @@ class OpenAIPackageTest(unittest.TestCase):
                 self.assertEqual(archive.read("skills/wingbox/SKILL.md"), (REPO / "SKILL.md").read_bytes())
                 readme = archive.read("README.md")
             self.assertEqual(readme, (REPO / "docs" / "store" / "openai-package-README.md").read_bytes())
-            self.assertTrue({"README.md", "LICENSE", "assets/icon.png", "skills/wingbox/SKILL.md"} <= names)
+            self.assertTrue({"README.md", "LICENSE", "NOTICE", "assets/icon.png", "skills/wingbox/SKILL.md"} <= names)
             self.assertFalse([n for n in names if n.startswith((".mcp.json", "hooks", ".claude-plugin", "scripts", "bin/"))])
             self.assertIs(manifest["requires_local_executor"], True)
             self.assertNotIn("mcpServers", manifest)

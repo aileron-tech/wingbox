@@ -9,11 +9,11 @@ if TYPE_CHECKING:
     from tree_sitter import Language as _TsLanguage
     from tree_sitter import Node
 
-from ..interface import BindingPayload, Entity, FileResult, ImportedName, UsePayload
+from ..interface import BindingPayload, Entity, FileResult, ImportedName, SourceRelationPayload, UsePayload
 from ..purpose import infer_purpose
 from ..source import add_import_line, detect_naming, file_hash
 from .javascript import is_javascript_file
-from .symbols import declared_type, module_bindings, module_names, use_sites
+from .symbols import declared_type, local_method_calls, module_bindings, module_names, use_sites
 from .validation import validation_evidence
 
 
@@ -91,6 +91,26 @@ def _member_name(node: Node | None) -> str:
         return ""
     name = _node_text(node)
     return name if name.isprintable() and "\\" not in name else ""
+
+
+def _method_entities(node: Node, owner: str) -> list[Entity]:
+    body = node.child_by_field_name("body")
+    result: dict[str, Entity] = {}
+    if body is None:
+        return []
+    for member in body.named_children:
+        if member.type == "public_field_definition":
+            value = member.child_by_field_name("value")
+            if value is None or value.type != "arrow_function":
+                continue
+        elif member.type not in ("method_definition", "abstract_method_signature", "method_signature"):
+            continue
+        key = member.child_by_field_name("name")
+        name = _member_name(key)
+        if key is not None and name and name != "constructor":
+            result[name] = Entity(name=f"{owner}.{name}", kind="function", line=key.start_point.row + 1,
+                                  end_line=_node_end_line(member), methods=[], decorators=[], bases=[])
+    return list(result.values())
 
 
 def _ts_get_methods(node) -> list[str]:  # type: ignore[no-untyped-def]
@@ -497,6 +517,7 @@ def parse_typescript_treesitter(
                 name=name, kind="class", line=line, end_line=_node_end_line(target),
                 methods=methods, decorators=decorators, bases=ext + impl,
             ))
+            entities.extend(_method_entities(target, name))
             exported_names.append(name)
 
         # -- Abstract class: an entity like a class; its heritage stays out of the
@@ -511,6 +532,7 @@ def parse_typescript_treesitter(
                 methods=_ts_get_methods(target),
                 decorators=_ts_get_decorators(node if is_export else target), bases=[],
             ))
+            entities.extend(_method_entities(target, name))
             exported_names.append(name)
 
         # -- Namespace --
@@ -641,10 +663,12 @@ def parse_typescript_treesitter(
     from ..vue import extract_static_test_resources, extract_vuex_file_facts
 
     vuex_facts = extract_vuex_file_facts(root, content)
-    relations = [
+    relations: list[SourceRelationPayload] = [
         {"target": target_abs, "relation": "test-resource", "line": rline}
         for target_abs, rline in (extract_static_test_resources(root, path) if content_hash is None else ())
     ]
+    if any(entity.kind == "class" for entity in entities):
+        relations.extend(local_method_calls(root, lang, path))
     file_lang = "tsx" if path.endswith(".tsx") else "typescript"
     if is_javascript:
         file_lang = "javascript"

@@ -8,7 +8,7 @@
   },
   "homepage": "https://platform.aileron-tech.com",
   "repository": "https://github.com/aileron-tech/wingbox",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "keywords": [
     "code-graph",
     "blast-radius",

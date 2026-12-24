@@ -106,4 +106,4 @@ cut by an idle timeout on the way. The server keeps no session and opens no
 stream of its own: `GET` and `DELETE` are answered 405. Calls run one after
 another, as on stdio.
 
-License: MIT.
+License: AGPL-3.0-only.

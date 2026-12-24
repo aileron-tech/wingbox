@@ -21,7 +21,7 @@ Project page: https://wingbox.dev. Source: https://github.com/aileron-tech/wingb
 
 ## Requirements
 
-A local shell (desktop) and the open-source `wingbox` command, MIT licensed,
+A local shell (desktop) and the open-source `wingbox` command, licensed under AGPL-3.0-only,
 installed once from PyPI:
 
 ```bash
@@ -40,4 +40,4 @@ https://github.com/aileron-tech/wingbox/blob/main/docs/store/PRIVACY.md.
 
 ## License
 
-MIT, see LICENSE.
+AGPL-3.0-only, see LICENSE.

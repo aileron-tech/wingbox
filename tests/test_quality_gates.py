@@ -677,6 +677,34 @@ class TestIntegrityFamilyTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class SecurityFamilyTests(unittest.TestCase):
+    def test_c_logging_requires_a_call(self) -> None:
+        """/* REQ-SEC-022: SEC002 reports C logging calls at the callee, ignoring prose, literals and declarations. */"""
+        path = "plugin/auth_channel.c"
+        header = (
+            '#include "core.h"\n'
+            "void sendWebhook(const char *);\n"
+            "// data segment.\n"
+            "/* captureMessage(\"unused\"); */\n"
+            'const char *text = "segment.track() and postWebhook(";\n'
+            "void send(void) {\n"
+            "  int value = segment.count;\n"
+        )
+        files = {path: header + "}\n", "plugin/core.h": "void send(void);\n"}
+        files.update({f"plugin/part{i}.c": '#include "core.h"\n' for i in range(4)})
+        with _GateRepo(files) as repo:
+            def findings(ref: Optional[str] = None):
+                gates = quality_gates.run_quality_gates(str(repo.root), checks=["security"], diff_ref=ref)
+                return [(f.file, f.line, f.metadata["sink_line"]) for f in _findings_for(gates, "SEC002")]
+
+            self.assertEqual([], findings())
+            for call in ('segment.track("event");', 'sendWebhook("event");'):
+                repo.write(path, header + "\n  " + call + "\n}\n")
+                repo.rebuild()
+                self.assertEqual([(path, 9, 9)], findings())
+                self.assertEqual([(path, 9, 9)], findings("HEAD"))
+                self.assertEqual([(path, 9, 9)], findings())
+
+
     def test_sec001_sibling_route_auth_guard_parity(self) -> None:
         files = {
             "src/routes/users.ts": (

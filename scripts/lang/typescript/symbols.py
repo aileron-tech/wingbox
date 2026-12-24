@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Iterator
 if TYPE_CHECKING:
     from tree_sitter import Language, Node, Query
 
-from ..interface import BindingPayload, UsePayload
+from ..interface import BindingPayload, SourceRelationPayload, UsePayload
 
 Segment = tuple[str, int, int]
 
@@ -465,6 +465,8 @@ def _enclosing_class(node: Node) -> str:
     """The class `this` names at node: a class declared at module level; "" otherwise."""
     current = node.parent
     while current is not None:
+        if current.type in _FUNCTION_NODES and current.type not in ("arrow_function", "method_definition"):
+            return ""
         if current.type in _CLASS_NODES:
             holder = current.parent
             if current.type != "class" and holder is not None and (
@@ -474,6 +476,29 @@ def _enclosing_class(node: Node) -> str:
             return ""
         current = current.parent
     return ""
+
+
+def local_method_calls(root: Node, language: Language, path: str) -> list[SourceRelationPayload]:
+    """Resolve this.method() through arrows to the owning class member."""
+    from tree_sitter import QueryCursor
+
+    calls: list[SourceRelationPayload] = []
+    for _, match in QueryCursor(_queries(language)[1]).matches(root):
+        receiver, member = match["receiver"][0], match["method"][0]
+        if receiver.type != "this":
+            continue
+        owner = _enclosing_class(receiver)
+        if not owner:
+            continue
+        source = receiver.parent
+        while source and source.type not in ("method_definition", "public_field_definition"):
+            source = source.parent
+        if not source or not source.parent or source.parent.type != "class_body":
+            continue
+        name = _text(source.child_by_field_name("name"))
+        calls.append({"target": path, "relation": "calls", "source_entity": f"{owner}.{name}",
+                      "target_entity": f"{owner}.{_text(member)}", "line": member.start_point.row + 1})
+    return calls
 
 
 def use_sites(

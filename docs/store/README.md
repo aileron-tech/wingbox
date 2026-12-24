@@ -29,8 +29,8 @@ directory (claude.ai, Cowork, Claude Code) and in the OpenAI plugin directory
 | Support | https://github.com/aileron-tech/wingbox/issues |
 | Security reports | https://github.com/aileron-tech/wingbox/blob/main/SECURITY.md: GitHub private vulnerability reporting ("Report a vulnerability" on the Security tab; enabled), acknowledgement within 7 days, latest release supported |
 | Privacy | https://github.com/aileron-tech/wingbox/blob/main/docs/store/PRIVACY.md ([PRIVACY.md](PRIVACY.md)) |
-| Terms | https://github.com/aileron-tech/wingbox/blob/main/LICENSE (MIT) |
-| License | MIT |
+| Terms | https://github.com/aileron-tech/wingbox/blob/main/LICENSE (AGPL-3.0-only) |
+| License | AGPL-3.0-only |
 | Icon | `plugins/wingbox/assets/icon.png`, 512 x 512 PNG, drawn from `docs/assets/wingbox-social-preview.svg`; source [icon.svg](icon.svg) |
 | Screenshots | [screenshots/](screenshots): 1200 x 1000 PNG maps of public repositories (svelte, chrome-devtools-mcp, arcane) with the blast radius panel |
 
@@ -46,7 +46,7 @@ Long description:
 > and TSX, Rust, C and C++, C#, Java, Go, Ruby and Ruby on Rails, PHP and
 > Laravel, Dart and Flutter with tree-sitter, and writes an offline HTML map of the
 > repository. Everything runs on your
-> computer with the open-source wingbox command (MIT, on PyPI): no code, graph
+> computer with the open-source wingbox command (AGPL-3.0-only, on PyPI): no code, graph
 > or question is sent anywhere. The plugin needs a local shell and the
 > command, installed once with pipx install wingbox.
 
@@ -117,14 +117,14 @@ Plugin bundle. Repository `aileron-tech/wingbox`, plugin path
 | Public GitHub repository holding `.claude-plugin/plugin.json` in the plugin folder | ready after merge |
 | `claude plugin validate --strict` passes | ready (plugin folder and marketplace pass with no warning on Claude Code 2.1.325) |
 | Name: lowercase, distinctive, not reserved; `description`, `author`, `version` set | ready |
-| README of at least 40 words and a license in the plugin folder | ready (`plugins/wingbox/README.md`, `LICENSE`, `license: MIT`) |
+| README of at least 40 words and a license in the plugin folder | ready (`plugins/wingbox/README.md`, `LICENSE`, `license: AGPL-3.0-only`) |
 | No symlinks, submodules, LFS, system files; every file the plugin runs inside the plugin folder; no top-level `bin/` | ready (tested) |
 | Directory listing fields `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl` in `plugin.json` | ready; the privacy URL resolves once this branch is merged |
 | Every `uvx` command of the manifest pinned to a full commit (`uvx --from git+https://github.com/aileron-tech/wingbox@<40-char commit>`, the release tag's commit; a PyPI version alone is refused as a pin) | ready |
 | Software Directory Policy 5E: every MCP tool carries annotations (`title`, `readOnlyHint`, `destructiveHint`; also `idempotentHint`, `openWorldHint`) | ready (tested, REQ-MCP-011): `build_graph` is the only tool that is not read-only, none is destructive or open-world |
 | Policy 5C: tool names under 64 characters | ready (tested, REQ-MCP-012) |
 | Software Directory Terms: a mechanism to receive vulnerability reports | ready: [SECURITY.md](../../SECURITY.md), GitHub private vulnerability reporting enabled |
-| Listing `termsOfServiceUrl` | ready: the MIT LICENSE |
+| Listing `termsOfServiceUrl` | ready: the AGPL-3.0-only LICENSE |
 | Data handling questions, compliance contact email, four acknowledgements | maintainer, answers above |
 
 Expected review outcome: the version is "held for a reviewer", not blocked.
