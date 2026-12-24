@@ -1,5 +1,22 @@
 # Completion Log
 
+## 2026-12-24 - Pin both local plugins to the published 0.31.2 commit
+
+- 6.1. The clean release check passed for PyPI, the HTTP package, release
+  artifacts, SHA-256, MCPB, the registry and Homebrew. A clean CLI install
+  ran build and impact. The HTTP help command and the extension URL worked.
+  Docker, docs, the quality gate and publish-mcp passed. The full remote
+  matrix still had queued macOS jobs at the time of this check.
+- 6.2. The CLI, local manifests and package descriptions now refer to the
+  same release. Rebuilt the OpenAI archives and checked sync_plugin.py.
+- 6.3. The registry reports 0.31.2 active. The hosted plugin keeps its
+  own version. No marketplace submission.
+- 6.4. wingbox-action PR 45 updates the default for GitHub and GitLab.
+  The action release and live example checks are pending the CI matrix.
+- 6.5. Built and checked six pages locally at 390 and 1440 pixels.
+  Deployment follows the action release. No benchmark results changed.
+
+
 ## 2026-12-24 - Release 0.31.2
 
 An external logging check in C matched ordinary prose. Parse the callee and
