@@ -286,6 +286,15 @@ class DocSearchHit:
     line: int
     doc: str
     score: float
+    pool_id: int = -1
+
+
+@dataclass(frozen=True)
+class PoolSearchHit:
+    pool_id: int
+    doc: str
+    score: float
+    refs: tuple[dict[str, Any], ...]
 
 
 class DocIndex:
@@ -302,6 +311,8 @@ class DocIndex:
         }
         self._bm25: Optional[_BM25Index] = None
         self._bm25_meta: list[tuple[str, str, str, int, int]] = []  # (node_id, entity, kind, line, pool_id)
+        self._pool_bm25: Optional[_BM25Index] = None
+        self._pool_refs: dict[int, list[dict[str, Any]]] = {}
 
     @property
     def pool_size(self) -> int:
@@ -424,6 +435,53 @@ class DocIndex:
                 line=line,
                 doc=self._pool[pid],
                 score=round(hit.score, 4),
+                pool_id=pid,
+            ))
+        return out
+
+    def _ensure_pool_bm25(self) -> _BM25Index:
+        if self._pool_bm25 is not None:
+            return self._pool_bm25
+        idx = _BM25Index()
+        refs: dict[int, list[dict[str, Any]]] = {pid: [] for pid in range(len(self._pool))}
+        for nid in sorted(self._by_node):
+            entry = self._by_node[nid]
+            mod_id = entry.get("module")
+            if isinstance(mod_id, int) and 0 <= mod_id < len(self._pool):
+                refs[mod_id].append({"node_id": nid, "entity": "", "kind": "module", "line": 1})
+            raw_ents = entry.get("entities")
+            if isinstance(raw_ents, Mapping):
+                for ename, rec in sorted(raw_ents.items()):
+                    if not isinstance(rec, Mapping):
+                        continue
+                    pid = rec.get("id")
+                    if isinstance(pid, int) and 0 <= pid < len(self._pool):
+                        refs[pid].append({
+                            "node_id": nid,
+                            "entity": str(ename),
+                            "kind": str(rec.get("kind", "")),
+                            "line": int(rec.get("line", 0)),
+                        })
+        for pid, text in enumerate(self._pool):
+            idx.add_document(str(pid), text)
+        self._pool_bm25 = idx
+        self._pool_refs = refs
+        return idx
+
+    def search_pool(self, query: str, *, top_k: int = 20) -> list[PoolSearchHit]:
+        """Run BM25 search directly over the deduplicated string pool and attach all referencing node_ids."""
+        if not query or not query.strip() or not self._pool:
+            return []
+        idx = self._ensure_pool_bm25()
+        raw_hits = idx.search(query, top_k=top_k)
+        out: list[PoolSearchHit] = []
+        for hit in raw_hits:
+            pid = int(hit.doc_id)
+            out.append(PoolSearchHit(
+                pool_id=pid,
+                doc=self._pool[pid],
+                score=round(hit.score, 4),
+                refs=tuple(self._pool_refs.get(pid, ())),
             ))
         return out
 

@@ -5505,9 +5505,26 @@ def find_type_json(g: CodeGraph, name: str) -> dict[str, Any]:
     return {"facts": fact_json.facts_json("\n".join(fact_lines)), "types": types}
 
 
-def docs_json(g: CodeGraph, query: str) -> dict[str, Any]:
-    """Query the sidecar string-pool docstring index by exact node ID or BM25 text search."""
+def docs_json(g: CodeGraph, query: str, *, pool_only: bool = False) -> dict[str, Any]:
+    """Query the sidecar string-pool docstring index by exact node ID, BM25 doc search, or BM25 string-pool search."""
     docs = g._get_doc_index()
+    if pool_only:
+        pool_hits = docs.search_pool(query, top_k=20)
+        return {
+            "mode": "pool",
+            "query": query,
+            "pool_size": docs.pool_size,
+            "node_count": docs.node_count,
+            "hits": [
+                {
+                    "pool_id": h.pool_id,
+                    "doc": h.doc,
+                    "score": h.score,
+                    "refs": list(h.refs),
+                }
+                for h in pool_hits
+            ],
+        }
     resolved = g.resolve_module(query)
     if len(resolved) == 1 and query in (resolved[0], g.module_to_file(resolved[0])):
         nid = resolved[0]
@@ -5530,6 +5547,7 @@ def docs_json(g: CodeGraph, query: str) -> dict[str, Any]:
                 "entity": h.entity,
                 "kind": h.kind,
                 "line": h.line,
+                "pool_id": h.pool_id,
                 "doc": h.doc,
                 "score": h.score,
             }
@@ -5538,9 +5556,18 @@ def docs_json(g: CodeGraph, query: str) -> dict[str, Any]:
     }
 
 
-def cmd_docs(g: CodeGraph, query: str) -> None:
-    """Print S-expression docstring facts for a graph node ID or BM25 docstring query."""
-    result = docs_json(g, query)
+def cmd_docs(g: CodeGraph, query: str, *, pool_only: bool = False) -> None:
+    """Print S-expression docstring facts for a graph node ID, BM25 doc query, or BM25 string-pool query."""
+    result = docs_json(g, query, pool_only=pool_only)
+    if result["mode"] == "pool":
+        for h in result["hits"]:
+            ref_nodes = sorted({r["node_id"] for r in h["refs"]})
+            print(
+                f"(doc-pool-hit :id {h['pool_id']} :score {h['score']} :refs {len(h['refs'])} "
+                f"{_sexp_list('nodes', ref_nodes)} :doc {_q(h['doc'])})"
+            )
+        print(f"(result-count {len(result['hits'])})")
+        return
     if result["mode"] == "node":
         nid = result["node_id"]
         if result["module_doc"]:
@@ -7508,7 +7535,9 @@ def _answer(raw_args: list[str], form: str, form_error: Optional[str], graph_sta
     if cmd == "find_function" and len(args) >= 2 and form == "json":
         return 0, find_function_json(g, args[1])
     if cmd == "docs" and len(args) >= 2 and form == "json":
-        return 0, docs_json(g, " ".join(args[1:]))
+        pool_only = "--pool" in args[1:]
+        doc_terms = [a for a in args[1:] if a != "--pool"]
+        return 0, docs_json(g, " ".join(doc_terms), pool_only=pool_only)
     g.gate.stale_files = graph_stale   # boundaries --strict: a graph known to miss changes is not a pass
     return _run_fact_command(g, args, sexp_path, show_all, strict), None
 
@@ -7563,7 +7592,9 @@ def _run_fact_command(g: CodeGraph, args: list[str], sexp_path: str, show_all: b
     elif cmd == "find_type" and len(args) >= 2:
         cmd_find_type(g, args[1])
     elif cmd == "docs" and len(args) >= 2:
-        cmd_docs(g, " ".join(args[1:]))
+        pool_only = "--pool" in args[1:]
+        doc_terms = [a for a in args[1:] if a != "--pool"]
+        cmd_docs(g, " ".join(doc_terms), pool_only=pool_only)
     elif cmd == "find_callchain" and len(args) >= 3:
         depth = int(args[3]) if len(args) >= 4 else 5
         cmd_find_callchain(g, args[1], args[2], depth)

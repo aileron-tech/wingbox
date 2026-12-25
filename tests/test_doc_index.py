@@ -127,6 +127,12 @@ class DocIndexTest(unittest.TestCase):
             self.assertEqual(hits[0].node_id, "engine")
             self.assertEqual(hits[0].entity, "replay_frames")
 
+            # Separate BM25 search directly over the deduplicated string pool fans out to all attached node_ids
+            pool_hits = idx.search_pool("idempotency ledger serializer")
+            self.assertTrue(pool_hits)
+            self.assertEqual(pool_hits[0].doc, "Shared idempotency ledger serializer.")
+            self.assertEqual(sorted(r["node_id"] for r in pool_hits[0].refs), ["a", "b"])
+
     def test_build_publishes_doc_index_and_wires_search_and_find_function(self) -> None:
         """/* REQ-DOC-017: `wingbox build` writes `.wingbox/index.docs.json` alongside `index.sexp`, and `search`, `find_function --json`, and `docs --json` resolve docstrings by graph node_id. */"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -178,6 +184,10 @@ class DocIndexTest(unittest.TestCase):
             self.assertEqual(by_query["mode"], "search")
             self.assertEqual(by_query["hits"][0]["node_id"], "pkg/settlement")
             self.assertEqual(by_query["hits"][0]["entity"], "run_job")
+
+            by_pool = search.docs_json(g, "SEPA wire transfers", pool_only=True)
+            self.assertEqual(by_pool["mode"], "pool")
+            self.assertEqual(by_pool["hits"][0]["refs"][0]["node_id"], "pkg/settlement")
 
 
 if __name__ == "__main__":
