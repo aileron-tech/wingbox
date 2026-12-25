@@ -54,6 +54,10 @@
                                             Remove resolved stale entries from .wingbox/baseline.sexp
     wingbox inspect [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--check NAME] [--min-coverage FLOAT] [--strict] [--format sexp|json|human] [--no-refresh]
                                             Run static code-graph inspections (barrel-export INSP001, surfaces SURF001..SURF003)
+    wingbox behavior-ir [--worker|--stdin|FILE ...] [--format json]
+                                            Extract static polyglot BehaviorIR (TS/JS, Python, Go) via one-shot CLI or persistent NDJSON worker
+    wingbox daemon start|stop|status|--stdio [--socket PATH] [--http HOST:PORT]
+                                            Manage the persistent Wingbox daemon (Unix socket, optional HTTP/HTTPS, or stdio JSON-RPC)
     wingbox surfaces [PATH ...] [--root DIR] [--files PATH ...] [--diff [REF]] [--strict] [--format sexp|json|human] [--no-refresh]
                                             Extract Backend API, Frontend API, and Data Access surfaces and check cross-surface drift (SURF001..SURF003)
     wingbox affected-tests [FILE ...] [--root DIR] [--files FILE ...] [--diff [REF]] [--depth N] [--format sexp|json|human] [--no-refresh]
@@ -3985,6 +3989,14 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return _arch_command(rest, cwd)
     if command == "inspect":
         return _inspect_command(rest, cwd)
+    if command == "behavior-ir":
+        from wingbox import behavior_ir
+
+        return behavior_ir.main(rest, cwd=cwd)
+    if command == "daemon":
+        from wingbox import daemon
+
+        return daemon.main(rest, cwd)
     if command == "surfaces":
         return _surfaces_command(rest, cwd)
     if command == "affected-tests":

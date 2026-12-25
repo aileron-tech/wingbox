@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wingbox-daemon"
+version = "0.32.0"
+description = "Persistent Unix-domain socket and optional HTTP/HTTPS JSON-RPC daemon transport for Wingbox."
+requires-python = ">=3.11"
+license = "AGPL-3.0-only"
+authors = [{ name = "Aileron Technologies" }]
+dependencies = ["wingbox==0.32.0"]
+
+[project.scripts]
+wingbox-daemon = "wingbox_daemon:run"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wingbox_daemon"]
