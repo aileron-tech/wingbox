@@ -1031,6 +1031,34 @@ def _lower_py_stmt(
                 b.add(_ext_call_node(nid, boundary, recv, meth, args, cont, error_next, arg_hint, res_local))
             return entry_id
         expr = _py_expr(stmt.value, self_name, state_fields)
+        pre_calls: list[tuple[str, str, str, list[dict[str, Any]], bool, str, str]] = []
+        if isinstance(stmt.value, ast.BinOp):
+            for operand in (stmt.value.left, stmt.value.right):
+                op_call = _py_extract_call(operand, self_name, state_fields, aliases)
+                if op_call is not None:
+                    b_name, c_recv, c_meth, c_args, c_int, c_hint = op_call
+                    if not c_int and c_recv == "" and c_meth in b.owner_procs:
+                        c_int = True
+                    pre_calls.append((b_name, c_recv, c_meth, c_args, c_int, c_hint, b.fresh("_op")))
+
+        def _wrap_pre_calls(after_id: str) -> str:
+            cur_id = after_id
+            for b_name, c_recv, c_meth, c_args, c_int, c_hint, r_loc in reversed(pre_calls):
+                cid = b.fresh("call")
+                if c_int:
+                    cur_id = b.add({
+                        "id": cid,
+                        "kind": "call_internal",
+                        "proc": c_meth,
+                        "args": c_args,
+                        "resultLocal": r_loc,
+                        "normalNext": cur_id,
+                        "errorNext": error_next,
+                    })
+                else:
+                    cur_id = b.add(_ext_call_node(cid, b_name, c_recv, c_meth, c_args, cur_id, error_next, c_hint, r_loc))
+            return cur_id
+
         attr = _py_self_attr(tgt, self_name)
         if attr is not None:
             if written_props is not None:
@@ -1038,10 +1066,10 @@ def _lower_py_stmt(
                 if ok_s:
                     _record_prop_write(written_props, attr, s_val)
             nid = b.fresh("asg")
-            return b.add({"id": nid, "kind": "assign", "scope": "field", "target": attr, "expr": expr, "next": normal_next})
+            return _wrap_pre_calls(b.add({"id": nid, "kind": "assign", "scope": "field", "target": attr, "expr": expr, "next": normal_next}))
         if isinstance(tgt, ast.Name):
             nid = b.fresh("asg")
-            return b.add({"id": nid, "kind": "assign", "scope": "local", "target": tgt.id, "expr": expr, "next": normal_next})
+            return _wrap_pre_calls(b.add({"id": nid, "kind": "assign", "scope": "local", "target": tgt.id, "expr": expr, "next": normal_next}))
         t_chain = _py_attr_chain(tgt)
         if t_chain and len(t_chain) >= 2:
             if written_props is not None:
@@ -1049,8 +1077,8 @@ def _lower_py_stmt(
                 if ok_s:
                     _record_prop_write(written_props, t_chain[-1], s_val)
             nid = b.fresh("asg")
-            return b.add({"id": nid, "kind": "assign", "scope": "prop", "target": ".".join(t_chain), "expr": expr, "next": normal_next})
-        return normal_next
+            return _wrap_pre_calls(b.add({"id": nid, "kind": "assign", "scope": "prop", "target": ".".join(t_chain), "expr": expr, "next": normal_next}))
+        return _wrap_pre_calls(normal_next)
     if isinstance(stmt, ast.Expr):
         call = _py_extract_call(stmt.value, self_name, state_fields, aliases)
         if call is not None:
@@ -1746,6 +1774,8 @@ def _lower_go_stmt(
                 return b.add(_ext_call_node(cid, boundary, c_recv, meth, args, ret_node, error_next, arg_hint, res_local))
         if not is_err and len(vals) == 2 and last_txt == "nil":
             return return_factory(False, _go_expr(vals[0], recv, state_fields))
+        if is_err and len(vals) > 1:
+            return return_factory(True, {"op": "arr", "items": [_go_expr(v, recv, state_fields) for v in vals]})
         return return_factory(is_err, _go_expr(last, recv, state_fields))
     if st.type == "if_statement":
         init = st.child_by_field_name("initializer")
@@ -2081,7 +2111,7 @@ def extract_go_ir(file_path: str, source: str) -> list[dict[str, Any]]:
 
         def make_ret(is_err: bool, val: dict[str, Any] | None) -> str:
             if is_err:
-                eid = b.add({"id": b.fresh("err"), "kind": "exit_error", "reason": "return-err"})
+                eid = b.add({"id": b.fresh("err"), "kind": "exit_error", "reason": "return-err", **({"value": val} if val is not None else {})})
                 return wrap_defer(eid)
             rid = b.add({"id": b.fresh("ret"), "kind": "exit_ok", **({"value": val} if val is not None else {})})
             return wrap_defer(rid)
@@ -2134,7 +2164,7 @@ def extract_go_ir(file_path: str, source: str) -> list[dict[str, Any]]:
 
         def make_top_ret(is_err: bool, val: dict[str, Any] | None) -> str:
             if is_err:
-                eid = b.add({"id": b.fresh("err"), "kind": "exit_error", "reason": "return-err"})
+                eid = b.add({"id": b.fresh("err"), "kind": "exit_error", "reason": "return-err", **({"value": val} if val is not None else {})})
                 return wrap_top_defer(eid)
             rid = b.add({"id": b.fresh("ret"), "kind": "exit_ok", **({"value": val} if val is not None else {})})
             return wrap_top_defer(rid)
@@ -4066,7 +4096,13 @@ def _lower_ts_stmt(
             ret_expr = st.named_children[0]
             err_reason = _ts_is_error_expr(ret_expr, error_vars)
             if err_reason is not None:
-                return b.add({"id": b.fresh("err"), "kind": "exit_error", "reason": err_reason})
+                err_val: dict[str, Any] | None = None
+                inner_err = _ts_unwrap_await(ret_expr)
+                if inner_err is not None and inner_err.type in {"new_expression", "call_expression"}:
+                    ea = inner_err.child_by_field_name("arguments")
+                    if ea is not None and ea.named_children:
+                        err_val = _ts_expr(ea.named_children[0], state_fields, b.closure_fields, b.regex_consts, b.set_consts)
+                return b.add({"id": b.fresh("err"), "kind": "exit_error", "reason": err_reason, **({"value": err_val} if err_val is not None else {})})
             ret_unw = _ts_unwrap_casts(ret_expr)
             if ret_unw and ret_unw.type == "yield_expression" and ret_unw.named_children:
                 y_inner = _ts_unwrap_casts(ret_unw.named_children[0])
@@ -5148,25 +5184,64 @@ def _ts_collect_es5_proto_and_fns(
                 )
                 _ts_collect_nested_local_procs(fn_body, top_procs, fn_nm, "<module>", set(), None, top_written)
             continue
-        if st.type != "expression_statement" or not st.named_children:
+        # Collect chained assignments in `expression_statement` (`A.prototype.m = function() {}`,
+        # `a = A.prototype.m = function() {}`) and `var x = A.m = function() {}`
+        assign_chains: list[list[str]] = []
+        rhs_fn: Node | None = None
+        if st.type == "expression_statement" and st.named_children:
+            cur_ex = _ts_unwrap_casts(st.named_children[0])
+            while cur_ex is not None and cur_ex.type == "assignment_expression":
+                ch = _ts_member_chain(cur_ex.child_by_field_name("left"))
+                if ch:
+                    assign_chains.append(ch)
+                cur_ex = _ts_unwrap_casts(cur_ex.child_by_field_name("right"))
+            if cur_ex is not None and cur_ex.type in {"function_expression", "arrow_function"}:
+                rhs_fn = cur_ex
+        elif st.type in {"variable_declaration", "lexical_declaration"}:
+            for vd in st.named_children:
+                if vd.type != "variable_declarator":
+                    continue
+                cur_ex = _ts_unwrap_casts(vd.child_by_field_name("value"))
+                if cur_ex is not None and cur_ex.type == "assignment_expression":
+                    while cur_ex is not None and cur_ex.type == "assignment_expression":
+                        ch = _ts_member_chain(cur_ex.child_by_field_name("left"))
+                        if ch:
+                            assign_chains.append(ch)
+                        cur_ex = _ts_unwrap_casts(cur_ex.child_by_field_name("right"))
+                    if cur_ex is not None and cur_ex.type in {"function_expression", "arrow_function"}:
+                        rhs_fn = cur_ex
+                        break
+        if rhs_fn is None or not assign_chains:
             continue
-        ex = st.named_children[0]
-        if ex.type != "assignment_expression":
-            continue
-        lhs = ex.child_by_field_name("left")
-        rhs = _ts_unwrap_casts(ex.child_by_field_name("right"))
-        if rhs is None or rhs.type not in {"function_expression", "arrow_function"}:
-            continue
+        rhs = rhs_fn
         rhs_body = rhs.child_by_field_name("body")
         if rhs_body is None:
             continue
-        chain = _ts_member_chain(lhs)
-        if not chain or len(chain) < 2:
-            continue
-        # `X.prototype.method = function(...)`
-        if len(chain) == 3 and chain[1] == "prototype":
-            owner_nm, meth_nm = chain[0], chain[2]
-            if owner_nm and meth_nm:
+        for chain in assign_chains:
+            if not chain or len(chain) < 2:
+                continue
+            # `X.prototype.method = function(...)`
+            if len(chain) == 3 and chain[1] == "prototype":
+                owner_nm, meth_nm = chain[0], chain[2]
+                if owner_nm and meth_nm:
+                    st_fields = set(proto_state_by_owner.get(owner_nm, {}).keys())
+                    w_map = proto_written_by_owner.setdefault(owner_nm, {})
+                    p_map = proto_procs_by_owner.setdefault(owner_nm, {})
+                    p_map[meth_nm] = _ts_lower_proc(
+                        meth_nm, owner_nm, rhs.child_by_field_name("parameters"), rhs_body,
+                        st_fields, None, w_map, None, inner_fn_names, None, regex_consts,
+                    )
+            # `exports.fn = function(...)`
+            elif len(chain) == 2 and chain[0] == "exports":
+                fn_nm = chain[1]
+                if fn_nm and fn_nm not in top_procs:
+                    top_procs[fn_nm] = _ts_lower_proc(
+                        fn_nm, "<module>", rhs.child_by_field_name("parameters"), rhs_body,
+                        set(), None, top_written, None, inner_fn_names - {fn_nm}, None, regex_consts,
+                    )
+            # `X.staticMethod = function(...)` (when X starts with uppercase, e.g. `Promise.delay = function(...)`)
+            elif len(chain) == 2 and chain[0][:1].isupper():
+                owner_nm, meth_nm = chain[0], chain[1]
                 st_fields = set(proto_state_by_owner.get(owner_nm, {}).keys())
                 w_map = proto_written_by_owner.setdefault(owner_nm, {})
                 p_map = proto_procs_by_owner.setdefault(owner_nm, {})
@@ -5174,24 +5249,6 @@ def _ts_collect_es5_proto_and_fns(
                     meth_nm, owner_nm, rhs.child_by_field_name("parameters"), rhs_body,
                     st_fields, None, w_map, None, inner_fn_names, None, regex_consts,
                 )
-        # `exports.fn = function(...)`
-        elif len(chain) == 2 and chain[0] == "exports":
-            fn_nm = chain[1]
-            if fn_nm and fn_nm not in top_procs:
-                top_procs[fn_nm] = _ts_lower_proc(
-                    fn_nm, "<module>", rhs.child_by_field_name("parameters"), rhs_body,
-                    set(), None, top_written, None, inner_fn_names - {fn_nm}, None, regex_consts,
-                )
-        # `X.staticMethod = function(...)` (when X starts with uppercase, e.g. `Promise.setScheduler = function(...)`)
-        elif len(chain) == 2 and chain[0][:1].isupper():
-            owner_nm, meth_nm = chain[0], chain[1]
-            st_fields = set(proto_state_by_owner.get(owner_nm, {}).keys())
-            w_map = proto_written_by_owner.setdefault(owner_nm, {})
-            p_map = proto_procs_by_owner.setdefault(owner_nm, {})
-            p_map[meth_nm] = _ts_lower_proc(
-                meth_nm, owner_nm, rhs.child_by_field_name("parameters"), rhs_body,
-                st_fields, None, w_map, None, inner_fn_names, None, regex_consts,
-            )
 
 
 def _ts_extract_namespace_module(
