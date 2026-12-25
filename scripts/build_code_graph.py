@@ -161,7 +161,7 @@ try:
             GitIgnoreUnavailable,
             load_git_ignored_paths,
         )
-        from . import dispatch_roots, generation, graph_snapshot, layer_guess, portable, source_kinds
+        from . import dispatch_roots, doc_index, generation, graph_snapshot, layer_guess, portable, source_kinds
         from .architecture.config import CONFIG_FILE, ConfigErr, plan_from_config, read_config
         from .architecture.baseline import read_baseline_terms, terms_sexp
         from .architecture.facts import (
@@ -200,6 +200,7 @@ try:
             load_git_ignored_paths,
         )
         import dispatch_roots
+        import doc_index
         import generation
         import graph_snapshot
         import layer_guess
@@ -4411,6 +4412,37 @@ def uses_path(map_path: str) -> str:
     return (map_path[: -len(".sexp")] if map_path.endswith(".sexp") else map_path) + ".uses.sexp"
 
 
+def docs_path(map_path: str) -> str:
+    """Sidecar string-pool docstring index next to a code graph: index.sexp -> index.docs.json."""
+    return doc_index.docs_path(map_path)
+
+
+def publish_doc_index(
+    output_path: str,
+    root: str,
+    nodes: Sequence[Mapping[str, Any]],
+    again: bool = False,
+) -> None:
+    """Write the deduplicated string-pool docstring index (`.wingbox/index.docs.json`) keyed by graph node ID."""
+    path = docs_path(output_path)
+    previous: Optional[Mapping[str, Any]] = None
+    if not again:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, Mapping):
+                previous = loaded
+        except (OSError, ValueError):
+            previous = None
+    payload = doc_index.build_doc_index_payload(root, nodes, previous=previous)
+    content = doc_index.serialise_doc_index(payload)
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        _atomic_write_text(path, content)
+    except OSError as error:
+        print(f"[code-graph] WARNING: docstring index not written: {error}", file=sys.stderr)
+
+
 def built_from(root: str, results: Sequence[FileResult]) -> graph_snapshot.Snapshot:
     """What a graph of these parse results is built from: the digest of its source files, the commit when
     Git reports a clean tree, and the Wingbox version. A build and a partial update both call it."""
@@ -4986,6 +5018,7 @@ def write_sexp(
     content = render_sexp(nodes, edges, root, mode, total_files, architecture)
     _atomic_write_text(output_path, content)
     _atomic_write_text(uses_path(output_path), render_uses_sexp(nodes, "-", content, positions=True))
+    publish_doc_index(output_path, root, nodes, again=True)
 
 
 # ---------------------------------------------------------------------------
@@ -5345,6 +5378,7 @@ def _run_build(options: BuilderOptions) -> int:
     _atomic_write_text(uses_path(options.output_path), uses_content)
     execution_log.report_rebuild(root, map_content)
     publish_layer_guesses(root, nodes, again=options.full_rebuild)
+    publish_doc_index(options.output_path, root, nodes, again=options.full_rebuild)
     _publish_skipped(root, skipped_counts)
     _publish_not_parsed(root, not_parsed, left_out)
     if options.fragments_path and graph_result.value.fragments and not options.use_lsp:

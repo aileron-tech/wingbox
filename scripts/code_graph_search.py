@@ -117,6 +117,7 @@ if __package__:
     from .architecture.words import levenshtein as _levenshtein
     from .fuzzy_bm25 import FuzzyBM25Index as _FuzzyBM25Index
     from . import fact_json, impact_forms, source_kinds, usages_forms
+    from . import doc_index as _doc_index
     from . import layer_guess as _layer_guess
     from . import portable
 else:
@@ -131,6 +132,7 @@ else:
     from architecture.words import levenshtein as _levenshtein
     from fuzzy_bm25 import FuzzyBM25Index as _FuzzyBM25Index
     import fact_json
+    import doc_index as _doc_index
     import impact_forms
     import layer_guess as _layer_guess
     import portable
@@ -770,6 +772,7 @@ class CodeGraph:
         self.vuex_unresolved: dict[str, list[tuple[str, int, int, str]]] = {}
         self._search_index: Optional[_FuzzyBM25Index] = None
         self._search_index_size: int = -1
+        self._doc_index: Optional[Any] = None
         self._root: str = ""
 
     def load(self, path: str, root: Optional[str] = None, focus: Optional[str] = None) -> MapLoadResult:
@@ -800,6 +803,9 @@ class CodeGraph:
         self._uses_gap = ""
         self._positions_pending = False
         self._map_path = path
+        self._doc_index = None
+        self._search_index = None
+        self._search_index_size = -1
         self._module_files = {}
         self.pmap = {}
         self.package_layers = {}
@@ -1473,14 +1479,22 @@ class CodeGraph:
         ]
         return sorted(matches)
 
+    def _get_doc_index(self) -> Any:
+        """Lazily load `.wingbox/index.docs.json` (deduplicated string-pool docstring index keyed by node_id)."""
+        if self._doc_index is None:
+            self._doc_index = _doc_index.DocIndex.load(self._map_path) if self._map_path else _doc_index.DocIndex()
+        return self._doc_index
+
     def _get_search_index(self) -> _FuzzyBM25Index:
-        """Lazily build and cache the hybrid BM25 + fuzzy search index over graph modules."""
+        """Lazily build and cache the hybrid BM25 + fuzzy search index over graph modules and their sidecar docstrings."""
         if self._search_index is not None and self._search_index_size == len(self.nodes):
             return self._search_index
         index = _FuzzyBM25Index()
+        docs = self._get_doc_index()
         for nid, node in self.nodes.items():
             sym_names = [e.name for e in self.entities.get(nid, ())]
-            index.add_document(nid, path=nid, symbols=sym_names, purpose=node.purpose)
+            doc_text = docs.node_search_text(nid)
+            index.add_document(nid, path=nid, symbols=sym_names, purpose=node.purpose, extra_text=doc_text)
         self._search_index = index
         self._search_index_size = len(self.nodes)
         return index
@@ -5396,7 +5410,8 @@ def find_function_json(g: CodeGraph, name: str) -> dict[str, Any]:
         fpath = g.module_to_file(ent.module)
         fact_lines.append(f"(fn-def {_q(key)} :line {ent.line} :lang {lang} :file {_q(fpath)} :kind {function_kind})")
         fn_name = f"{ent.name}.{method}" if method else ent.name
-        functions.append({
+        fn_doc = g._get_doc_index().entity_doc(ent.module, fn_name)
+        entry_dict: dict[str, Any] = {
             "name": fn_name,
             "module": ent.module,
             "qualified": key,
@@ -5405,7 +5420,10 @@ def find_function_json(g: CodeGraph, name: str) -> dict[str, Any]:
             "file": _impact_file(g, ent.module),
             "line": ent.line,
             "end_line": entity_end_line(g, ent, lines_cache),
-        })
+        }
+        if fn_doc:
+            entry_dict["doc"] = fn_doc
+        functions.append(entry_dict)
     return {"facts": fact_json.facts_json("\n".join(fact_lines)), "functions": functions}
 
 
@@ -5468,7 +5486,8 @@ def find_type_json(g: CodeGraph, name: str) -> dict[str, Any]:
             extras += " " + _sexp_list("methods", ent.methods)
         qualified = f"{ent.module}::{ent.name}"
         fact_lines.append(f"(type-def {ent.kind} {_q(qualified)} :line {ent.line} :lang {lang} :file {_q(fpath)}{extras})")
-        types.append({
+        type_doc = g._get_doc_index().entity_doc(ent.module, ent.name)
+        type_dict: dict[str, Any] = {
             "name": ent.name,
             "module": ent.module,
             "qualified": qualified,
@@ -5479,8 +5498,68 @@ def find_type_json(g: CodeGraph, name: str) -> dict[str, Any]:
             "end_line": entity_end_line(g, ent, lines_cache),
             "bases": list(ent.bases),
             "methods": list(ent.methods),
-        })
+        }
+        if type_doc:
+            type_dict["doc"] = type_doc
+        types.append(type_dict)
     return {"facts": fact_json.facts_json("\n".join(fact_lines)), "types": types}
+
+
+def docs_json(g: CodeGraph, query: str) -> dict[str, Any]:
+    """Query the sidecar string-pool docstring index by exact node ID or BM25 text search."""
+    docs = g._get_doc_index()
+    resolved = g.resolve_module(query)
+    if len(resolved) == 1 and query in (resolved[0], g.module_to_file(resolved[0])):
+        nid = resolved[0]
+        info = docs.node_docs_dict(nid)
+        return {
+            "mode": "node",
+            "pool_size": docs.pool_size,
+            "node_count": docs.node_count,
+            **info,
+        }
+    hits = docs.search(query, top_k=20)
+    return {
+        "mode": "search",
+        "query": query,
+        "pool_size": docs.pool_size,
+        "node_count": docs.node_count,
+        "hits": [
+            {
+                "node_id": h.node_id,
+                "entity": h.entity,
+                "kind": h.kind,
+                "line": h.line,
+                "doc": h.doc,
+                "score": h.score,
+            }
+            for h in hits
+        ],
+    }
+
+
+def cmd_docs(g: CodeGraph, query: str) -> None:
+    """Print S-expression docstring facts for a graph node ID or BM25 docstring query."""
+    result = docs_json(g, query)
+    if result["mode"] == "node":
+        nid = result["node_id"]
+        if result["module_doc"]:
+            print(f"(doc-module {_q(nid)} {_q(result['module_doc'])})")
+        for ent in result["entities"]:
+            ename = ent["name"]
+            print(
+                f"(doc-entity {_q(f'{nid}::{ename}')} :kind {ent['kind']} :line {ent['line']} :doc {_q(ent['doc'])})"
+            )
+        if not result["module_doc"] and not result["entities"]:
+            print(f"(doc-none {_q(nid)})")
+        return
+    hits = result["hits"]
+    for h in hits:
+        target = f"{h['node_id']}::{h['entity']}" if h["entity"] else h["node_id"]
+        print(
+            f"(doc-hit {_q(target)} :kind {h['kind']} :line {h['line']} :score {h['score']} :doc {_q(h['doc'])})"
+        )
+    print(f"(result-count {len(hits)})")
 
 
 def _resolve_fn_entity(g: CodeGraph, fn_name: str) -> list[tuple[str, EntityFact]]:
@@ -7428,6 +7507,8 @@ def _answer(raw_args: list[str], form: str, form_error: Optional[str], graph_sta
         return 0, find_type_json(g, args[1])
     if cmd == "find_function" and len(args) >= 2 and form == "json":
         return 0, find_function_json(g, args[1])
+    if cmd == "docs" and len(args) >= 2 and form == "json":
+        return 0, docs_json(g, " ".join(args[1:]))
     g.gate.stale_files = graph_stale   # boundaries --strict: a graph known to miss changes is not a pass
     return _run_fact_command(g, args, sexp_path, show_all, strict), None
 
@@ -7481,6 +7562,8 @@ def _run_fact_command(g: CodeGraph, args: list[str], sexp_path: str, show_all: b
         cmd_find_function(g, args[1])
     elif cmd == "find_type" and len(args) >= 2:
         cmd_find_type(g, args[1])
+    elif cmd == "docs" and len(args) >= 2:
+        cmd_docs(g, " ".join(args[1:]))
     elif cmd == "find_callchain" and len(args) >= 3:
         depth = int(args[3]) if len(args) >= 4 else 5
         cmd_find_callchain(g, args[1], args[2], depth)
