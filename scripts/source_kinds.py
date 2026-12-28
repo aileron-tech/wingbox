@@ -28,12 +28,13 @@ PARSED_EXTENSIONS: dict[str, str] = {
     ".dart": "Dart",
     ".c": "C and C++", ".cc": "C and C++", ".cpp": "C and C++", ".cxx": "C and C++", ".h": "C and C++",
     ".hh": "C and C++", ".hpp": "C and C++", ".hxx": "C and C++", ".inl": "C and C++", ".ipp": "C and C++",
+    ".sql": "SQL",
 }
 
 # Display name -> the name of the language in the registry, as the record of skipped languages writes it.
 LANGUAGE_NAMES: dict[str, str] = {
     "Python": "python", "TypeScript": "typescript", "Rust": "rust", "C#": "csharp", "Java": "java", "Go": "go",
-    "Ruby": "ruby", "PHP and Laravel": "php", "Pascal": "pascal", "Dart": "dart", "C and C++": "cpp",
+    "Ruby": "ruby", "PHP and Laravel": "php", "Pascal": "pascal", "Dart": "dart", "C and C++": "cpp", "SQL": "sql",
 }
 
 # Extension -> a language Wingbox has no parser for. Only programming, build and shader languages: a
@@ -63,7 +64,6 @@ NOT_PARSED_EXTENSIONS: dict[str, str] = {
     ".asm": "Assembly", ".s": "Assembly",
     ".sv": "SystemVerilog", ".vhd": "VHDL", ".vhdl": "VHDL",
     ".glsl": "GLSL", ".vert": "GLSL", ".frag": "GLSL", ".hlsl": "HLSL",
-    ".sql": "SQL",
     ".groovy": "Groovy", ".gradle": "Groovy",
     ".svelte": "Svelte",
     ".sol": "Solidity",

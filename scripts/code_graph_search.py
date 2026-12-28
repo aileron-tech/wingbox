@@ -1999,7 +1999,7 @@ _IMPACT_INCLUDE_NAMES = 3   # as many names as an import edge carries
 
 
 _CANONICAL_ROUTE_ORDER: tuple[str, ...] = (
-    "imports", "registers", "renders", "dispatches", "commits", "test-resource",
+    "imports", "registers", "renders", "dispatches", "commits", "queries", "test-resource",
     "use", "reexport", "glob", "member", "macro",
 )
 
@@ -2107,6 +2107,8 @@ def _route_text(route: NameRoute) -> str:
         return f"dispatches {names}"
     if route.way == "commits":
         return f"commits {names}"
+    if route.way == "queries":
+        return f"queries {names}"
     if route.way == "test-resource":
         return f"reads test resource {names}" if names else "reads it as test resource"
     if route.way == "use":
@@ -2228,7 +2230,8 @@ def _default_labels(g: CodeGraph) -> None:
 
 
 _LANGUAGE_EXTENSIONS = {"py": ".py", "ts": ".ts", "tsx": ".tsx", "js": ".js", "rs": ".rs", "go": ".go",
-                        "rb": ".rb", "cs": ".cs", "java": ".java", "pas": ".pas", "dart": ".dart", "php": ".php"}
+                        "rb": ".rb", "cs": ".cs", "java": ".java", "pas": ".pas", "dart": ".dart", "php": ".php",
+                        "sql": ".sql"}
 
 
 def _label_path(g: CodeGraph, module_id: str) -> str:
@@ -2446,7 +2449,106 @@ def _source_file_note(g: CodeGraph, root_id: str, root_file: str, has_rows: bool
             f"Note: nothing includes {root_file} and it has no header of its name, so the include graph does "
             f"not show who calls what it defines. Ask for a function it defines: wingbox usages {root_file}::<name>.",
         )
+    if g.module_lang(root_id) == "vue" or root_file.casefold().endswith(".vue"):
+        note = _vue_unresolved_template_note(g, root_file)
+        if note is not None:
+            return note
+    if g.module_lang(root_id) == "sql":
+        note = _sql_incomplete_impact_note(g, root_id, root_file)
+        if note is not None:
+            return note
     return "", ""
+
+
+_UNRESOLVED_TAG_DIAG_RE = re.compile(r"^unresolved template tag <([^>]+)>:")
+
+
+def _normalize_vue_tag_key(raw: str) -> str:
+    parts = [p for p in re.split(r"[-_]+", raw.strip()) if p]
+    pascal = "".join(p[:1].upper() + p[1:] for p in parts)
+    if pascal.startswith("Lazy") and len(pascal) > 4 and pascal[4].isupper():
+        pascal = pascal[4:]
+    return pascal.casefold()
+
+
+def _vue_component_candidate_keys(root_file: str) -> set[str]:
+    norm = root_file.replace("\\", "/")
+    base = os.path.basename(norm)
+    stem = base[:-4] if base.casefold().endswith(".vue") else base
+    for sfx in (".client", ".server", ".global"):
+        if stem.casefold().endswith(sfx):
+            stem = stem[: -len(sfx)]
+            break
+    keys = {_normalize_vue_tag_key(stem)} if stem else set()
+    marker = "/components/"
+    low = "/" + norm.casefold()
+    pos = low.rfind(marker)
+    if pos != -1:
+        rel_after = norm[pos + len(marker) - 1 :].lstrip("/")
+        if __package__:
+            from .lang.vue.nuxt import canonical_nuxt_component_name
+        else:
+            from lang.vue.nuxt import canonical_nuxt_component_name
+        cname = canonical_nuxt_component_name(rel_after)
+        if cname:
+            keys.add(cname.casefold())
+    return {k for k in keys if k}
+
+
+def _vue_unresolved_template_note(g: CodeGraph, root_file: str) -> Optional[tuple[str, str]]:
+    target_keys = _vue_component_candidate_keys(root_file)
+    if not target_keys or not g.diagnostics:
+        return None
+    matched_files: set[str] = set()
+    for diag_nid, diag_list in g.diagnostics.items():
+        for _dline, _dcol, dmsg in diag_list:
+            m = _UNRESOLVED_TAG_DIAG_RE.match(dmsg)
+            if m and _normalize_vue_tag_key(m.group(1)) in target_keys:
+                matched_files.add(_impact_file(g, diag_nid))
+    if not matched_files:
+        return None
+    ordered = sorted(matched_files)
+    return (
+        f"(impact-unresolved-template-tags {_q(root_file)} :files {' '.join(_q(f) for f in ordered)})",
+        f"Note: unresolved template tag(s) matching {os.path.basename(root_file)} exist in "
+        f"{', '.join(ordered)} (auto-import resolution was disabled, ambiguous, or outside this Nuxt root).",
+    )
+
+
+def _sql_incomplete_impact_note(g: CodeGraph, root_id: str, root_file: str) -> Optional[tuple[str, str]]:
+    if not g.diagnostics:
+        return None
+    defined_names: set[str] = set()
+    for ent in g.entities.get(root_id, ()):
+        low = ent.name.casefold()
+        defined_names.add(low)
+        if "." in low:
+            defined_names.add(low.split(".", 1)[1])
+    unresolved_files: set[str] = set()
+    reasons: set[str] = set()
+    for diag_nid, diag_list in g.diagnostics.items():
+        for _dline, _dcol, dmsg in diag_list:
+            low_msg = dmsg.casefold()
+            if low_msg.startswith("dynamic sql"):
+                unresolved_files.add(_impact_file(g, diag_nid))
+                reasons.add("dynamic-sql")
+            elif low_msg.startswith(("ambiguous sql", "unqualified sql reference")):
+                if not defined_names or any(
+                    f"'{name}'" in low_msg or f".{name}" in low_msg or f" {name}" in low_msg
+                    for name in defined_names
+                ):
+                    unresolved_files.add(_impact_file(g, diag_nid))
+                    reasons.add("ambiguous-sql")
+    if not unresolved_files:
+        return None
+    ordered_files = sorted(unresolved_files)
+    ordered_reasons = sorted(reasons)
+    return (
+        f"(impact-incomplete-sql {_q(root_file)} :unresolved-files {' '.join(_q(f) for f in ordered_files)} "
+        f":reasons {' '.join(ordered_reasons)})",
+        f"Note: SQL impact may be incomplete ({', '.join(ordered_reasons)}); unresolved SQL references in "
+        f"{', '.join(ordered_files)}.",
+    )
 
 
 def _affected_build(g: CodeGraph, modules: set[str]) -> Optional[impact_forms.Affected]:
