@@ -19,6 +19,7 @@ from .php import PHP_LANGUAGE
 from .python import PYTHON_LANGUAGE
 from .rust import RUST_LANGUAGE
 from .ruby import RUBY_LANGUAGE
+from .sql import SQL_LANGUAGE
 from .typescript import TYPESCRIPT_LANGUAGE
 
 
@@ -38,6 +39,7 @@ LANGUAGES: tuple[Language, ...] = (
     PASCAL_LANGUAGE,
     DART_LANGUAGE,
     CPP_LANGUAGE,
+    SQL_LANGUAGE,
 )
 
 # The languages whose parser is also a pip extra of the package, under the language's name (pyproject.toml).

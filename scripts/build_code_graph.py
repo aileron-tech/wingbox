@@ -1748,7 +1748,7 @@ def _module_facts(
     exact_resolver = getattr(bound_language, "resolve_exact_file", None)
     for relation in r.relations:
         rel_kind = relation["relation"]
-        if rel_kind == "calls":
+        if rel_kind in ("calls", "unresolved-template-tag", "sql-ref", "sql-search-path"):
             continue
         if rel_kind == "test-resource":
             target_id = exact_resolver(relation["target"], r.path) if exact_resolver is not None else None
@@ -2215,6 +2215,8 @@ def assemble_graph(
     }
     edges.extend(_registry_edges(context, edges))
     edges.extend(_vuex_edges(context, nodes, edges, reused is None))
+    edges.extend(_nuxt_edges(context, nodes, edges))
+    edges.extend(_sql_edges(context, nodes, edges))
     edges.extend(_generation_edges(context, results))
     seen_edges.update((edge["source"], edge["target"], edge["type"]) for edge in edges)
     # -- Gap 2: BOUNDARY violation detection --
@@ -2560,6 +2562,41 @@ def _vuex_edges(
         nodes,
         edges,
         include_uses=include_uses,
+    )
+
+
+def _nuxt_edges(
+    context: GraphContext,
+    nodes: list[dict],
+    edges: list[dict],
+) -> list[dict]:
+    """Static Nuxt 3/4 auto-imported Vue component render edges and unresolved template-tag diagnostics."""
+    if __package__:
+        from .lang.vue import enrich_with_nuxt_auto_imports
+    else:
+        from lang.vue import enrich_with_nuxt_auto_imports
+    return enrich_with_nuxt_auto_imports(
+        context.root,
+        context.id_to_result,
+        nodes,
+        edges,
+    )
+
+
+def _sql_edges(
+    context: GraphContext,
+    nodes: list[dict],
+    edges: list[dict],
+) -> list[dict]:
+    """Schema-aware SQL->SQL and application->SQL query edges and unresolved SQL diagnostics."""
+    if __package__:
+        from .lang.sql import enrich_with_sql_dependencies
+    else:
+        from lang.sql import enrich_with_sql_dependencies
+    return enrich_with_sql_dependencies(
+        context.id_to_result,
+        nodes,
+        edges,
     )
 
 

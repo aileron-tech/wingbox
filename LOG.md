@@ -1,5 +1,16 @@
 # Completion Log
 
+## 2026-12-28 - Release 0.32.1
+
+Added static Nuxt 3/4 component auto-import tracing and unresolved template-tag
+reporting (#249), and first-class `.sql` graph indexing with schema-aware
+`SQL -> SQL` and `application -> SQL` impact paths and dynamic/ambiguous SQL
+coverage notes (#248). Verified against unit regressions (10 new tests covering
+all acceptance cases plus existing coverage, Vue/Vuex, surfaces, and quality
+gate suites) and live open-source repositories (`nuxt-ui-templates/dashboard`,
+`nuxt/movies`, `knadh/listmonk`, `usememos/memos`). Added `@explosivebit` to
+`README.md` under Thanks.
+
 ## 2026-12-24 - Run the Wingbox 0.32.0 check on pull requests
 
 - 6.1 to 6.3. The plugin pins match 3712db7. The local suite with the

@@ -2620,6 +2620,14 @@ story: [wingbox.dev/story](https://wingbox.dev/story).
   0.18.0: `impact` of a `.cpp` file through its header, `impact --only tests`
   and `impact --diff` with the CMake targets and CTest tests a change reaches,
   a first `usages` that answers in seconds, and `wingbox cycles`.
+- [explosivebit](https://github.com/explosivebit) filed two concrete
+  reproductions against 0.32.0 that drove 0.32.1: tracing Nuxt auto-imported
+  Vue components and reporting unresolved template tags
+  ([issue #249](https://github.com/aileron-tech/wingbox/issues/249)), and
+  supporting SQL migrations and views as `wingbox impact` roots with
+  schema-qualified isolation and explicit coverage notes for dynamic or
+  ambiguous queries
+  ([issue #248](https://github.com/aileron-tech/wingbox/issues/248)).
 
 ## License
 

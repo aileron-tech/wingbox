@@ -14,7 +14,7 @@ from ..interface import (
     FileResult,
     LanguageDependency,
 )
-from ..vue import VITE_CONFIG_NAMES
+from ..vue import NUXT_CONFIG_NAMES, VITE_CONFIG_NAMES
 from .imports import BoundTypeScriptLanguage
 from .javascript import (
     JAVASCRIPT_EXTENSIONS,
@@ -39,7 +39,7 @@ class TypeScriptLanguage:
     name: str = "typescript"
     result_languages: tuple[str, ...] = ("typescript", "tsx", "javascript", "vue")
     lsp_result_languages: tuple[str, ...] = ("typescript", "tsx")
-    project_config_names: tuple[str, ...] = ("tsconfig.json", "jsconfig.json") + VITE_CONFIG_NAMES
+    project_config_names: tuple[str, ...] = ("tsconfig.json", "jsconfig.json") + VITE_CONFIG_NAMES + NUXT_CONFIG_NAMES
     lsp_command: tuple[str, ...] = ("typescript-language-server", "--stdio")
     lsp_label: str = "TS"
     display_name: str = "TypeScript"

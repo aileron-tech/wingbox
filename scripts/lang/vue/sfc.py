@@ -17,8 +17,38 @@ from ..typescript.parser import (
 from .ast_utils import blank_preserving_newlines, line_starts, offset_to_line_col
 from .options_calls import extract_options_api_facts
 from .template_expr import (
-    TemplateAnalysisSink, analyze_tag_directives, analyze_template_expression, resolve_tag_or_dynamic_is,
+    _NATIVE_HTML_SVG_TAGS,
+    TemplateAnalysisSink,
+    analyze_tag_directives,
+    analyze_template_expression,
+    resolve_tag_or_dynamic_is,
 )
+
+_VUE_BUILTIN_TAGS: frozenset[str] = frozenset(
+    {
+        "component",
+        "slot",
+        "template",
+        "transition",
+        "transition-group",
+        "transitiongroup",
+        "keep-alive",
+        "keepalive",
+        "teleport",
+        "suspense",
+    }
+)
+
+
+def _is_unresolved_component_tag(tag_name: str) -> bool:
+    if not tag_name:
+        return False
+    lowered = tag_name.lower()
+    if lowered in _VUE_BUILTIN_TAGS:
+        return False
+    if lowered in _NATIVE_HTML_SVG_TAGS and tag_name == lowered:
+        return False
+    return True
 from .template_scan import SfcBlock, scan_sfc, scan_template
 from .vuex_calls import extract_vuex_file_facts
 
@@ -241,6 +271,15 @@ def _process_template_blocks(
                 acc.import_forms.pop(mod_spec, None)
                 acc.relations.append({"target": mod_spec, "relation": "renders", "line": tag_line, "symbol": local_ident})
                 sink.uses.append({"path": [local_ident], "at": [[tag_line, tag_col]], "kind": "render"})
+            elif _is_unresolved_component_tag(t_tag.name):
+                acc.relations.append(
+                    {
+                        "target": f"__vue_unresolved_tag__:{t_tag.name}",
+                        "relation": "unresolved-template-tag",
+                        "line": tag_line,
+                        "symbol": t_tag.name,
+                    }
+                )
             analyze_tag_directives(t_tag, starts, expr_lang, sink)
         for interp in t_interps:
             analyze_template_expression(

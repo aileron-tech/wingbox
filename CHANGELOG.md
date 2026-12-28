@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.32.1 - 2026-12-28
+
+### Changes
+
+- **Nuxt 3/4 component auto-imports and unresolved template tags (`#249`):** `wingbox build` statically resolves unambiguous Nuxt auto-imported Vue components from `app/components/` (Nuxt 4), `components/` (Nuxt 3), and local `.nuxt/components.d.ts` declarations across PascalCase, kebab-case, nested prefixes, and `Lazy*` tags without executing project config. Inferred render edges carry `:via refs :basis inferred (:renders <Component>)` rather than handwritten imports, explicit imports are not duplicated, and disabled (`components: false`), layered (`extends`), custom, ambiguous, or cross-package components stay unlinked with explicit `unresolved-template-tag` diagnostics and `impact-unresolved-template-tags` notes. Thanks to @explosivebit for the reproduction and acceptance cases.
+- **SQL files as `wingbox impact` roots (`#248`):** `.sql` files are indexed as first-class graph modules with zero-dependency static parsing for `CREATE TABLE`, `CREATE VIEW`, `CREATE FUNCTION`, `CREATE PROCEDURE`, CTEs, `FROM`/`JOIN`/`INSERT`/`UPDATE`/`DELETE`/`REFERENCES`/`ALTER`, `SET search_path`, and dynamic SQL. `wingbox impact` traces `SQL -> SQL` (`:queries`) and `application -> SQL` (`:queries :basis inferred`) chains with file/line evidence, isolates explicitly qualified schemas so bare names do not false-link across schemas, and reports dynamic queries or ambiguous search paths via `impact-incomplete-sql` notes. Thanks to @explosivebit for the reproduction and acceptance cases.
+
 ## 0.32.0 - 2026-12-24
 
 ### Changes
