@@ -55,9 +55,20 @@ if _HAS_YAML:
 # Public constants & data structures (matching scripts/quality_gates.py)
 # ---------------------------------------------------------------------------
 
+if __package__:
+    from .lang.operations import dockerfile
+    from .lang.operations.docker import floating_images
+else:
+    from lang.operations import dockerfile
+    from lang.operations.docker import floating_images
+
 INFRA_FAMILY = "infra"
 
 INFRA_RULE_CATALOG: dict[str, dict[str, str]] = {
+    "INFRA005": {
+        "family": INFRA_FAMILY, "severity": "warning", "title": "Floating Docker base image",
+        "description": "A Dockerfile stage uses latest or omits both tag and digest.",
+    },
     "INFRA001": {
         "family": INFRA_FAMILY,
         "severity": "error",
@@ -2082,6 +2093,7 @@ def evaluate_infra_gates(
     all_kustom_files: list[Path] = []
     all_yaml_files: list[Path] = []
     all_caddy_files: list[Path] = []
+    dockerfiles: list[Path] = []
 
     for d in all_dirs:
         try:
@@ -2091,6 +2103,8 @@ def evaluate_infra_gates(
         for p in children:
             if not p.is_file():
                 continue
+            if dockerfile(p.name) and not p.is_symlink():
+                dockerfiles.append(p)
             if p.name in KUSTOMIZE_FILENAMES:
                 all_kustom_files.append(p)
             if _is_yaml_path(p):
@@ -2108,6 +2122,16 @@ def evaluate_infra_gates(
         target_caddy_files = all_caddy_files
 
     raw_findings: list[GateFinding] = []
+    for path in dockerfiles:
+        rel = _to_rel_posix(root_resolved, path)
+        if scoped_set is not None and rel not in scoped_set:
+            continue
+        for line in floating_images(_read_text_safe(path) or ""):
+            raw_findings.append(GateFinding(
+                "INFRA005", INFRA_FAMILY, "warning", rel, line, line, "FROM",
+                "Base image uses latest or has no version.",
+                "Choose a version or image digest for reproducible builds.",
+                make_fingerprint("INFRA005", INFRA_FAMILY, rel, "FROM", str(line))))
     raw_findings.extend(_evaluate_infra001_network_policy_parity(root_resolved, all_dirs, scoped_set, cfg))
     raw_findings.extend(
         _evaluate_infra002_security_context(root_resolved, target_yaml_files, patch_paths, resource_paths, cfg)

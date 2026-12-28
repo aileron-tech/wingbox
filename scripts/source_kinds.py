@@ -14,6 +14,10 @@ from typing import Mapping, Optional
 
 # Extension -> the display name of the language that parses it (scripts/lang/<language>/__init__.py).
 PARSED_EXTENSIONS: dict[str, str] = {
+    ".sh": "Shell", ".bash": "Shell", ".zsh": "Shell", ".fish": "Shell",
+    ".ps1": "PowerShell", ".psm1": "PowerShell",
+    ".tf": "Terraform",
+    ".dockerfile": "Dockerfile",
     ".py": "Python",
     ".ts": "TypeScript", ".tsx": "TypeScript", ".js": "TypeScript", ".jsx": "TypeScript",
     ".mjs": "TypeScript", ".cjs": "TypeScript", ".mts": "TypeScript", ".cts": "TypeScript",
@@ -33,6 +37,8 @@ PARSED_EXTENSIONS: dict[str, str] = {
 
 # Display name -> the name of the language in the registry, as the record of skipped languages writes it.
 LANGUAGE_NAMES: dict[str, str] = {
+    "Shell": "shell", "PowerShell": "powershell", "Terraform": "terraform", "Dockerfile": "dockerfile",
+    "Infrastructure": "infra", "JSON": "json",
     "Python": "python", "TypeScript": "typescript", "Rust": "rust", "C#": "csharp", "Java": "java", "Go": "go",
     "Ruby": "ruby", "PHP and Laravel": "php", "Pascal": "pascal", "Dart": "dart", "C and C++": "cpp", "SQL": "sql",
 }
@@ -41,8 +47,6 @@ LANGUAGE_NAMES: dict[str, str] = {
 # document, a data file or an image is not a language. An extension two languages share names both.
 NOT_PARSED_EXTENSIONS: dict[str, str] = {
     ".cmake": "CMake",
-    ".sh": "Shell", ".bash": "Shell", ".zsh": "Shell", ".fish": "Shell",
-    ".ps1": "PowerShell", ".psm1": "PowerShell",
     ".bat": "Batch", ".cmd": "Batch",
     ".swift": "Swift",
     ".kt": "Kotlin", ".kts": "Kotlin",
@@ -68,7 +72,6 @@ NOT_PARSED_EXTENSIONS: dict[str, str] = {
     ".svelte": "Svelte",
     ".sol": "Solidity",
     ".proto": "Protocol Buffers",
-    ".tf": "Terraform",
     ".mk": "Make",
     ".vb": "Visual Basic",
     ".cu": "CUDA", ".cuh": "CUDA",
@@ -77,7 +80,6 @@ NOT_PARSED_EXTENSIONS: dict[str, str] = {
 NOT_PARSED_NAMES: dict[str, str] = {
     "CMakeLists.txt": "CMake",
     "Makefile": "Make", "makefile": "Make", "GNUmakefile": "Make",
-    "Dockerfile": "Dockerfile",
 }
 
 
@@ -88,6 +90,9 @@ def _extension(file_name: str) -> str:
 def parsed_language(file_name: str) -> Optional[str]:
     """The display name of the language that parses the file, by its extension; None when none does."""
     lowered = file_name.casefold()
+    name = os.path.basename(lowered)
+    if name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile"):
+        return "Dockerfile"
     if lowered.endswith(".blade.php"):
         return PARSED_EXTENSIONS[".php"]
     return PARSED_EXTENSIONS.get(_extension(file_name))

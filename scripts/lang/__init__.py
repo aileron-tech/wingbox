@@ -14,6 +14,7 @@ from .interface import (
     LanguageDependency,
 )
 from .java import JAVA_LANGUAGE
+from .operations import ADAPTERS
 from .pascal import PASCAL_LANGUAGE
 from .php import PHP_LANGUAGE
 from .python import PYTHON_LANGUAGE
@@ -40,6 +41,7 @@ LANGUAGES: tuple[Language, ...] = (
     DART_LANGUAGE,
     CPP_LANGUAGE,
     SQL_LANGUAGE,
+    *ADAPTERS,
 )
 
 # The languages whose parser is also a pip extra of the package, under the language's name (pyproject.toml).

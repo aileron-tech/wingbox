@@ -8,6 +8,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import posixpath
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Sequence
@@ -85,6 +86,7 @@ def empty_surfaces_data() -> dict[str, object]:
         "frontend": [],
         "backend": [],
         "data": [],
+        "infra": [],
         "links": [],
         "summary": {
             "frontend": 0,
@@ -93,6 +95,8 @@ def empty_surfaces_data() -> dict[str, object]:
             "frontendTotal": 0,
             "backendTotal": 0,
             "dataTotal": 0,
+            "infraTotal": 0,
+            "infra": 0,
             "links": 0,
             "matched": 0,
             "orphans": 0,
@@ -466,6 +470,32 @@ def build_surfaces_data(
         clean["id"] = new_id
         da_out.append(clean)
 
+    resources = getattr(inventory, "infra", ())
+    infra_out = []
+    for i, entry in enumerate(resources[:max_per_plane]):
+        key = f"infra:{i}"
+        id_remap[key] = key
+        infra_out.append({"id": key, "label": f"{entry.kind} / {entry.name}", "source": entry.kind,
+                          "service": entry.service, "file": entry.file, "line": entry.line,
+                          "module": file_to_mod.get(entry.file, -1), "target": entry.name,
+                          "kind": entry.kind, "count": 1})
+    final_stage = {entry.file: entry for entry in resources if entry.kind == "stage"}
+    for i, src in enumerate(resources[:max_per_plane]):
+        builds = {posixpath.normpath(posixpath.join(posixpath.dirname(src.file), path))
+                  for path in src.paths} if src.kind == "compose" else set()
+        for j, dst in enumerate(resources[:max_per_plane]):
+            if i == j:
+                continue
+            local = src.file == dst.file and dst.key and dst.key in src.depends_on
+            if src.kind == "compose":
+                imported = dst.file in builds and final_stage.get(dst.file) == dst
+            else:
+                imported = dst.file in file_imports.get(src.file, ()) and (
+                    dst.key in src.depends_on or bool(src.paths))
+            if local or imported:
+                raw_links.append({"from": f"infra:{i}", "to": f"infra:{j}", "kind": "infra",
+                                  "status": "ok", "via": src.kind})
+
     # Remap and bound links.
     links_out: list[dict[str, Any]] = []
     seen_link_keys: set[tuple[str, str, str]] = set()
@@ -495,17 +525,21 @@ def build_surfaces_data(
         len(fe_out) < total_fe
         or len(be_out) < total_be
         or len(da_out) < total_da
+        or len(infra_out) < len(resources)
         or len(links_out) < len(raw_links)
     )
     return {
         "frontend": fe_out,
         "backend": be_out,
         "data": da_out,
+        "infra": infra_out,
         "links": links_out,
         "summary": {
             "frontend": len(fe_out),
             "backend": len(be_out),
             "data": len(da_out),
+            "infra": len(infra_out),
+            "infraTotal": len(resources),
             "frontendTotal": total_fe,
             "backendTotal": total_be,
             "dataTotal": total_da,

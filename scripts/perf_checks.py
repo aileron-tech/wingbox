@@ -656,11 +656,19 @@ def detect_perf_hotspots(
     content: str,
     lang: str = "",
 ) -> tuple[PerfHotspot, ...]:
-    """Detect `PERF001` and `PERF002` hotspots in one JS/TS/JSX/TSX/HTML file."""
+    """Detect layout, canvas and database query hotspots in one source file."""
     ext = os.path.splitext(rel_file)[1].lower()
+    if __package__:
+        from .sql_checks import query_lines
+    else:
+        from sql_checks import query_lines
+    candidates = tuple(PerfHotspot("PERF003", rel_file, line, line, "query-in-loop", "query",
+                                   "Possible N+1 query. This loop may access the database once per item.",
+                                   "Check query counts and consider one set-based query or a batch.")
+                       for line in query_lines(ext, content))
     lang_l = lang.lower()
     if ext not in PERF_SUPPORTED_EXTS and lang_l not in PERF_SCRIPT_LANGS:
-        return ()
+        return candidates
 
     # Fast pre-filter: skip files that have none of the hot event, layout-read, or Canvas 2D signals.
     if (
@@ -677,9 +685,9 @@ def detect_perf_hotspots(
         and "createRadialGradient" not in content
         and "createLinearGradient" not in content
     ):
-        return ()
+        return candidates
 
-    out: list[PerfHotspot] = []
+    out: list[PerfHotspot] = list(candidates)
     for block_text, base_line in _extract_script_blocks(content, ext):
         out.extend(_scan_script_block(rel_file, block_text, base_line))
     out.sort(key=lambda f: (f.file, f.line, f.rule_id, f.kind))
