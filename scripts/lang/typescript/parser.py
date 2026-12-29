@@ -13,7 +13,7 @@ from ..interface import BindingPayload, Entity, FileResult, ImportedName, Source
 from ..purpose import infer_purpose
 from ..source import add_import_line, detect_naming, file_hash
 from .javascript import is_javascript_file
-from .symbols import declared_type, local_method_calls, module_bindings, module_names, use_sites
+from .symbols import declared_type, local_method_calls, module_bindings, module_names, pattern_bindings, use_sites
 from .validation import validation_evidence
 
 
@@ -57,6 +57,15 @@ def parse_tree(parser: Parser, original: bytes) -> Tree:
                         for index in range(args.start_byte, args.end_byte):
                             if masked[index] not in (10, 13):
                                 masked[index] = 32
+        # ECMAScript excludes a decimal digit after the optional-chain token.
+        # A same-width float placeholder preserves the binding positions and the
+        # distinction between a second decimal point and a member access.
+        for match in re.finditer(rb"\?\.(?=[0-9])", original):
+            if tree.root_node.descendant_for_byte_range(match.start(), match.end()).type == "?.":
+                dot = match.start() + 1
+                masked[dot:dot + 2] = b"0."
+                if original[dot + 2:dot + 3] == b"_" and original[dot + 3:dot + 4].isdigit():
+                    masked[dot + 2] = original[dot + 1]
         if original != masked:
             tree = parser.parse(bytes(masked))
     return tree
@@ -425,7 +434,7 @@ def typescript_use_positions(path: str, content: str) -> list[UsePayload]:
     from tree_sitter import Parser as _TsParser
 
     language = _tsx_lang() if path.endswith(".tsx") or is_javascript_file(path) else _ts_lang()
-    root = _TsParser(language).parse(content.encode("utf-8")).root_node
+    root = parse_tree(_TsParser(language), content.encode("utf-8")).root_node
     return _use_sites(root, module_bindings(root), language, full=True)
 
 
@@ -463,6 +472,8 @@ def parse_typescript_treesitter(
     entities: list[Entity] = []
     imported_names: list[ImportedName] = []
     exported_names: list[str] = []
+    bindings = module_bindings(root)
+    named_exports = {b["name"] for b in bindings if b["export"] and not b["module"] and b["local"] == b["name"]}
 
     for node in root.children:
         is_export = node.type == "export_statement"
@@ -637,6 +648,19 @@ def parse_typescript_treesitter(
                 if declarator.type != "variable_declarator":
                     continue
                 name_node = declarator.child_by_field_name("name")
+                if name_node and name_node.type in ("object_pattern", "array_pattern"):
+                    for binding in pattern_bindings(name_node):
+                        name = _node_text(binding)
+                        if not name:
+                            continue
+                        public = is_export or name in named_exports
+                        entities.append(Entity(
+                            name=name, kind="function", line=binding.start_point[0] + 1,
+                            end_line=_node_end_line(binding), methods=[], decorators=[], bases=[], private=not public,
+                        ))
+                        if public:
+                            exported_names.append(name)
+                    continue
                 if not name_node or name_node.type != "identifier":
                     continue
                 name = _node_text(name_node)
@@ -681,7 +705,6 @@ def parse_typescript_treesitter(
                     ))
                 exported_names.append(name)
 
-    bindings = module_bindings(root)
     validation = validation_evidence(root, bindings, lang)
     from ..vue import extract_static_test_resources, extract_vuex_file_facts
 

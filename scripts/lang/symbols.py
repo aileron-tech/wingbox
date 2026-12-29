@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Union
 
-from .interface import FileResult, UsePayload
+from .interface import EntityPayload, FileResult, UsePayload
 
 # Languages whose parsers give bindings and use sites, and how a child module is
 # written; None: a member of a module is never a module of its own (TypeScript).
@@ -31,6 +31,11 @@ _MAX_DEPTH = 16
 _ENDLESS = _MAX_DEPTH + 1  # the height of a chain of glob imports that no search follows to its end
 # Entity kinds whose methods a call can name: classes, structs, enums, interfaces, traits.
 _MEMBER_KINDS = frozenset({"class", "enum", "interface"})
+
+
+def is_local_binding(module: FileResult, entity: EntityPayload) -> bool:
+    # Rust private items remain visible to descendants.
+    return entity.get("private", False) and module.language in {"javascript", "typescript", "tsx", "vue"}
 
 
 @dataclass(frozen=True)
@@ -319,6 +324,8 @@ class SymbolIndex:
                 continue
             if not binding["module"]:
                 # export { k as K } or export default k: a name of the file itself.
+                if binding["name"] in self._defined[module]:
+                    return Symbol(module, binding["name"])
                 return self.export(module, binding["name"], depth + 1, seen)
             ref = ModuleRef(binding["module"], result.path, language)
             if not binding["name"]:
@@ -344,7 +351,8 @@ class SymbolIndex:
         seen = seen | {key}
         found: Optional[Target]
         if name in self._defined[module]:
-            found = Symbol(module, name)
+            local = is_local_binding(self._results[module], self._entities[module][name])
+            found = None if local else Symbol(module, name)
         else:
             found = self._binding_target(module, name, depth, seen)
             if found is None:

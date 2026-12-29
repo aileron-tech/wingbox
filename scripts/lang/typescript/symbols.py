@@ -46,7 +46,7 @@ def _specifier(node: Node) -> str:
     return _text(source).strip("'\"`") if source is not None else ""
 
 
-def pattern_names(node: Node | None) -> Iterator[str]:
+def pattern_bindings(node: Node | None) -> Iterator[Node]:
     """Names a binding pattern binds (identifier, object and array patterns, defaults, rest)."""
     todo = [node]
     while todo:
@@ -54,13 +54,18 @@ def pattern_names(node: Node | None) -> Iterator[str]:
         if current is None:
             continue
         if current.type in ("identifier", "shorthand_property_identifier_pattern"):
-            yield _text(current)
+            yield current
         elif current.type == "pair_pattern":
             todo.append(current.child_by_field_name("value"))
         elif current.type in ("assignment_pattern", "object_assignment_pattern"):
             todo.append(current.child_by_field_name("left"))
         elif current.type in ("object_pattern", "array_pattern", "rest_pattern"):
             todo.extend(reversed(current.named_children))
+
+
+def pattern_names(node: Node | None) -> Iterator[str]:
+    for binding in pattern_bindings(node):
+        yield _text(binding)
 
 
 def _parameter_names(node: Node) -> set[str]:
@@ -133,7 +138,7 @@ def _export_bindings(node: Node) -> list[BindingPayload]:
                 continue
             name = _text(specifier.child_by_field_name("name"))
             alias = _text(specifier.child_by_field_name("alias"))
-            if name and (alias or module):
+            if name:
                 # module "" is this file: export { k as K } renames a name of the file.
                 found.append({"local": alias or name, "module": module, "name": name, "export": True, "scope": False})
         return found

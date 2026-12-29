@@ -153,7 +153,7 @@ try:
         from .lang.purpose import infer_purpose, scan_root
         from .lang.discovery import is_excluded_directory, is_excluded_path
         from .lang.interface import EntityPayload
-        from .lang.symbols import SymbolIndex, supports_symbols
+        from .lang.symbols import SymbolIndex, is_local_binding, supports_symbols
         from .lang.operations import ADAPTERS, manifest_file
         from .lang.operations.links import resource_edges
         from .lang.operations.json_refs import loads as json_loads
@@ -194,7 +194,7 @@ try:
         from lang.purpose import infer_purpose, scan_root
         from lang.discovery import is_excluded_directory, is_excluded_path
         from lang.interface import EntityPayload
-        from lang.symbols import SymbolIndex, supports_symbols
+        from lang.symbols import SymbolIndex, is_local_binding, supports_symbols
         from lang.operations import ADAPTERS, manifest_file
         from lang.operations.links import resource_edges
         from lang.operations.json_refs import loads as json_loads
@@ -1271,22 +1271,22 @@ def _imports_types_only(
         return False
     type_names = {entity["name"] for entity in target.entities if entity["kind"] in _TYPE_ENTITY_KINDS}
     return all(
-        _resolve_target_entity(target.entities, name["original"], name["local"]) in type_names
+        _resolve_target_entity(target, name["original"], name["local"]) in type_names
         for name in source.imported_names
         if name["module"] in specifiers and forms[name["module"]] == "named"
     )
 
 
 def _resolve_target_entity(
-    entities: Sequence[EntityPayload],
+    target: FileResult,
     original_name: str,
     local_name: str,
 ) -> str | None:
     exact_matches = [
         entity["name"]
-        for entity in entities
-        if entity["name"] == original_name
-        or (original_name == "default" and entity["name"] == local_name)
+        for entity in target.entities
+        if (entity["name"] == original_name or (original_name == "default" and entity["name"] == local_name))
+        and not is_local_binding(target, entity)
     ]
     if len(exact_matches) == 1:
         return exact_matches[0]
@@ -1294,8 +1294,8 @@ def _resolve_target_entity(
         return None
     short_matches = [
         entity["name"]
-        for entity in entities
-        if entity["name"].rsplit("::", 1)[-1] == original_name
+        for entity in target.entities
+        if entity["name"].rsplit("::", 1)[-1] == original_name and not is_local_binding(target, entity)
     ]
     return short_matches[0] if len(short_matches) == 1 else None
 
@@ -2020,7 +2020,7 @@ def _module_facts(
 
         # Find matching entity in target
         target_entity = _resolve_target_entity(
-            target_r.entities,
+            target_r,
             orig,
             local,
         )

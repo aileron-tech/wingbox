@@ -233,6 +233,20 @@ class RustMatchGuardTests(unittest.TestCase):
 
 
 class NameResolutionTests(unittest.TestCase):
+    def test_private_pattern_names_do_not_leak_through_imports(self) -> None:
+        """/* REQ-TS-JS-014: private destructured names have local uses. Importers see only explicit exports and aliases. */"""
+        _, edges = _graph({
+            "values.js": "const {sin: sine, cos, PI} = Math; export {cos, sine as wave};\n"
+                         "export const {floor} = Math; export function local() { return sine(PI); }\n",
+            "app.js": "import {wave, cos, floor} from './values'; wave(1); cos(1); floor(1);",
+            "bad.js": "import {sine, PI} from './values'; sine(PI);",
+        })
+        self.assertIn("app", _users(edges, "values", "sine"))
+        self.assertIn("app", _users(edges, "values", "cos"))
+        self.assertIn("app", _users(edges, "values", "floor"))
+        for name in ("PI", "sine"):
+            self.assertNotIn("bad", _users(edges, "values", name))
+
     def test_typescript_imports_follow_reexport_chains_to_the_definition(self) -> None:
         """/* REQ-TS-SYM-001: a named, aliased or default import of S through barrels (`export * from`, `export { X as Y } from`, `export * as ns from`) references S in its defining file; the barrels that name S reference it too; module dependencies (impact) do not change. */"""
         _nodes, edges = _graph({
