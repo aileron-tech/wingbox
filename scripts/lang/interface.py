@@ -16,7 +16,7 @@ class EntityPayload(EntityPayloadRequired, total=False):
     methods: list[str]
     decorators: list[str]
     bases: list[str]
-    private: bool  # Rust: an item without `pub`, which no re-export of another module carries
+    private: bool  # Rust item without `pub` or JS/TS binding without a direct export
     visible_in: str  # Rust: "super" for `pub(super)`, the path of `pub(in path)`: where a re-export carries the item
     # A module-level variable: the class it is built from or annotated with, as written (Store, models.Store,
     # model::Store). A method called on the variable from any file is then a use of that class's method.

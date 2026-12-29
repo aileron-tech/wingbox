@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 from scripts.architecture.overlay_imports import extract_overlay_edges
@@ -722,6 +724,48 @@ class TypeScriptResolverTests(unittest.TestCase):
             },
             import_edges,
         )
+
+    def test_decimal_ternaries_keep_the_optional_chain_and_following_declarations(self) -> None:
+        """/* REQ-TS-JS-012: compact decimal ternaries and optional chains parse without a warning. A syntax error still warns. */"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = "export function size(w) { return w > 470?.71:.72; }\nexport const after = 1;"
+            for suffix in ("mjs", "js", "jsx", "cjs", "ts", "tsx"):
+                with self.subTest(suffix=suffix), redirect_stderr(io.StringIO()) as errors:
+                    compact = self._parse(root, "compact." + suffix, source)
+                    spaced = self._parse(root, "spaced." + suffix, source.replace("?.71:", " ? .71 : "))
+                    self.assertEqual(compact.entities, spaced.entities)
+                    self.assertEqual(["size", "after"], [e["name"] for e in compact.entities])
+                    self._parse(root, "chain." + suffix, "const x = obj?.value?.5:other?.25:.75;")
+                    self._parse(root, "call." + suffix, "const x = ok?.5.toFixed(2):other?.1_2:0;")
+                    self.assertEqual("", errors.getvalue())
+            with redirect_stderr(io.StringIO()) as errors:
+                self._parse(root, "bad.mjs", "const x = ok?.5:.2; const bad = ;")
+            self.assertIn("could not read all of", errors.getvalue())
+            with redirect_stderr(io.StringIO()) as errors:
+                self._parse(root, "dots.mjs", "const bad = ok?.1.2:3;")
+            self.assertIn("could not read all of", errors.getvalue())
+
+    def test_patterns_only_declare_local_names_at_their_own_lines(self) -> None:
+        """/* REQ-TS-JS-013: index module-level destructuring with alias, default, computed, rest and array patterns at binding lines. */"""
+        source = (
+            "const {PI, sin: sine} = Math;\n"
+            "export function scale(x) { const {hidden} = x; return sine(x) * PI; }\n"
+            "export const {a: {\n b: local = fallback}, [key]: computed, ...rest} = obj;\n"
+            "let [head,, {name = other}, ...tail] = list;\n"
+            "var {old: renamed} = source, end = 1;\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for suffix in ("mjs", "js", "ts", "tsx"):
+                with self.subTest(suffix=suffix):
+                    result = self._parse(Path(directory), "bindings." + suffix, source)
+                    self.assertEqual(
+                        [("PI", 1), ("sine", 1), ("scale", 2), ("local", 4), ("computed", 4),
+                         ("rest", 4), ("head", 5), ("name", 5), ("tail", 5), ("renamed", 6), ("end", 6)],
+                        [(e["name"], e["line"]) for e in result.entities],
+                    )
+                    self.assertTrue({"scale", "local", "computed", "rest"} <= set(result.exported_names))
+                    self.assertFalse({"PI", "sine", "head", "tail", "renamed"} & set(result.exported_names))
 
     def test_js_specifier_prefers_the_typescript_source(self) -> None:
         """/* REQ-TS-JS-002: An import written as ./x.js maps to x.ts when x.ts exists, also when a real x.js lies next to it. */"""

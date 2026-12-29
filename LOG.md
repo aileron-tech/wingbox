@@ -3207,3 +3207,12 @@ Updated the package versions, registry metadata and map workflow together.
   Pin this workflow to that commit. Both GitLab templates use 0.33.1.
   No live GitLab test project was available. GitHub declined to rerun
   example 44561056389, so that example still shows 0.19.1.
+
+## 2026-12-29 - Release 0.33.2
+
+- Recover compact decimal conditionals that the grammar treats as optional
+  chaining (#255). Use the same parse for indexing and use positions.
+- Read the identifiers introduced by module-level destructuring (#256).
+  Keep the binding line, follow export aliases and exclude local names
+  from references by importers. REQ-TS-JS-012 through REQ-TS-JS-014
+  reproduce both reports and check how the resulting graph resolves imports.

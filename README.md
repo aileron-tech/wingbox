@@ -1818,7 +1818,7 @@ The server speaks protocol revision 2026-07-28 (requests with per-request
 |---|---|---|
 | `build_graph` | Build or refresh the code graph (`full`, `exclude_dirs`) | `build` |
 | `list_files` | The source files of the graph, all or those whose path matches (`pattern`) | `files` |
-| `describe_module` | One module in full, including indexed Python module-level variables; a keyword instead of a module describes the best match (`module`) | `analyze`, `quick` |
+| `describe_module` | One module in full, including Python module variables and JavaScript/TypeScript destructured module bindings; a keyword instead of a module describes the best match (`module`) | `analyze`, `quick` |
 | `read_source` | The numbered lines of a source file of the graph, of a range of it, or of one definition (`target`, `first`, `last`) | `source` |
 | `search_source` | The lines of the source files of the graph that hold a text, with file and line; in all files or those whose path matches, 200 matches a call (`pattern`, `path`, `first`) | `grep` |
 | `find_definitions` | Where a function, type or constant is defined; `name` may be a pattern with `.*` (`name`, `kind`: any, function, type) | `find_function`, `find_type`, `entity` |
@@ -2005,7 +2005,7 @@ Reports include absolute project paths. Inspect the snapshot before sharing it.
 | Find and analyze a feature | `quick "payments"` |
 | Search for a module | `search "payment.*service"` |
 | See which line each import of a module comes from | `module src/orders/service --lines` |
-| See full module context | `analyze path/to/module` |
+| See full module context, including JS/TS destructured names | `analyze path/to/module` |
 | Find files needed for a change | `boundary path/to/module --files-only` |
 | Trace dependencies | `deps path/to/module 2` |
 | Collect trees for an agent | `impact-audit --search price`, `impact-audit --diff HEAD --json` |
