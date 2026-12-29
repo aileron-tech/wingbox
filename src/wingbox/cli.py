@@ -888,7 +888,15 @@ def _compare_command(args: list[str], cwd: str) -> int:
     return 0
 
 
-def _learn_command(args: list[str], cwd: str) -> int:
+def _learn_missing(root: str, parts: tuple[str, ...]) -> None:
+    """Keep the original boundaries answer and exit status intact. Never prompt or write on a query."""
+    from contextlib import redirect_stdout
+
+    with redirect_stdout(sys.stderr):
+        _learn_command(["--agent", "--sexp"], root, missing=parts)
+
+
+def _learn_command(args: list[str], cwd: str, *, missing: tuple[str, ...] = ()) -> int:
     """`wingbox learn [PART] [--agent|--human] [--sexp] [--again] [--yes]`, `wingbox learn --apply [FILE]`."""
     import hashlib
 
@@ -921,8 +929,8 @@ def _learn_command(args: list[str], cwd: str) -> int:
         return 1
     paths = list_files(root, skip, frozenset())
     by_path = {part.path: part for part in split_parts(paths, library, roots=plan.value.roots)}
-    styled = [p for p in plan.value.parts if p.path in by_path and p.style not in ("declared", "none")
-              and (not wanted or p.path in wanted)]
+    styled = [p for p in plan.value.parts if p.path in by_path and p.style != "declared"
+              and (not wanted or p.path in wanted) and (not missing or p.path in missing)]
 
     def top_folders(files: tuple[str, ...]) -> dict[str, list[str]]:
         found: dict[str, list[str]] = {}
@@ -946,13 +954,24 @@ def _learn_command(args: list[str], cwd: str) -> int:
 
     if apply_from is not None:
         try:
-            text = sys.stdin.read() if apply_from == "-" else Path(os.path.join(cwd, apply_from)).read_text(encoding="utf-8")
+            limit = agent_learn.MAX_ANSWER + 1
+            if apply_from == "-":
+                text = sys.stdin.read(limit)
+            else:
+                with Path(os.path.join(cwd, apply_from)).open(encoding="utf-8") as handle:
+                    text = handle.read(limit)
         except (OSError, UnicodeDecodeError) as error:
             print(f"[wingbox] ERROR: cannot read the answer {apply_from}: {error}", file=sys.stderr)
             return 2
-        parts = {p.path: (p.style, frozenset(top_folders(by_path[p.path].files)) | frozenset(folder_paths(by_path[p.path].files)))
-                 for p in styled}
-        answer = agent_learn.parse_answer(text, parts, library)
+        parts, sources = {}, {}
+        for part in styled:
+            files = tuple(f for f in by_path[part.path].files if not is_test_file(f, library))
+            parts[part.path] = (part.style, frozenset(top_folders(files)) | frozenset(folder_paths(files)))
+            paths_in_part = set(files)
+            for path in files:
+                paths_in_part.update(path[:i] for i, char in enumerate(path) if char == "/")
+            sources[part.path] = frozenset(paths_in_part)
+        answer = agent_learn.parse_answer(text, parts, library, sources)
         if isinstance(answer, agent_learn.AnswerErr):
             for error in answer.errors:
                 print(f"(learn-error {q(error)})" if sexp else f"error: {error}")
@@ -968,25 +987,41 @@ def _learn_command(args: list[str], cwd: str) -> int:
     _warn_skipped(agent_learn.LEARNED_FILE, agent_learn.unread_learned(learned_text))
     known = agent_learn.read_learned(learned_text)
     file_module = {search.module_file(graph, module): module for module in graph.nodes}   # once: it probes the disk
+    module_path = {module: path for path, module in file_module.items()}
+
     def part_task(part, style_id: str = ""):
         """What to ask about one part: the folders its style (the closest one unless style_id) leaves open."""
         files = by_path[part.path]
-        closest = closest_style(judge(files, library))
-        if closest is None:
-            return None
-        style = library.style(style_id or closest.style)
+        from architecture.learn import Closest
+
+        closest = closest_style(judge(files, library, suggest=True)) or Closest("-", 0, 0, "-", 0)
+        prefix = "" if part.path == "." else part.path + "/"
+        review = not part.has_rules or part.path in missing
+        samples = []
+        if review:
+            for path in files.files:
+                if is_test_file(path, library):
+                    continue
+                module = file_module.get(prefix + path)
+                imports = search.module_dependencies(graph, module) if module else ()
+                targets = sorted(module_path[t][len(prefix):] for t in imports
+                                 if t in module_path and module_path[t].startswith(prefix))
+                samples.append((path, tuple(targets[:8])))
+                if len(samples) >= agent_learn.MAX_FOLDERS:
+                    break
+        style = library.style(style_id or (part.style if part.has_rules else closest.style))
+        if style is None:
+            return agent_learn.PartTask(part.path, "-", 0, "-", 0, (), (), (), (), review=True,
+                                        sources=tuple(samples))
         layers, routing = layer_folders(style, files, DEFAULT_SETTINGS, library)
         base = _replace(part, style=style.id, state="configured", layers=layers, routing_root=routing)
         folders = top_folders(files.files)
         unplaced = unplaced_folders(base, files.files, library)
         weak = {f.folder: f"{f.match} of {f.via}" for f in layers if f.match == "spelling"}
-        prefix = "" if part.path == "." else part.path + "/"
         infos, known_rows = [], []
         # Nested folders whose files break a rule, or rest on a guess, at the deepest folder that holds them.
         nested = folder_paths(files.files)
         breaks: dict[str, int] = {}
-
-        module_path = {module: path for path, module in file_module.items()}
 
         def nested_folder(module: str) -> str:
             path = module_path.get(module, module)[len(prefix):]
@@ -1041,7 +1076,7 @@ def _learn_command(args: list[str], cwd: str) -> int:
             placed.setdefault(f.layer, []).append(f.folder)
         return agent_learn.PartTask(part.path, style.id, closest.score, closest.runner_up, closest.runner_up_score,
                                     meanings, tuple((k, tuple(v)) for k, v in placed.items()), tuple(infos), tuple(known_rows),
-                                    more)
+                                    more, review, closest.coverage, tuple(samples))
 
     if mode.mode == "human":
         entries = _questionnaire(styled, by_path, part_task, library, "--yes" in args)
@@ -1052,8 +1087,8 @@ def _learn_command(args: list[str], cwd: str) -> int:
         if status == 0 and "--yes" not in args:
             _offer_editor(os.path.join(root, ".wingbox", "config.yaml"))
         return status
-    tasks = [task for task in (part_task(part) for part in styled) if task is not None]
-    facts = agent_learn.task_facts(tuple(tasks), "wingbox learn --apply < answer.sexp   (or: wingbox learn --apply answer.sexp)")
+    tasks = [part_task(part) for part in styled]
+    facts = agent_learn.task_facts(tuple(tasks), "wingbox learn --apply < answer.sexp   (or: wingbox learn --apply answer.sexp)", library)
     print("\n".join(facts) if sexp else agent_learn.task_text(facts), end="\n" if sexp else "")
     return 0
 
@@ -1102,6 +1137,7 @@ def _learn_record(root: str, plan, entries: tuple, mode, by_path: dict, top_fold
     """Write an accepted answer: config (never over a user entry), learned.sexp, decisions, .gitignore; rebuild."""
     from architecture import agent_learn
     from architecture.config import CONFIG_FILE, ConfigOk, read_config, render_config
+    from architecture.declared import layers_from_order
     from architecture.detect import judge
     from architecture.learn import closest_style
     from architecture.plan import LayerFolder, RepositoryPlan, layer_folders
@@ -1117,7 +1153,20 @@ def _learn_record(root: str, plan, entries: tuple, mode, by_path: dict, top_fold
     out: list[str] = []
     parts = []
     for part in plan.parts:
+        # Keep small parts separate: dropping their root would assign their files to the parent.
+        if part.state == "not-judged":
+            part = _replace(part, state="configured")
         mine = [e for e in entries if e.part == part.path]
+        order = next((e.order for e in mine if e.kind == "order"), ())
+        if order:
+            from architecture.plan import DeclaredRules
+
+            base = "" if part.path == "." else part.path
+            table = layers_from_order(CONFIG_FILE, base, order)
+            rules = DeclaredRules((), table, (), frozenset(), "")
+            parts.append(_replace(part, style="declared", declared=rules, layers=(), routing_root=(), overlays=()))
+            out.append(f"(learn-style {q(part.path)} declared)")
+            continue
         style = next((library.style(e.value).id for e in mine if e.kind == "style"), part.style)
         if style != part.style:
             # The layers of the part were those of its old style: the new style places the folders its own
@@ -1138,10 +1187,10 @@ def _learn_record(root: str, plan, entries: tuple, mode, by_path: dict, top_fold
             out.append(f"(learn-learned {q(part.path)} {q(e.folder)} {e.value} :because {q(e.because)})")
         parts.append(_replace(part, style=style, layers=tuple(taught) + tuple(f for f in part.layers if f.folder not in {t.folder for t in taught})))
     styles = {}
-    for part in plan.parts:
+    for part in parts:
         files = by_path.get(part.path)
-        closest = closest_style(judge(files, library)) if files else None
-        styles[part.path] = (part.style, closest.score if closest else 0.0)
+        closest = closest_style(judge(files, library, suggest=True)) if files else None
+        styles[part.path] = (part.style, closest.score if closest and closest.style == part.style else 0.0)
     counts = {(e.part, e.folder): sum(1 for f in by_path[e.part].files
                                       if f.startswith(e.folder + "/") or f.startswith("src/" + e.folder + "/"))
               for e in entries if e.folder}
@@ -1178,7 +1227,10 @@ def _learn_record(root: str, plan, entries: tuple, mode, by_path: dict, top_fold
     violations = len({(b.source, b.target) for b in breaks if b.severity != "candidate" and not b.known
                       and search._layer_is_certain(graph, b.source) and search._layer_is_certain(graph, b.target)
                       and not search.is_type_only_import(graph, b.source, b.target)})
-    out.append(f"(learn-result :build {'ok' if status == 0 else 'failed'} :violations {violations})")
+    coverage = search.boundaries_coverage(graph, set(graph.nodes), whole=True)
+    counts_fact = (f" :checked {coverage.checked} :not-checked {coverage.not_checked} :no-layer {coverage.unplaced}"
+                   if status == 0 else "")
+    out.append(f"(learn-result :build {'ok' if status == 0 else 'failed'} :violations {violations}{counts_fact})")
     out.append(f"(learn-saved {q('.wingbox/')} :commit \"config.yaml learned.sexp decisions.sexp baseline.sexp\")")
     if status != 0:
         # The answer is saved, but the graph is not the one it describes: the caller must not read success.
@@ -1198,7 +1250,9 @@ def _learn_record(root: str, plan, entries: tuple, mode, by_path: dict, top_fold
         elif t[0] == "learn-style":
             print(f"style of {t[1]}: {t[2]}")
         elif t[0] == "learn-result":
-            print(f"rebuilt: violations: {keyword(t, 'violations')}" if status == 0 else "not rebuilt: the build failed")
+            print(f"rebuilt: violations: {keyword(t, 'violations')}, checked: {keyword(t, 'checked')}, "
+                  f"not checked: {keyword(t, 'not-checked')}, no layer: {keyword(t, 'no-layer')}"
+                  if status == 0 else "not rebuilt: the build failed")
         elif t[0] == "learn-saved":
             print("saved in .wingbox/ - commit config.yaml, learned.sexp, decisions.sexp and baseline.sexp to share it")
     return 1 if status != 0 else 0
@@ -1224,11 +1278,12 @@ def _questionnaire(parts, by_path, part_task, library, accept: bool) -> tuple:
 
     entries: list = []
     for part in parts:
-        judgement = judge(by_path[part.path], library)
+        judgement = judge(by_path[part.path], library, suggest=True)
         scores = sorted({s.style: s for s in (*judgement.candidates, *judgement.near)}.values(),
                         key=lambda s: (judgement.best is None or s.style != judgement.best.style, -s.score, s.style))[:4]
         task = part_task(part)
-        if task is None or not scores:
+        if task.review and accept:
+            print(f"Part {part.path}: needs confirmation. Run wingbox learn --agent or wingbox learn --human.")
             continue
         style_id = task.style
         if not accept:
@@ -1238,17 +1293,27 @@ def _questionnaire(parts, by_path, part_task, library, accept: bool) -> tuple:
                 summary = (style.summary.split(". ")[0].rstrip(".") + ".") if style and style.summary else ""
                 print(f"  {number}) {score.style} {score.score:.2f} - {summary}")
             names = [score.style for score in scores]
+            if task.review:
+                for style in library.styles:
+                    if style.id not in names:
+                        names.append(style.id)
+                        print(f"  {len(names)}) {style.id} - {style.summary}")
+                print("  Enter skips this part. For custom rules use wingbox learn --agent and wingbox learn --apply.")
             while True:
-                answer = _ask(f"Style [1 = {style_id}]: ", "1")
+                answer = _ask("Style [skip]: ", "") if task.review else _ask(f"Style [1 = {style_id}]: ", "1")
+                if not answer:
+                    break
                 if answer.isdigit() and 1 <= int(answer) <= len(names):
                     chosen = names[int(answer) - 1]
                     break
-                if library.style(answer) is not None:
+                if library.style(answer) in library.styles:
                     chosen = library.style(answer).id
                     break
                 print(f"  answer a number from 1 to {len(names)} or a style name")
+            if not answer:
+                continue
             if chosen != style_id:
-                task = part_task(part, chosen) or task
+                task = part_task(part, chosen)
                 style_id = chosen
         entries.append(agent_learn.Entry("style", part.path, "", style_id,
                                          "operator: closest style (--yes)" if accept else "operator: chosen in the questionnaire"))
@@ -4038,7 +4103,10 @@ def _run(argv: Optional[list[str]] = None) -> int:
         return 0
     query = absolutize_path_options(args, cwd)
     stale = _refresh_before_query(query, cwd)
-    return int(load_script("code_graph_search").main(query, graph_stale=stale))
+    search = load_script("code_graph_search")
+    if "boundaries" in query:
+        return int(search.main(query, graph_stale=stale, learn_missing=_learn_missing))
+    return int(search.main(query, graph_stale=stale))
 
 
 _ARCHITECTURE_COMMANDS = {

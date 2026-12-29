@@ -3146,3 +3146,18 @@ of waiting for a separate `tsc --noEmit`, `pyright` or `cargo check` step in CI.
   full-repository snapshot that holds one is not kept.
 - A scoped run keeps the diagnostics of the scoped files and of the files that import them.
 
+
+## 2026-12-29 - Resolve missing architecture rules
+
+Unclassified parts used to disappear from learn. Boundaries now sends a
+read-only task for those parts while preserving the gate result. Learn
+checks the entire answer before writing and supports ordered files and
+folders for projects with flat source trees. Regression tests cover a
+reverse import, rejection before writing, profile detection and partial
+answers in a multi-part project.
+
+## 2026-12-29 - Correct the registry output fixture (REQ-LANG-004)
+
+The script-mode test on main expected the language list to end at C++.
+The registry now includes SQL. Its fixture has ten files and no SQL file.
+Keep the full count assertion and include the trailing zero SQL count.

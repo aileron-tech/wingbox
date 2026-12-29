@@ -242,7 +242,7 @@ def _order(value: Any, where: str) -> tuple[tuple[str, tuple[str, ...]], ...] | 
         order.append((layer, names))
     # A folder is the whole tree below it: a folder inside a listed folder would have two layers.
     for inner in sorted(seen_folders):
-        outer = next((other for other in sorted(seen_folders) if other not in ("", ".") and inner.startswith(other + "/")), None)
+        outer = next((inner[:i] for i, char in enumerate(inner) if char == "/" and inner[:i] in seen_folders), None)
         if outer is not None:
             return f"{where}: `order` names the folder {inner} and the folder {outer} that holds it: list one of them"
     return tuple(order)
@@ -946,7 +946,7 @@ def config_header(library: Library, generated: str) -> list[str]:
         "#   declared (the project's own rule files, listed under `declared`, decide),",
         "#   none or undetermined (no layers and no rules for the part).",
         "# - order (style declared only): the layers of the part, lowest first, each `- <layer>: [folders]`,",
-        "#   the folders relative to the part (\".\": the files directly in it). A file may depend on its",
+        "#   files or folders relative to the part (\".\": the files directly in it). A file may depend on its",
         "#   own layer and on the layers below it. `wingbox init --from-folders <part>` writes it from",
         "#   the graph; reorder the entries or move a folder to another entry by hand.",
         "# - layers: layer -> folders. A name (services) matches a folder of that name at any depth; a",
@@ -958,7 +958,7 @@ def config_header(library: Library, generated: str) -> list[str]:
         "# - What a layer may import is the style's rule list (wingbox boundaries names each rule).",
         "# - To move a folder to another layer, move its name or path to that layer's list; to move a",
         "#   subfolder alone, list its path (lib/hooks) under the new layer. Write the reason in a",
-        "#   comment on the line. A single file cannot be pinned: move it into a folder of its layer.",
+        "#   comment on the line. For individual files, use a declared order.",
         "# - capabilities: where the part allows what a file does - sql, db-client, http-client,",
         "#   framework, http-response, env, filesystem, process - as {allowed_in: [layers]} or",
         "#   {forbidden_in: [layers]}; an entry replaces the style's rule for that capability.",

@@ -149,7 +149,7 @@ class LanguageRegistryTests(unittest.TestCase):
 
             self.assertEqual(0, completed.returncode, completed.stderr)
             self.assertIn(
-                "Found 10 source files (1 py, 1 ts, 1 rs, 1 cs, 1 java, 1 go, 0 rb, 1 php, 1 pas, 1 dart, 1 cpp)",
+                "Found 10 source files (1 py, 1 ts, 1 rs, 1 cs, 1 java, 1 go, 0 rb, 1 php, 1 pas, 1 dart, 1 cpp, 0 sql)",
                 completed.stdout,
             )
             self.assertTrue((target / ".wingbox/index.sexp").is_file())

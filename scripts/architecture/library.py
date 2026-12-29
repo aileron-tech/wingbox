@@ -60,6 +60,7 @@ class Layer:
     rest_of_routing_root: bool                   # route-tree: everything else in the routing root
     outside_routing_root: bool
     meaning: str = ""                            # the layer's note or ring in the style file
+    max_depth: int = 99                          # file patterns, same depth convention as detect.groups
 
 
 @dataclass(frozen=True)
@@ -250,6 +251,7 @@ def _style(data: dict[str, Any]) -> Style:
                 rank=int(layer.get("rank", 0)),
                 folders=_strings(layer.get("folders")),
                 files=_strings(layer.get("files")),
+                max_depth=int(layer.get("max_depth", 99)),
                 under=_strings(layer.get("under")),
                 files_in_routing_root=_strings(layer.get("files_in_routing_root")),
                 rest_of_routing_root=bool(layer.get("rest_of_routing_root", False)),

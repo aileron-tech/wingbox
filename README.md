@@ -877,6 +877,37 @@ wingbox coverage gate --diff --from lcov.info --min-diff-coverage 0.8 --strict -
   TypeScript/Python/Go/Rust matrix covering all 7 families, all 8 CI formats,
   and exit codes `0/1/2/3`.
 
+### When a part has no boundary rules
+
+Wingbox compares the layout of each part with eight profiles. A flat service
+can also match the layered profile through filenames such as
+`orders_controller.py`, `orders_service.py` and `orders_repository.py`.
+The same suffixes work in Rust and Go.
+
+When rules are missing, `wingbox boundaries all --strict` sends the
+`learn --agent --sexp` task to stderr and keeps the original result on
+stdout. The task lists profiles, sample files, imports and the answer format.
+Use `wingbox learn --human` to choose interactively. The query leaves the
+configuration unchanged.
+
+An agent compares the code and service description with the profiles and
+asks the user about uncertain decisions. For a standard profile it returns
+`(style "." layered)` and any necessary folder assignments. For a custom
+layout it can instead send a single order per part.
+
+```sh
+wingbox learn --apply <<'EOF'
+(order "." (core "src/model.rs") (cli "src/cli") :because "CLI commands import the model")
+EOF
+wingbox boundaries all --strict
+```
+
+Use at least two layers, lowest first. Each layer may import its own layer
+and lower layers. Use existing source files or folders relative to the part,
+including any `src/` prefix. Wingbox rejects the entire answer on a schema
+error. It saves accepted rules in `.wingbox/config.yaml`, records the reasons
+in `.wingbox/learned.sexp` and rebuilds the graph.
+
 ### Architecture commands, with examples from immich (server)
 
 Version 0.6.0 judges the architecture of each part of a repository by a
@@ -2005,7 +2036,7 @@ Reports include absolute project paths. Inspect the snapshot before sharing it.
 | See or decide the open recommendations | `wingbox advice`, `wingbox advice reject <id> --reason "..."` |
 | Measure architecture gaps, learn the current architecture | `wingbox align`, `wingbox align --to hexagonal`, `wingbox align --learn` |
 | Ask where new code goes | `wingbox place "a client for the payment API"` |
-| Let the coding agent decide the folders a style cannot place | `wingbox learn --agent`, then `wingbox learn --apply < answer.sexp` |
+| Resolve missing boundary rules with a profile or custom layer order | `wingbox learn --agent`, then `wingbox learn --apply < answer.sexp` |
 | Compare the architectures of the parts of a monorepo | `wingbox compare` |
 | Check architecture boundaries and what each layer may do (SQL, HTTP, framework; each line names part, style and rule) | `boundaries all` |
 | Gate on the layer rules: one result line, exit 0 pass, 1 violation, 2 not fully checked, 3 no readable graph | `boundaries all --strict` |
