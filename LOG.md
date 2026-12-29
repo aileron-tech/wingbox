@@ -3198,3 +3198,12 @@ Updated the package versions, registry metadata and map workflow together.
 - 6.5. Published wingbox-site 16086b2. The home, release, CI, benchmark,
   example and compliance pages returned 200 and linked to 0.33.1.
   The CI examples select 0.33.1. No benchmark or company copy changed.
+
+## 2026-12-29 - Check pull requests with Wingbox 0.33.1
+
+- 6.4. The action release passed all 14 jobs in run 52585937900,
+  including the default installation on Linux, macOS and Windows.
+  Tags v1 and v1.9.4 resolve to 8ba1cc0. Marketplace shows v1.9.4.
+  Pin this workflow to that commit. Both GitLab templates use 0.33.1.
+  No live GitLab test project was available. GitHub declined to rerun
+  example 44561056389, so that example still shows 0.19.1.
