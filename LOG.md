@@ -3172,3 +3172,29 @@ diagnostic and run the health, authorization and RPC assertions against
 the same HTTP handler on loopback. POSIX workers receive SIGTERM. Windows
 workers get EOF because Windows subprocess termination bypasses handlers.
 Updated the package versions, registry metadata and map workflow together.
+
+## 2026-12-29 - Verify Wingbox 0.33.1 and pin plugins to 78873be
+
+- 6.1. All 12 checks on #254 passed. The main test run 52552522261
+  passed on Linux, macOS and Windows with Python 3.11 through 3.13.
+  The jobs retried for capacity had no runner and no executed steps.
+  The docs, quality, container image and MCP publication jobs passed.
+  tools/verify_release.py 0.33.1 --strict-optional passed after the tap
+  update reached the public cache. Both PyPI file pairs match SHA256SUMS.
+  The extension link returned 200. The MCP registry reports active and
+  the Homebrew install test passed in 52566215938. The HTTP help command
+  and a clean build and impact query ran with the published wheel.
+  tools/sync_plugin.py --check passed. Local discovery ran 1,538 tests
+  with two conditional skips and no failures.
+- 6.2. The README and English checks passed. In a two-file Rust project,
+  boundaries all --strict requested rules. The task listed eight profiles.
+  learn --apply rejected a path outside the part without writing files.
+  After accepting an order, the check covered both files and caught an
+  added reverse import. The supported languages and commands are unchanged.
+- 6.3. Other directory edits are not applicable. The tool list, transport
+  and install command are unchanged. Both extension assets are available.
+- 6.4. The action update is tracked by wingbox-action#47. Its 283 tests
+  passed in a clean checkout. The live GitLab fixture was unavailable.
+- 6.5. Published wingbox-site 16086b2. The home, release, CI, benchmark,
+  example and compliance pages returned 200 and linked to 0.33.1.
+  The CI examples select 0.33.1. No benchmark or company copy changed.
