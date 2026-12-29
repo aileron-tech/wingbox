@@ -3161,3 +3161,14 @@ answers in a multi-part project.
 The script-mode test on main expected the language list to end at C++.
 The registry now includes SQL. Its fixture has ten files and no SQL file.
 Keep the full count assertion and include the trailing zero SQL count.
+
+## 2026-12-29 - Prepare Wingbox 0.33.1
+
+Keep the original Nuxt component path for PascalCase naming and use the
+normalized key for matching. Avoid reverse DNS before HTTP readiness. A
+six-second lookup reproduced the five-second timeout. The listener now
+starts without a lookup. On hosts without Unix sockets, check the CLI
+diagnostic and run the health, authorization and RPC assertions against
+the same HTTP handler on loopback. POSIX workers receive SIGTERM. Windows
+workers get EOF because Windows subprocess termination bypasses handlers.
+Updated the package versions, registry metadata and map workflow together.

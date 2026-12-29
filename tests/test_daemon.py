@@ -7,10 +7,13 @@ import json
 import os
 from pathlib import Path
 import socket
+import socketserver
+import threading
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = str(ROOT / "src")
@@ -22,7 +25,7 @@ TEST_ENV = {
 
 
 def _short_sock_path() -> tuple[tempfile.TemporaryDirectory[str], Path]:
-    tmp = tempfile.TemporaryDirectory(prefix="wbd-", dir="/tmp")
+    tmp = tempfile.TemporaryDirectory(prefix="wbd-", dir=None if os.name == "nt" else "/tmp")
     return tmp, Path(tmp.name) / "d.sock"
 
 
@@ -50,6 +53,18 @@ def _free_loopback_port() -> int:
 
 
 class WingboxDaemonTest(unittest.TestCase):
+    def test_http_startup_does_not_require_reverse_dns(self) -> None:
+        """/* REQ-DAEMON-004: binding the local HTTP listener does not wait for a reverse DNS lookup. */"""
+        with patch.object(sys, "path", [SRC_DIR, DAEMON_SRC_DIR, *sys.path]):
+            from wingbox_daemon.server import _DaemonController, _make_http_server
+
+        controller = _DaemonController(Path("unused.sock"), "127.0.0.1:0", None, None, None)
+        with patch.object(socket, "getfqdn", side_effect=AssertionError("reverse DNS during bind")):
+            with _make_http_server(controller) as server:
+                self.assertEqual("127.0.0.1", server.server_name)
+                self.assertGreater(server.server_port, 0)
+                self.assertEqual(server.socket.getsockname()[1], server.server_port)
+
     def test_daemon_stdio_rpc_and_in_process_cli(self) -> None:
         """/* REQ-DAEMON-001: `wingbox daemon --stdio` serves ping (with pid and bin), BehaviorIR extraction, and mutex-guarded in-process CLI dispatch with cwd/stdin/stdout/stderr capture and clean shutdown. */"""
         proc = subprocess.Popen(
@@ -107,6 +122,13 @@ class WingboxDaemonTest(unittest.TestCase):
 
     def test_unix_socket_daemon_lifecycle_concurrency_and_cli(self) -> None:
         """/* REQ-DAEMON-002: `wingbox daemon start|status|stop --socket PATH` manages a detached Unix socket daemon idempotently, cleans stale sockets, serves sequential and concurrent RPC calls (ping, extract_files, cli), and unlinks socket/pid cleanly on stop. */"""
+        if not hasattr(socketserver, "ThreadingUnixStreamServer"):
+            start = subprocess.run([sys.executable, "-m", "wingbox", "daemon", "start"],
+                                   capture_output=True, text=True, timeout=15, env=TEST_ENV)
+            self.assertEqual(2, start.returncode, start.stderr)
+            self.assertIn("Unix sockets are unavailable", start.stderr)
+            self.assertIn("wingbox daemon --stdio", start.stderr)
+            return
         tmp, sock = _short_sock_path()
         self.addCleanup(tmp.cleanup)
         # Plant a stale socket file to verify automatic stale cleanup.
@@ -228,6 +250,23 @@ class WingboxDaemonTest(unittest.TestCase):
         port = _free_loopback_port()
         token = "test-daemon-secret-token"
 
+        if not hasattr(socketserver, "ThreadingUnixStreamServer"):
+            # Exercise the same HTTP handler without a Unix control socket.
+            with patch.object(sys, "path", [SRC_DIR, DAEMON_SRC_DIR, *sys.path]):
+                from wingbox_daemon.server import _DaemonController, _make_http_server
+
+            controller = _DaemonController(sock, "127.0.0.1:0", None, None, token)
+            with _make_http_server(controller) as server:
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    self._assert_http_rpc(server.server_port, token)
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+            return
+
         try:
             start = subprocess.run(
                 [
@@ -250,68 +289,7 @@ class WingboxDaemonTest(unittest.TestCase):
             )
             self.assertEqual(start.returncode, 0, start.stderr)
 
-            # GET /health works without auth
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request("GET", "/health")
-            r_health = conn.getresponse()
-            body_health = json.loads(r_health.read().decode("utf-8"))
-            conn.close()
-            self.assertEqual(r_health.status, 200)
-            self.assertTrue(body_health["ok"])
-            self.assertEqual(body_health["version"], "behavior-ir-v1")
-
-            # POST /rpc without token -> 401
-            payload = json.dumps({"id": "h1", "action": "ping"}).encode("utf-8")
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request("POST", "/rpc", body=payload, headers={"Content-Type": "application/json"})
-            r_unauth = conn.getresponse()
-            r_unauth.read()
-            conn.close()
-            self.assertEqual(r_unauth.status, 401)
-
-            # POST /rpc with valid Bearer token -> 200 for extract_source and cli
-            extract_body = json.dumps({
-                "id": "h2",
-                "action": "extract_source",
-                "path": "rem.py",
-                "source": "def sub(a, b):\n    return a - b\n",
-            }).encode("utf-8")
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request(
-                "POST",
-                "/rpc",
-                body=extract_body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {token}",
-                },
-            )
-            r_ext = conn.getresponse()
-            d_ext = json.loads(r_ext.read().decode("utf-8"))
-            conn.close()
-            self.assertEqual(r_ext.status, 200)
-            self.assertTrue(d_ext["ok"])
-            self.assertEqual(d_ext["id"], "h2")
-            self.assertEqual(len(d_ext["modules"]), 1)
-
-            cli_body = json.dumps({"id": "h3", "action": "cli", "args": ["--version"]}).encode("utf-8")
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request(
-                "POST",
-                "/rpc",
-                body=cli_body,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {token}",
-                },
-            )
-            r_cli = conn.getresponse()
-            d_cli = json.loads(r_cli.read().decode("utf-8"))
-            conn.close()
-            self.assertEqual(r_cli.status, 200)
-            self.assertTrue(d_cli["ok"])
-            self.assertEqual(d_cli["exitCode"], 0)
-            self.assertIn("wingbox ", d_cli["stdout"])
+            self._assert_http_rpc(port, token)
         finally:
             subprocess.run(
                 [sys.executable, "-m", "wingbox", "daemon", "stop", "--socket", str(sock)],
@@ -320,6 +298,70 @@ class WingboxDaemonTest(unittest.TestCase):
                 timeout=5,
                 env=TEST_ENV,
             )
+
+    def _assert_http_rpc(self, port: int, token: str) -> None:
+        # GET /health works without auth
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/health")
+        r_health = conn.getresponse()
+        body_health = json.loads(r_health.read().decode("utf-8"))
+        conn.close()
+        self.assertEqual(r_health.status, 200)
+        self.assertTrue(body_health["ok"])
+        self.assertEqual(body_health["version"], "behavior-ir-v1")
+
+        # POST /rpc without token -> 401
+        payload = json.dumps({"id": "h1", "action": "ping"}).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/rpc", body=payload, headers={"Content-Type": "application/json"})
+        r_unauth = conn.getresponse()
+        r_unauth.read()
+        conn.close()
+        self.assertEqual(r_unauth.status, 401)
+
+        # POST /rpc with valid Bearer token -> 200 for extract_source and cli
+        extract_body = json.dumps({
+            "id": "h2",
+            "action": "extract_source",
+            "path": "rem.py",
+            "source": "def sub(a, b):\n    return a - b\n",
+        }).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/rpc",
+            body=extract_body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+        )
+        r_ext = conn.getresponse()
+        d_ext = json.loads(r_ext.read().decode("utf-8"))
+        conn.close()
+        self.assertEqual(r_ext.status, 200)
+        self.assertTrue(d_ext["ok"])
+        self.assertEqual(d_ext["id"], "h2")
+        self.assertEqual(len(d_ext["modules"]), 1)
+
+        cli_body = json.dumps({"id": "h3", "action": "cli", "args": ["--version"]}).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/rpc",
+            body=cli_body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {token}",
+            },
+        )
+        r_cli = conn.getresponse()
+        d_cli = json.loads(r_cli.read().decode("utf-8"))
+        conn.close()
+        self.assertEqual(r_cli.status, 200)
+        self.assertTrue(d_cli["ok"])
+        self.assertEqual(d_cli["exitCode"], 0)
+        self.assertIn("wingbox ", d_cli["stdout"])
 
 
 if __name__ == "__main__":

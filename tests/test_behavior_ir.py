@@ -1286,7 +1286,7 @@ export const StatusPanel = memo((props: { status: string; active: boolean }) => 
         self.assertEqual(set(procs.keys()), set(procs_shifted.keys()))
 
     def test_behavior_ir_worker_actions_and_clean_shutdown(self) -> None:
-        """/* REQ-BEH-109: `wingbox behavior-ir --worker` supports ping, extract, extract_batch, mutate, state_merkle, and shutdown with low warm latency and clean exit on shutdown and SIGTERM. */"""
+        """/* REQ-BEH-109: `wingbox behavior-ir --worker` supports ping, extract, extract_batch, mutate, state_merkle, and shutdown with low warm latency and clean exit on shutdown, POSIX SIGTERM or Windows stdin EOF. */"""
         import json
         import signal
         import subprocess
@@ -1363,7 +1363,7 @@ export const StatusPanel = memo((props: { status: string; active: boolean }) => 
             proc.stderr.close()
         self.assertEqual(rc, 0)
 
-        # Clean SIGTERM shutdown
+        # Windows maps subprocess SIGTERM to TerminateProcess, bypassing Python handlers.
         proc2 = subprocess.Popen(
             [sys.executable, "-m", "wingbox", "behavior-ir", "--worker"],
             stdin=subprocess.PIPE,
@@ -1376,9 +1376,13 @@ export const StatusPanel = memo((props: { status: string; active: boolean }) => 
         proc2.stdin.write(json.dumps({"id": "p2", "action": "ping"}) + "\n")
         proc2.stdin.flush()
         self.assertTrue(json.loads(proc2.stdout.readline())["ok"])
-        proc2.send_signal(signal.SIGTERM)
+        if os.name == "nt":
+            proc2.stdin.close()
+        else:
+            proc2.send_signal(signal.SIGTERM)
         rc2 = proc2.wait(timeout=5)
-        proc2.stdin.close()
+        if not proc2.stdin.closed:
+            proc2.stdin.close()
         proc2.stdout.close()
         stderr2 = proc2.stderr.read() if proc2.stderr is not None else ""
         if proc2.stderr is not None:

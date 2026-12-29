@@ -291,13 +291,14 @@ class _UnixRpcHandler(socketserver.StreamRequestHandler):
                 break
 
 
-class _WingboxUnixServer(socketserver.ThreadingUnixStreamServer):
-    allow_reuse_address = True
-    daemon_threads = True
+if hasattr(socketserver, "ThreadingUnixStreamServer"):
+    class _WingboxUnixServer(socketserver.ThreadingUnixStreamServer):
+        allow_reuse_address = True
+        daemon_threads = True
 
-    def __init__(self, server_address: str, controller: _DaemonController) -> None:
-        self.controller = controller
-        super().__init__(server_address, _UnixRpcHandler)
+        def __init__(self, server_address: str, controller: _DaemonController) -> None:
+            self.controller = controller
+            super().__init__(server_address, _UnixRpcHandler)
 
 
 def _make_http_server(controller: _DaemonController) -> ThreadingHTTPServer:
@@ -396,6 +397,11 @@ def _make_http_server(controller: _DaemonController) -> ThreadingHTTPServer:
     class _WingboxHttpServer(ThreadingHTTPServer):
         allow_reuse_address = True
         daemon_threads = True
+
+        def server_bind(self) -> None:
+            # HTTPServer looks up the FQDN before the daemon can answer its readiness ping.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
 
     httpd = _WingboxHttpServer((host, port), _RpcHttpHandler)
     if controller.tls_cert and controller.tls_key:
@@ -641,6 +647,9 @@ def main(args: list[str], cwd: str) -> int:
     parsed = parse_args(args)
     if isinstance(parsed, str):
         sys.stderr.write(f"[wingbox daemon] ERROR: {parsed}\n{DAEMON_USAGE}")
+        return 2
+    if not hasattr(socketserver, "ThreadingUnixStreamServer"):
+        sys.stderr.write("[wingbox daemon] Unix sockets are unavailable. Use wingbox daemon --stdio.\n")
         return 2
     if parsed.action == "start":
         if parsed.foreground:
