@@ -258,7 +258,8 @@ def layers_from_order(file: str, base: str, order: tuple[tuple[str, tuple[str, .
     the folders relative to the part (`.`: the files directly in it)."""
     layers = []
     for name, folders in order:
-        patterns = ["[^/]+$" if folder.strip("/") in (".", "") else re.escape(folder.strip("/")) + "/" for folder in folders]
+        patterns = ["[^/]+$" if folder.strip("/") in (".", "") else re.escape(folder.strip("/")) + "(?:/|$)"
+                    for folder in folders]
         layers.append(DeclaredLayer(name=name, path="^(?:" + "|".join(patterns) + ")", files=(), folders=tuple(folders)))
     return DeclaredLayers(file=file, base=base, layers=tuple(layers))
 

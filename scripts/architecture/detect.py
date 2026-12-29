@@ -298,10 +298,11 @@ def score_style(style: Style, files: tuple[str, ...], settings: MatchSettings = 
     )
 
 
-def judge(part: Part, library: Library, settings: MatchSettings = DEFAULT_SETTINGS) -> Judgement:
+def judge(part: Part, library: Library, settings: MatchSettings = DEFAULT_SETTINGS, *,
+          suggest: bool = False) -> Judgement:
     """Decide the style of a part (index.toml [decision])."""
     index = library.index
-    if len(part.judged) < index.min_source_files:
+    if not suggest and len(part.judged) < index.min_source_files:
         return Judgement("not-judged", None, (), (), ())
     scores = sorted(
         (score_style(style, part.judged, settings) for style in library.styles),

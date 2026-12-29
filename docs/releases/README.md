@@ -2,6 +2,7 @@
 
 See the [changelog](../../CHANGELOG.md) for the full change history.
 
+- [v0.33.1](RELEASE_NOTES_v0.33.1.md)
 - [v0.33.0](RELEASE_NOTES_v0.33.0.md)
 - [v0.32.1](RELEASE_NOTES_v0.32.1.md)
 - [v0.32.0](RELEASE_NOTES_v0.32.0.md)

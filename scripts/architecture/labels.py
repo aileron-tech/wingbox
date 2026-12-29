@@ -144,6 +144,8 @@ def _label_in_part(path: str, part: PartPlan, library: Library) -> Label:
         return Label(OTHER, style.id, "Dart: no Flutter folder convention", "none")
     cqrs_files = () if "cqrs" in part.overlays else library.cqrs_words()[1]
     for layer in style.layers:
+        if len(segments) > layer.max_depth:
+            continue
         pattern = next(
             (p for p in layer.files if fnmatch.fnmatchcase(base.lower(), p.lower())
              and not (layer.id == "domain" and any(fnmatch.fnmatchcase(p.lower(), c) for c in cqrs_files))),
@@ -285,7 +287,10 @@ def unmatched_folders(plan: RepositoryPlan, paths: tuple[str, ...]) -> tuple[tup
         part = plan.part_of(path)
         if part is None:
             continue
-        folders = _relative(path, part).split("/")[:-1]
+        relative = _relative(path, part)
+        folders = relative.split("/")[:-1]
+        if part.declared is not None:
+            prefixes.setdefault(part.path, set()).add(relative)
         names.setdefault(part.path, set()).update(normalise(folder) for folder in folders)
         prefixes.setdefault(part.path, set()).update("/".join(folders[:end]) for end in range(1, len(folders) + 1))
     found: list[tuple[str, str, str]] = []

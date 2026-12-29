@@ -348,11 +348,13 @@ def _index_nuxt_components(
         ]
 
     buckets: dict[str, list[str]] = {}
-    for node_id, norm_file in vue_nodes_in_root:
+    for node_id, filename in vue_nodes_in_root:
+        # Windows folds path keys. Component names need the original word boundaries.
+        norm_file = os.path.normcase(filename)
         for comp_dir in comp_dirs:
             prefix = comp_dir + os.sep
             if norm_file.startswith(prefix):
-                rel = norm_file[len(prefix) :]
+                rel = filename[len(prefix) :]
                 cname = canonical_nuxt_component_name(rel)
                 if cname:
                     lst = buckets.setdefault(cname, [])
@@ -398,7 +400,7 @@ def enrich_with_nuxt_auto_imports(
         nroot = root_cache[parent_dir]
         if nroot is not None:
             nuxt_root_of[node_id] = nroot
-            nodes_by_nuxt_root.setdefault(nroot, []).append((node_id, norm_file))
+            nodes_by_nuxt_root.setdefault(nroot, []).append((node_id, os.path.abspath(res.path)))
 
     if not nodes_by_nuxt_root:
         return []

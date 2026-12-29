@@ -104,7 +104,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 if __package__:
     from .architecture import advice as _advice
@@ -4467,7 +4467,11 @@ def _strict_result(g: CodeGraph, cover: Coverage, violations: int, known: int, c
     return STRICT_EXIT[status]
 
 
-def cmd_boundaries(g: CodeGraph, module_id: str, strict: bool = False, lines: bool = False) -> int:
+LearnMissing = Callable[[str, tuple[str, ...]], None]
+
+
+def cmd_boundaries(g: CodeGraph, module_id: str, strict: bool = False, lines: bool = False,
+                   learn_missing: Optional[LearnMissing] = None) -> int:
     """Check the boundary rules of the style of each part (or of the rules the part declares).
 
     A pair is a violation when both layers come from rules (folders, file
@@ -4500,6 +4504,12 @@ def cmd_boundaries(g: CodeGraph, module_id: str, strict: bool = False, lines: bo
 
     violations = boundary_violations(g, scope_mods)
     cover = boundaries_coverage(g, scope_mods, whole=module_id == "all")
+    if learn_missing and not g.gate.stale_files:
+        missing = tuple(item.part for item in cover.unchecked
+                        if item.reason in ("no-layer-style", "style-undetermined", "too-few-files", "no-file-in-a-layer")
+                        and g.arch_parts.get(item.part, {}).get("style") != "declared")
+        if missing:
+            learn_missing(g._root, missing)
     changed = changed_rule_files(g)
     if changed:
         print(f"(boundaries-rules-changed :files ({' '.join(_q(name) for name in changed)}) "
@@ -7506,7 +7516,8 @@ def _load_focus(args: list[str]) -> Optional[str]:
     return name or None
 
 
-def main(args: Optional[list[str]] = None, graph_stale: Optional[int] = None) -> int:
+def main(args: Optional[list[str]] = None, graph_stale: Optional[int] = None,
+         learn_missing: Optional[LearnMissing] = None) -> int:
     """Run one query command. graph_stale is the number of changed files the graph is known to miss, when the
     caller checked (the `wingbox` command does); `impact` reports it."""
     raw_args = list(sys.argv[1:] if args is None else args)
@@ -7515,7 +7526,7 @@ def main(args: Optional[list[str]] = None, graph_stale: Optional[int] = None) ->
     # The help text and the interactive prompt are not answers: they are printed as they are.
     no_answer = form_error is None and path_error is None and words[:1] in ([], ["-h"], ["--help"], ["help"], ["repl"])
     if form != "json" or no_answer:
-        status, _document = _answer(raw_args, form, form_error, graph_stale)
+        status, _document = _answer(raw_args, form, form_error, graph_stale, learn_missing)
         return status
     # JSON: one document. `impact` and `usages` build theirs; the fact lines of any other answer become objects.
     # A call that fails as a whole says so in one place: `error` is the first key of the document.
@@ -7523,7 +7534,7 @@ def main(args: Optional[list[str]] = None, graph_stale: Optional[int] = None) ->
     document: Optional[dict] = None
     try:
         with contextlib.redirect_stdout(lines):
-            status, document = _answer(raw_args, form, form_error, graph_stale)
+            status, document = _answer(raw_args, form, form_error, graph_stale, learn_missing)
     except SystemExit as stop:       # no graph to read: the message for people went to standard error
         status = stop.code if isinstance(stop.code, int) else 1
     if document is None:
@@ -7532,7 +7543,8 @@ def main(args: Optional[list[str]] = None, graph_stale: Optional[int] = None) ->
     return status
 
 
-def _answer(raw_args: list[str], form: str, form_error: Optional[str], graph_stale: Optional[int]) -> tuple[int, Optional[dict]]:
+def _answer(raw_args: list[str], form: str, form_error: Optional[str], graph_stale: Optional[int],
+            learn_missing: Optional[LearnMissing] = None) -> tuple[int, Optional[dict]]:
     """Run a command in the form asked: (exit status, the JSON document of a command that builds its own).
     Everything else is printed as it is found."""
     # boundaries --strict: every way out prints a boundaries-result line; a check that could not run exits 3.
@@ -7641,6 +7653,10 @@ def _answer(raw_args: list[str], form: str, form_error: Optional[str], graph_sta
         doc_terms = [a for a in args[1:] if a != "--pool"]
         return 0, docs_json(g, " ".join(doc_terms), pool_only=pool_only)
     g.gate.stale_files = graph_stale   # boundaries --strict: a graph known to miss changes is not a pass
+    if cmd == "boundaries":
+        target = next((arg for arg in args[1:] if arg != "--lines"), "all")
+        return cmd_boundaries(g, target, strict=strict, lines="--lines" in args,
+                              learn_missing=None if explicit_map else learn_missing), None
     return _run_fact_command(g, args, sexp_path, show_all, strict), None
 
 
@@ -7678,10 +7694,6 @@ def _run_fact_command(g: CodeGraph, args: list[str], sexp_path: str, show_all: b
             print(f"(error invalid-argument {_q('search requires a pattern')})")
             return 2
         cmd_search(g, search_args[0], sexp_path, lines="--lines" in args)
-    elif cmd == "boundaries":
-        boundary_args = [argument for argument in args[1:] if argument != "--lines"]
-        target = boundary_args[0] if boundary_args else "all"
-        return cmd_boundaries(g, target, strict=strict, lines="--lines" in args) or 0
     elif cmd == "layers":
         cmd_layers(g)
     elif cmd == "cycles":

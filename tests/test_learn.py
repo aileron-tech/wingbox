@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -263,3 +263,104 @@ class EditorCommandTest(unittest.TestCase):
             [r"C:\Program Files\Notepad++\notepad++.exe", "-multiInst"],
             cli.editor_command(r'"C:\Program Files\Notepad++\notepad++.exe" -multiInst', windows=True),
         )
+
+
+class MissingRulesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        (self.root / "src/cli").mkdir(parents=True)
+        (self.root / "src/model.py").write_text("value = 1\n", encoding="utf-8")
+        (self.root / "src/cli/show.py").write_text("from src.model import value\n", encoding="utf-8")
+        self.assertEqual(0, _run(["build", str(self.root)], self.root)[0])
+
+    def test_missing_rules_start_learning_and_an_order_checks_real_edges(self) -> None:
+        """/* REQ-LEARN-022: boundaries keeps its strict result and gives an agent a task for unclassified parts. A file and folder order catches a reverse import after rebuilding. */"""
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            status, out = _run(["boundaries", "all", "--strict"], self.root)
+        self.assertEqual(2, status, out)
+        self.assertIn("boundaries-result :status incomplete", out)
+        self.assertNotIn("learn-part", out)
+        self.assertIn('(learn-part "."', errors.getvalue())
+        self.assertIn("src/model.py", errors.getvalue())
+        self.assertIn("wingbox learn --apply", errors.getvalue())
+        self.assertIn("(order ", errors.getvalue())
+        self.assertEqual(8, errors.getvalue().count("(learn-profile "))
+        self.assertFalse((self.root / ".wingbox/config.yaml").exists())
+        answer = '(order "." (core "src/model.py") (cli "src/cli") :because "show imports the model")'
+        status, out = _run(["learn", "--apply", "--sexp"], self.root, answer)
+        self.assertEqual(0, status, out)
+        self.assertIn(":checked 2 :not-checked 0 :no-layer 0", out)
+        self.assertIn("order:", (self.root / ".wingbox/config.yaml").read_text(encoding="utf-8"))
+        self.assertIn("show imports", (self.root / ".wingbox/learned.sexp").read_text(encoding="utf-8"))
+        with redirect_stderr(io.StringIO()) as err:
+            status, out = _run(["boundaries", "all", "--strict"], self.root)
+        self.assertEqual(0, status, out)
+        self.assertNotIn("learn-part", err.getvalue())
+        (self.root / "src/model.py").write_text("from src.cli.show import value\n", encoding="utf-8")
+        self.assertEqual(0, _run(["build", str(self.root)], self.root)[0])
+        status, out = _run(["boundaries", "all", "--strict"], self.root)
+        self.assertEqual(1, status, out)
+        self.assertIn("src/model", out)
+        self.assertIn("src/cli/show", out)
+
+    def test_invalid_answers_do_not_write_any_part(self) -> None:
+        """/* REQ-LEARN-023: reject untrusted forms, overlaps, mixed ownership, unknown paths and bad reasons as a unit before saving any rules. */"""
+        valid = '(order "." (core "src/model.py") (cli "src/cli") :because "model is independent")'
+        for answer in ("", "(style . cqrs)", "(style . layered :foo yes)", "(style . layered) (style . mvc)",
+                       '(layer . cli nonsense :because "bad")', valid + "\n(style . layered)", valid + "\n" + valid,
+                       valid.replace("src/model.py", "../other"), valid.replace("src/cli", "src"),
+                       valid.replace("src/model.py", "src/cli"), valid.replace("core", "cli"),
+                       valid.replace("cli \"", "bad: \""), valid.replace("model is independent", " "),
+                       valid.replace("src/cli", "src/unknown"), valid.replace('(cli "src/cli")', ""),
+                       valid.replace(":because", ":extra 1 :because"), valid[:-1],
+                       valid + " " * (256 * 1024), valid.replace("model is independent", "bad\u2028reason")):
+            with self.subTest(answer=answer):
+                status, out = _run(["learn", "--apply", "--sexp"], self.root, answer)
+                self.assertEqual(2, status, out)
+                self.assertIn("learn-rejected", out)
+                for name in ("config.yaml", "learned.sexp", "decisions.sexp"):
+                    self.assertFalse((self.root / ".wingbox" / name).exists())
+
+    def test_flat_service_uses_layered_rules_without_asking(self) -> None:
+        """/* REQ-LEARN-024: a service with role-specific filenames but no role directories gets layered checks automatically. */"""
+        for feature in ("shop", "cart", "order"):
+            for role in ("controller", "service", "repository", "model"):
+                (self.root / f"{feature}_{role}.py").write_text("value = 1\n", encoding="utf-8")
+        (self.root / "shop_model.py").write_text("from cart_controller import value\n", encoding="utf-8")
+        self.assertEqual(0, _run(["build", str(self.root)], self.root)[0])
+        with redirect_stderr(io.StringIO()) as err:
+            status, out = _run(["boundaries", "all", "--strict"], self.root)
+        self.assertEqual(1, status, out)
+        self.assertIn(":style layered", out)
+        self.assertIn("shop_model", out)
+        self.assertNotIn("learn-part", err.getvalue())
+
+    def test_small_parts_need_confirmation_and_reuse_a_profile(self) -> None:
+        """/* REQ-LEARN-025: low evidence asks the person or agent for a profile, keeps unanswered parts independent and respects declared orders. */"""
+        (self.root / "tool").mkdir()
+        (self.root / "tool/pyproject.toml").write_text("", encoding="utf-8")
+        (self.root / "tool/main.py").write_text("value = 1\n", encoding="utf-8")
+        self.assertEqual(0, _run(["build", str(self.root)], self.root)[0])
+        status, text = _run(["learn", "--human", "."], self.root, "\n")
+        self.assertEqual(0, status, text)
+        self.assertIn("which style", text)
+        config = self.root / ".wingbox/config.yaml"
+        self.assertFalse(config.exists())
+        choice = '(style "." layered)\n(layer "." cli api :because "show is the public entry")'
+        status, text = _run(["learn", "--apply"], self.root, choice)
+        self.assertEqual(0, status, text)
+        self.assertIn("style: layered", config.read_text(encoding="utf-8"))
+        order = '(order "." (core "src/model.py") (cli "src/cli") :because "show uses core")'
+        status, text = _run(["learn", "--apply"], self.root, order)
+        self.assertEqual(0, status, text)
+        before = config.read_bytes()
+        status, text = _run(["learn", "--apply"], self.root, '(style "tool" mvc)\n' + choice)
+        self.assertEqual(2, status, text)
+        self.assertEqual(before, config.read_bytes())
+        with redirect_stderr(io.StringIO()) as err:
+            _run(["boundaries", "--strict"], self.root)
+        self.assertIn('(learn-part "tool"', err.getvalue())
+        self.assertNotIn('(learn-part "."', err.getvalue())

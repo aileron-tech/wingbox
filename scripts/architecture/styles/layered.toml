@@ -22,22 +22,31 @@ year = 2002
 url = "https://martinfowler.com/eaaCatalog/serviceLayer.html"
 
 [detect]
+# Role suffixes identify flat services at the root or one folder below it.
 [[detect.groups]]
 id = "presentation"
+max_depth = 2
+files = ["*_controller.py", "*_controller.rs", "*_controller.go"]
 weight = 2
 required = true
 names = ["controllers", "controller", "routes", "api", "handlers", "resolvers", "endpoints", "rest", "http"]
 [[detect.groups]]
 id = "service"
+max_depth = 2
+files = ["*_service.py", "*_service.rs", "*_service.go"]
 weight = 3
 required = true
 names = ["services", "service", "managers", "business", "logic"]
 [[detect.groups]]
 id = "data"
+max_depth = 2
+files = ["*_repository.py", "*_repository.rs", "*_repository.go"]
 weight = 2
 names = ["repositories", "repository", "repo", "dao", "daos", "db", "database", "persistence", "store", "stores"]
 [[detect.groups]]
 id = "model"
+max_depth = 2
+files = ["*_model.py", "*_model.rs", "*_model.go"]
 weight = 2
 names = ["models", "model", "entities", "entity", "dtos", "dto", "schemas", "schema", "types"]
 # A part that has the rings of an onion is not plainly layered.
@@ -59,19 +68,27 @@ folders = ["components", "pages", "views", "ui", "hooks", "templates", "screens"
 files = ["*.tsx", "*.jsx", "*.vue", "*.svelte"]
 [[layers]]
 id = "api"
+max_depth = 2
+files = ["*_controller.py", "*_controller.rs", "*_controller.go"]
 rank = 4
 folders = ["api", "routes", "controllers", "guards", "middleware", "middlewares", "interceptors", "pipes", "resolvers", "endpoints", "rest", "http"]
 [[layers]]
 id = "service"
+max_depth = 2
+files = ["*_service.py", "*_service.rs", "*_service.go"]
 rank = 3
 folders = ["services", "service", "application", "handlers", "managers", "business", "jobs", "workers", "tasks", "listeners", "policies"]
 [[layers]]
 id = "infra"
+max_depth = 2
+files = ["*_repository.py", "*_repository.rs", "*_repository.go"]
 rank = 2
 folders = ["repositories", "repository", "db", "database", "infra", "infrastructure", "persistence", "adapters", "gateways", "clients", "dao", "daos", "queue", "storage", "cache", "migrations", "seeds", "seeders"]
 # migrations and seeds change the database: infrastructure, even below a schema folder (Wingbox 0.2 rule)
 [[layers]]
 id = "domain"
+max_depth = 2
+files = ["*_model.py", "*_model.rs", "*_model.go"]
 rank = 1
 folders = ["domain", "entities", "models", "schemas", "schema", "dto", "dtos", "events", "commands", "queries", "enums"]
 [[layers]]

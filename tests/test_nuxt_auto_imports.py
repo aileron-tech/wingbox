@@ -34,6 +34,24 @@ def _run(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 class NuxtAutoImportsTests(unittest.TestCase):
+    def test_case_insensitive_paths_preserve_template_word_boundaries(self) -> None:
+        """/* REQ-VUE-016: folding filesystem keys preserves PascalCase component names and nested Lazy tags. */"""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scripts.lang.vue import nuxt
+
+        root = os.path.abspath("shop")
+        tag = {"relation": "unresolved-template-tag", "symbol": "LazyBaseColorChip", "line": 2}
+        files = {
+            "app": SimpleNamespace(path=os.path.join(root, "app.vue"), language="vue", relations=[tag]),
+            "chip": SimpleNamespace(path=os.path.join(root, "components", "base", "BaseColorChip.vue"),
+                                    language="vue", relations=[]),
+        }
+        with patch.object(nuxt, "_find_nearest_nuxt_root", return_value=root.lower()), \
+                patch.object(nuxt.os.path, "normcase", side_effect=str.lower):
+            edges = nuxt.enrich_with_nuxt_auto_imports(root, files, [], [])
+        self.assertEqual([("app", "chip", [2])], [(e["source"], e["target"], e["lines"]) for e in edges])
+
     def test_nuxt4_default_app_components_repro_inferred_not_handwritten_import(self) -> None:
         """/* REQ-VUE-010: an unambiguous Nuxt 4 app/components/ auto-imported Vue component resolves to an inferred render consumer edge (not a handwritten import) with template line evidence. */"""
         with tempfile.TemporaryDirectory() as tmp:
