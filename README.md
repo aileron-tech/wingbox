@@ -30,8 +30,7 @@
 > **macOS, Linux and Windows:** on Windows it runs natively, from PowerShell,
 > cmd or Git Bash, with no WSL.
 >
-> **Website:** [wingbox.dev](https://wingbox.dev): benchmarks with charts, a
-> sample report and the live map.
+> **Website:** [aileron-tech.com](https://aileron-tech.com)
 >
 > **Install:** `pipx install wingbox && wingbox install` | [PyPI](https://pypi.org/project/wingbox/):
 > the command, then the skill, an always-on block and a search hook for every
@@ -44,7 +43,7 @@
 >
 > **Skill only:** `npx skills add aileron-tech/wingbox` | [skills.sh](https://skills.sh)
 >
-> [Release notes](https://github.com/aileron-tech/wingbox/tree/main/docs/releases) · [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md) · **What is next:** [Roadmap](https://github.com/aileron-tech/wingbox/blob/main/ROADMAP.md) · **Research preprint:** [Zenodo](https://zenodo.org/records/25050530)
+> [Release notes](https://github.com/aileron-tech/wingbox/tree/main/docs/releases) · [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md) · **What is next:** [Roadmap](https://github.com/aileron-tech/wingbox/blob/main/ROADMAP.md)
 >
 > **Note:** Wingbox was formerly published as `codespaces`. The skill, the
 > scripts and the generated files were renamed on 2026-11-15; see the
@@ -211,7 +210,7 @@ layers:
 |---|---|
 | ![The Wingbox map of the immich server in the layers view, turning slowly, with the 30 modules reached by a change to src/dtos/asset.dto.ts highlighted](https://raw.githubusercontent.com/aileron-tech/wingbox/main/docs/assets/demo-layers.webp) | ![Layers view of the Wingbox map with src/services/base.service.ts selected: 65 direct dependents, 281 modules within two hops](https://raw.githubusercontent.com/aileron-tech/wingbox/main/docs/assets/map-layers-hub.webp) |
 
-Benchmarks with charts, a sample report and the live map: [wingbox.dev](https://wingbox.dev).
+Benchmarks and reproducible runs: [benchmarks/](https://github.com/aileron-tech/wingbox/tree/main/benchmarks).
 
 ## What can Wingbox answer?
 
@@ -2491,8 +2490,7 @@ access.
 
 ### Is Wingbox free?
 
-Yes. It is open source under AGPL-3.0-only, with no paid tier, no account
-and no usage limit.
+Yes for open-source and local CLI use under [AGPL-3.0-only](https://github.com/aileron-tech/wingbox/blob/main/LICENSE), with no account and no usage limit. Organizations that embed Wingbox inside proprietary products or operate modified network services without AGPL-3.0 Section 13 source disclosure require a commercial license; see [COMMERCIAL_LICENSE.md](https://github.com/aileron-tech/wingbox/blob/main/COMMERCIAL_LICENSE.md).
 
 ### Can I run it fully offline?
 
@@ -2625,19 +2623,15 @@ does, from every file, without a model, and again after every change.
 - November 2026: renamed Wingbox; the belief map became the code graph.
 
 The papers do not evaluate Wingbox; the link between them and this tool is
-ours. For our own empirical research on deterministic code-graph grounding and
-architectural verification for LLM coding agents, see the
-[Aileron preprint on Zenodo](https://zenodo.org/records/25050530). The full
-story: [wingbox.dev/story](https://wingbox.dev/story).
+ours.
 
 ## Project resources
 
-- Website: [wingbox.dev](https://wingbox.dev)
-- Research preprint: [Zenodo record 25050530](https://zenodo.org/records/25050530)
+- Website: [aileron-tech.com](https://aileron-tech.com)
 - [Release notes](https://github.com/aileron-tech/wingbox/tree/main/docs/releases)
 - CI/CD integrations: [GitHub Action](https://github.com/aileron-tech/wingbox/tree/main/ci/github-action) ([`aileron-tech/wingbox-action`](https://github.com/aileron-tech/wingbox-action)), [GitLab CI](https://github.com/aileron-tech/wingbox/tree/main/ci/gitlab), [Azure DevOps Extension](https://github.com/aileron-tech/wingbox/tree/main/ci/azure-devops)
 - [Skill workflow and complete command reference](https://github.com/aileron-tech/wingbox/blob/main/SKILL.md)
-- Benchmarks: [impact](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/impact/README.md), [find usages](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/usages/README.md), [comparison with other tools](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/graphify/README.md), [C and C++ includes](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/cpp/README.md), [colliding Python names](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/collisions/README.md), with charts on [wingbox.dev/benchmarks](https://wingbox.dev/benchmarks)
+- Benchmarks: [impact](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/impact/README.md), [find usages](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/usages/README.md), [comparison with other tools](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/graphify/README.md), [C and C++ includes](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/cpp/README.md), [colliding Python names](https://github.com/aileron-tech/wingbox/blob/main/benchmarks/collisions/README.md)
 - [Assurance material](https://github.com/aileron-tech/wingbox/blob/main/docs/assurance/README.md): the requirements with the test that verifies each, the verification plan, the known limits per language, and which wrong answer could hide a defect
 - [Changelog](https://github.com/aileron-tech/wingbox/blob/main/CHANGELOG.md)
 - [Roadmap](https://github.com/aileron-tech/wingbox/blob/main/ROADMAP.md)
@@ -2685,9 +2679,11 @@ story: [wingbox.dev/story](https://wingbox.dev/story).
 
 ## License
 
-Wingbox is licensed under [AGPL-3.0-only](https://github.com/aileron-tech/wingbox/blob/main/LICENSE) from version 0.31.2.
-All current components are included. [NOTICE](https://github.com/aileron-tech/wingbox/blob/main/NOTICE) preserves the original
-notice for code released in earlier versions.
+Wingbox is dual-licensed by Aileron Technologies SAS (Aix-en-Provence, France):
+
+- **Open Source (`AGPL-3.0-only`)**: Licensed under [AGPL-3.0-only](https://github.com/aileron-tech/wingbox/blob/main/LICENSE) from version 0.31.2. [NOTICE](https://github.com/aileron-tech/wingbox/blob/main/NOTICE) preserves the original MIT notice for code released in earlier versions.
+- **Commercial License**: Required for proprietary embedding, closed-source distribution, or modified network deployments without AGPL-3.0 Section 13 source disclosure; see [COMMERCIAL_LICENSE.md](https://github.com/aileron-tech/wingbox/blob/main/COMMERCIAL_LICENSE.md).
+- **Contributions**: External contributions require accepting the Contributor License Agreement in [CLA.md](https://github.com/aileron-tech/wingbox/blob/main/CLA.md).
 
 ## Hosted directory edition
 
