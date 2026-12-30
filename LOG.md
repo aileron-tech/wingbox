@@ -3216,3 +3216,25 @@ Updated the package versions, registry metadata and map workflow together.
   Keep the binding line, follow export aliases and exclude local names
   from references by importers. REQ-TS-JS-012 through REQ-TS-JS-014
   reproduce both reports and check how the resulting graph resolves imports.
+
+## 2026-12-30 - Pin the plugins to Wingbox 0.33.2
+
+- 6.1. The release commit 5d67c67 passed tests, docs and the quality
+  gate on main. The release and both PyPI distributions are available.
+  tools/verify_release.py verified the CLI checksums, both MCP bundles,
+  the local upgrade and the active MCP registry version. The first
+  clean install saw a stale index. After propagation, uvx --refresh
+  installed wingbox[http]==0.33.2 and printed the HTTP help.
+  tools/sync_plugin.py --check passed. The full suite ran 1541 tests
+  with two conditional skips. The Homebrew update is run 52647168821.
+- 6.2. The installed CLI indexed PI and sine at line 1 in bindings.mjs,
+  and size and after in compact.mjs. The README and skill cover these
+  bindings. The language list, assistants and package descriptions
+  still apply. The repository description needs no parser-specific edit.
+- 6.3. publish-mcp and docker-ghcr passed. The extension URL returned
+  HTTP 200. No listing edits apply because the tools, installation,
+  server description and transport are unchanged.
+- 6.4. The Action update is in wingbox-action#48. All 283 local tests
+  passed with the published package. The live GitLab API returned 401.
+- 6.5. The static site build and six local HTML checks passed. There
+  are no changed benchmark figures or company summary claims.
