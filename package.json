@@ -1,0 +1,26 @@
+{
+  "name": "wingbox",
+  "version": "0.33.2",
+  "description": "Local polyglot code graph and 3 ms blast-radius daemon across 15+ languages (installs SHA-256-verified wheel from GitHub Releases)",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/aileron-tech/wingbox.git"
+  },
+  "homepage": "https://aileron-tech.com/open-source/wingbox",
+  "bin": {
+    "wingbox": "./bin/wingbox.mjs"
+  },
+  "files": [
+    "bin/",
+    "SKILL.md",
+    "LICENSE",
+    "NOTICE",
+    "COMMERCIAL_LICENSE.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

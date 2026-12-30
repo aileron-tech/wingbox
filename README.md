@@ -32,7 +32,7 @@
 >
 > **Website:** [aileron-tech.com](https://aileron-tech.com)
 >
-> **Install:** `pipx install wingbox && wingbox install` | [PyPI](https://pypi.org/project/wingbox/):
+> **Install:** `bun add -g github:aileron-tech/wingbox && wingbox install` (or `pipx install wingbox && wingbox install` | [PyPI](https://pypi.org/project/wingbox/)):
 > the command, then the skill, an always-on block and a search hook for every
 > coding assistant on the machine. Then type `/wingbox` in your agent.
 >
@@ -66,8 +66,10 @@ or query it. Wingbox does not embed your code.
 ## INSTALL AND RUN
 
 ```sh
-pipx install wingbox && wingbox install
+bun add -g github:aileron-tech/wingbox && wingbox install
 ```
+
+Or via `pipx` (PyPI): `pipx install wingbox && wingbox install`.
 
 ```sh
 wingbox build .
